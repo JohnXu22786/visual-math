@@ -228,19 +228,6 @@ class _HomeDestination extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      Align(
-        alignment: Alignment.centerRight,
-        child: TextButton.icon(
-          key: const ValueKey('host-owned-composition'),
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => const HostOwnedCompositionPage(),
-            ),
-          ),
-          icon: const Icon(Icons.widgets_outlined),
-          label: Text(isEnglish ? 'Host-owned controls demo' : '宿主控件组合示例'),
-        ),
-      ),
       Expanded(
         child: MathDrawingPage(
           initialMathematicalMode: mathematicalMode,

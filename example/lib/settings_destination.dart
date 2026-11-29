@@ -146,6 +146,28 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                   MaterialPageRoute<void>(builder: (_) => const ExampleMenu()),
                 ),
               ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('host-owned-composition'),
+                leading: Icon(
+                  Icons.widgets_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                title: Text(
+                  isEnglish ? 'Host-owned controls demo' : '宿主控件组合示例',
+                ),
+                subtitle: Text(
+                  isEnglish
+                      ? 'Explore host-controlled formula and parameter inputs'
+                      : '查看由宿主控制的公式与参数输入',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const HostOwnedCompositionPage(),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
