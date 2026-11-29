@@ -1943,7 +1943,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('导数与局部性质', style: Theme.of(context).textTheme.titleSmall),
               if (formulas.isEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
