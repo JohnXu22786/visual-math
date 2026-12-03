@@ -587,6 +587,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             _FormulaState(
               controller: TextEditingController(text: entry.rawExpression),
               id: entry.id.isEmpty ? null : entry.id,
+              committedText2D: restoredView == ViewMode.mode2D
+                  ? entry.rawExpression.trim()
+                  : '',
+              committedText3D: restoredView == ViewMode.mode3D
+                  ? entry.rawExpression.trim()
+                  : '',
               color: entry.color,
               autoColor: entry.autoColor,
               visible: entry.visible,
@@ -650,9 +656,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       if (restoredView == ViewMode.mode2D) {
         unawaited(_plotAll());
       } else {
-        // Keep the offstage 2D canvas synchronized too, so switching views
-        // after reopening a 3D drawing cannot reveal the previously open plot.
-        _plotAll2D();
+        // Rebuild formula geometry from its source in the saved view. Parsing
+        // a valid 3D parametric formula as a 2D expression can fail and leave
+        // the restored scene showing an older cached mesh.
+        _plotAll3D(skipInvalid: true);
         _syncController();
       }
     });
@@ -1268,7 +1275,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     ]);
   }
 
-  void _plotAll3D() {
+  void _plotAll3D({bool skipInvalid = false}) {
     final objects = <Object3D>[];
     final current = _canvas3DKey.currentState?.objects ?? const <Object3D>[];
     final usedIds = current.map((object) => object.documentId).toSet();
@@ -1308,7 +1315,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
       // If none matched, show error
       _showError('无法解析为3D表达式: $text');
-      return;
+      if (!skipInvalid) return;
     }
 
     setState(() {
@@ -1330,6 +1337,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _plot3DDirty = false;
       for (final f in _formulas) {
         if (objects.any((object) => object.formulaRowId == f.id)) {
+          f.hiddenPlot3D = null;
+        } else if (skipInvalid &&
+            f.visible &&
+            f.controller.text.trim().isNotEmpty) {
           f.hiddenPlot3D = null;
         } else {
           final previous = current.where(
@@ -2517,6 +2528,8 @@ class _FormulaState {
   _FormulaState({
     required this.controller,
     required this.color,
+    this.committedText2D = '',
+    this.committedText3D = '',
     String? id,
     this.autoColor = true,
     this.visible = true,
