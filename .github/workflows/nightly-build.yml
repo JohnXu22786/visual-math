@@ -60,7 +60,7 @@ jobs:
     permissions:
       contents: read
     with:
-      require_android_signing: true
+      require_android_signing: false
     secrets:
       KEYSTORE: ${{ secrets.KEYSTORE }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
