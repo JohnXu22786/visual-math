@@ -844,7 +844,16 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _scheduleSavedDrawingFingerprint();
     } catch (error) {
       if (!mounted) return;
-      _showError('无法打开绘图：$error');
+      if (error is FormatException) {
+        final message = error.message.toString().startsWith(
+          'Unsupported .vm document version:',
+        )
+            ? '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。'
+            : '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。';
+        _showError(message);
+      } else {
+        _showError('无法打开绘图：$error');
+      }
     }
   }
 
