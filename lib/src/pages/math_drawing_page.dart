@@ -657,8 +657,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         unawaited(_plotAll());
       } else {
         // Rebuild formula geometry from its source in the saved view. Parsing
-        // a valid 3D parametric formula as a 2D expression can fail and leave
-        // the restored scene showing an older cached mesh.
+        // a valid 3D parametric formula as a 2D expression can fail, so only
+        // formulas valid in 2D are also plotted on the offstage canvas.
+        _plotAll2D(skipInvalid: true);
         _plotAll3D(skipInvalid: true);
         _syncController();
       }
@@ -1003,8 +1004,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  void _plotAll2D() {
+  void _plotAll2D({bool skipInvalid = false}) {
     final entries = <FormulaEntry>[];
+    final validFormulaIds = <String>{};
     for (final f in _formulas) {
       final text = f.controller.text.trim();
       if (text.isEmpty) continue;
@@ -1026,6 +1028,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         parameterValues: parameterValues,
       );
       if (!parsed.isValid) {
+        if (skipInvalid) continue;
         _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
@@ -1046,6 +1049,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           (domainStart != null &&
               domainEnd != null &&
               domainStart >= domainEnd)) {
+        if (skipInvalid) continue;
         _showError('定义域表达式无效或下界不小于上界，公式已保留。');
         return;
       }
@@ -1063,6 +1067,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           includeDomainEnd: f.includeDomainEnd,
         ),
       );
+      validFormulaIds.add(f.id);
     }
     // Mark all rows as committed
     setState(() {
@@ -1084,7 +1089,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _plottedFormulas = entries;
       _plot2DDirty = false;
       for (final f in _formulas) {
-        f.committedText2D = f.controller.text.trim();
+        if (!skipInvalid ||
+            validFormulaIds.contains(f.id) ||
+            !f.visible ||
+            f.controller.text.trim().isEmpty) {
+          f.committedText2D = f.controller.text.trim();
+        }
       }
     });
 
@@ -1313,9 +1323,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         continue;
       }
 
-      // If none matched, show error
-      _showError('无法解析为3D表达式: $text');
-      if (!skipInvalid) return;
+      // A 2D-only formula is expected to be invalid as 3D on restore; leave
+      // it to the offstage 2D plot instead of reporting a 3D parse error.
+      if (!skipInvalid) {
+        _showError('无法解析为3D表达式: $text');
+        return;
+      }
     }
 
     setState(() {
