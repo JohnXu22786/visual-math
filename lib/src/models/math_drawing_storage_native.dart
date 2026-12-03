@@ -9,15 +9,132 @@ import 'math_drawing_document.dart';
 import 'math_drawing_storage_error.dart';
 
 Future<Directory> _documentsDirectory() async {
-  final app = await getApplicationDocumentsDirectory();
+  // Documents is shared by every desktop host and, on Linux, may not exist if
+  // the user's xdg-user-dir configuration is unavailable. The support paths
+  // provided by path_provider are scoped to the running application.
+  final app = Platform.isWindows || Platform.isLinux
+      ? await getApplicationSupportDirectory()
+      : await getApplicationDocumentsDirectory();
   final directory = Directory(
     '${app.path}${Platform.pathSeparator}visual_math',
   );
   await directory.create(recursive: true);
+  if (Platform.isWindows || Platform.isLinux) {
+    await _migrateLegacyDirectory(directory);
+  }
   await _recoverOverwriteBackups(directory);
   await _migrateFileNames(directory);
   await _recoverMalformedConflicts(directory);
   return directory;
+}
+
+Future<Directory?> _legacyDocumentsDirectory() async {
+  try {
+    return Directory(
+      '${(await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}visual_math',
+    );
+  } on Object {
+    if (!Platform.isLinux) return null;
+    final home = Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return null;
+    final configHome = Platform.environment['XDG_CONFIG_HOME'];
+    final configDirectory = configHome != null && configHome.startsWith('/')
+        ? configHome
+        : '$home${Platform.pathSeparator}.config';
+    final userDirs = File(
+      '$configDirectory${Platform.pathSeparator}user-dirs.dirs',
+    );
+    if (await userDirs.exists()) {
+      for (final line in await userDirs.readAsLines()) {
+        final match = RegExp(r'^\s*XDG_DOCUMENTS_DIR\s*=\s*(.*?)\s*$')
+            .firstMatch(line);
+        if (match == null) continue;
+        var path = match.group(1)!;
+        if (path.length >= 2 &&
+            ((path.startsWith('"') && path.endsWith('"')) ||
+                (path.startsWith("'") && path.endsWith("'")))) {
+          path = path.substring(1, path.length - 1);
+        }
+        path = path.replaceAll(r'${HOME}', home).replaceAll(r'$HOME', home);
+        if (path.startsWith('/')) {
+          return Directory('$path${Platform.pathSeparator}visual_math');
+        }
+      }
+    }
+    // Keep migration available for the conventional location when no usable
+    // XDG documents directory is configured.
+    return Directory('$home/Documents/visual_math');
+  }
+}
+
+Future<void> _migrateLegacyDirectory(Directory destination) async {
+  final marker = File(
+    '${destination.path}${Platform.pathSeparator}.legacy-documents-migrated-v1',
+  );
+  if (await marker.exists()) return;
+  final source = await _legacyDocumentsDirectory();
+  if (source == null ||
+      source.path == destination.path ||
+      !await source.exists()) {
+    return;
+  }
+
+  await for (final entity in source.list(followLinks: false)) {
+    if (entity is! File) continue;
+    final target = File(
+      '${destination.path}${Platform.pathSeparator}${entity.uri.pathSegments.last}',
+    );
+    if (!await target.exists()) {
+      await entity.copy(target.path);
+      continue;
+    }
+    final sourceBytes = await entity.readAsBytes();
+    if (base64Encode(await target.readAsBytes()) == base64Encode(sourceBytes)) {
+      continue;
+    }
+
+    // A host may already have created a document with the same name since
+    // upgrading. Keep both versions by importing the legacy copy under a
+    // recovered name instead of overwriting the newer document.
+    if (entity.path.endsWith('.vm')) {
+      String? legacyName;
+      try {
+        legacyName = MathDrawingDocument.decode(utf8.decode(sourceBytes)).name;
+      } on FormatException {
+        legacyName = _legacyName(entity.uri.pathSegments.last);
+        final sourceName = _nameFile(entity);
+        if (legacyName == null && await sourceName.exists()) {
+          try {
+            legacyName = utf8.decode(await sourceName.readAsBytes());
+          } on FormatException {
+            // Fall back to a generic recovered name below.
+          }
+        }
+      }
+      legacyName ??= 'Recovered drawing';
+      var index = 1;
+      while (true) {
+        final recoveredName = '$legacyName (recovered $index)';
+        final recovered = File(
+          '${destination.path}${Platform.pathSeparator}${_fileName(recoveredName)}',
+        );
+        if (await recovered.exists()) {
+          if (base64Encode(await recovered.readAsBytes()) ==
+              base64Encode(sourceBytes)) {
+            await _nameFile(recovered)
+                .writeAsString(recoveredName, flush: true);
+            break;
+          }
+          index++;
+          continue;
+        }
+        await _nameFile(recovered).writeAsString(recoveredName, flush: true);
+        await recovered.writeAsBytes(sourceBytes, flush: true);
+        break;
+      }
+    }
+  }
+  await marker.writeAsString('done', flush: true);
 }
 
 Future<void> _storeTail = Future<void>.value();
