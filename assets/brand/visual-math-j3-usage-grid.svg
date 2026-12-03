@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="963" height="694" viewBox="0 0 963 694" role="img" aria-labelledby="title">
+<title id="title">Visual Math J3 图标在三种背景下的九宫格</title>
+<rect width="963" height="694" fill="#F4F5F7"/>
+<g font-family="Noto Sans CJK SC, sans-serif">
+  <text x="28" y="57" font-size="34" font-weight="700" letter-spacing="-.8" fill="#171D2B">Visual Math · J3</text>
+  <text x="280" y="102" text-anchor="middle" font-weight="700" font-size="19" fill="#171D2B">白底</text>
+<text x="280" y="124" text-anchor="middle" font-family="monospace" font-size="13" fill="#545D6E">#FFFFFF</text>
+<text x="545" y="102" text-anchor="middle" font-weight="700" font-size="19" fill="#171D2B">深灰底</text>
+<text x="545" y="124" text-anchor="middle" font-family="monospace" font-size="13" fill="#545D6E">#25272D</text>
+<text x="810" y="102" text-anchor="middle" font-weight="700" font-size="19" fill="#171D2B">纯黑底</text>
+<text x="810" y="124" text-anchor="middle" font-family="monospace" font-size="13" fill="#545D6E">#000000</text>
+  <text x="28" y="222" font-size="17" font-weight="700" fill="#171D2B">钴蓝应用图标</text>
+<text x="29" y="247" font-size="13" fill="#545D6E">圆角大框</text>
+<text x="28" y="400" font-size="17" font-weight="700" fill="#171D2B">黑白应用图标</text>
+<text x="29" y="425" font-size="13" fill="#545D6E">圆角大框</text>
+<text x="28" y="578" font-size="17" font-weight="700" fill="#171D2B">页面标志</text>
+<text x="29" y="603" font-size="13" fill="#545D6E">无外框</text>
+  <g transform="translate(155 144)">
+  <rect width="250" height="164" fill="#FFFFFF"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#D8DDE5"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#3043D5"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(420 144)">
+  <rect width="250" height="164" fill="#25272D"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#25272D"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#3043D5"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(685 144)">
+  <rect width="250" height="164" fill="#000000"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#000000"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#3043D5"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(155 322)">
+  <rect width="250" height="164" fill="#FFFFFF"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#D8DDE5"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#000000"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(420 322)">
+  <rect width="250" height="164" fill="#25272D"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#25272D"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#FFFFFF"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#000000" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(685 322)">
+  <rect width="250" height="164" fill="#000000"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#000000"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <rect width="128" height="128" rx="29" fill="#FFFFFF"/>
+  <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#000000" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(155 500)">
+  <rect width="250" height="164" fill="#FFFFFF"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#D8DDE5"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#000000" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(420 500)">
+  <rect width="250" height="164" fill="#25272D"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#25272D"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+<g transform="translate(685 500)">
+  <rect width="250" height="164" fill="#000000"/>
+  <rect x=".5" y=".5" width="249" height="163" fill="none" stroke="#000000"/>
+  <svg x="66" y="23" width="118" height="118" viewBox="0 0 128 128">
+    <path d="M12 7H52Q57 7 57 12V17Q-7 20 29 57H12Q7 57 7 52V12Q7 7 12 7Z M57 27V52Q57 57 52 57H39Q10 28 57 27Z" fill="#FFFFFF" fill-rule="evenodd" transform="translate(16 16) scale(1.5)"/>
+  </svg>
+</g>
+</g>
+</svg>

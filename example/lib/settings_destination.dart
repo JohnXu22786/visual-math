@@ -181,10 +181,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Column(
                   children: [
-                    Icon(
-                      Icons.auto_awesome,
-                      size: 48,
-                      color: theme.colorScheme.primary,
+                    Image.asset(
+                      'assets/brand/visual-math-app-icon.png',
+                      width: 48,
+                      height: 48,
+                      semanticLabel: 'Visual Math',
                     ),
                     const SizedBox(height: 8),
                     Text('Visual Math', style: theme.textTheme.titleLarge),

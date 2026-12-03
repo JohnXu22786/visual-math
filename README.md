@@ -1,5 +1,7 @@
 # visual_math
 
+Brand asset variants and their usage are documented in [docs/brand-assets.md](docs/brand-assets.md).
+
 `visual_math` is a Flutter package for interactive 2D graphing and 3D geometry.
 It includes expression models and parsing, formula editing, parameter controls,
 a math keyboard, and reusable 2D and 3D canvases. The package's main screen is
