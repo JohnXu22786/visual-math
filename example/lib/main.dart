@@ -145,6 +145,16 @@ class _FilesPageState extends State<FilesPage> {
     }
   }
 
+  Future<void> _startDrawing() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            MathDrawingPage(documentStorage: widget.documentStorage),
+      ),
+    );
+    if (mounted) setState(_refresh);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Files')),
@@ -159,7 +169,20 @@ class _FilesPageState extends State<FilesPage> {
         }
         final names = snapshot.data!;
         if (names.isEmpty) {
-          return const Center(child: Text('没有已保存的绘图'));
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('没有已保存的绘图'),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: _startDrawing,
+                  icon: const Icon(Icons.draw_outlined),
+                  label: const Text('前往绘图'),
+                ),
+              ],
+            ),
+          );
         }
         return ListView(
           children: [
