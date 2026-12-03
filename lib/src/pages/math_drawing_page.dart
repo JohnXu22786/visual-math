@@ -107,6 +107,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   MathDrawingSnapshot? _restoredSnapshot;
   String? _currentDocumentName;
   Map<String, dynamic> _currentDocumentExtensions = const {};
+  String? _savedDrawingFingerprint;
 
   @override
   void initState() {
@@ -166,6 +167,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _currentDocumentName = document.name;
       _currentDocumentExtensions = document.extensions;
       _restoreSnapshot(document.drawing);
+      _scheduleSavedDrawingFingerprint();
+    } else {
+      _scheduleSavedDrawingFingerprint();
     }
     _syncController();
   }
@@ -369,6 +373,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           _restoredSnapshot?.showExtrema2D ??
           false,
     );
+  }
+
+  String _drawingFingerprint(MathDrawingSnapshot snapshot) =>
+      MathDrawingDocument(
+        name: _currentDocumentName ?? '__untitled__',
+        drawing: snapshot,
+      ).encode();
+
+  void _scheduleSavedDrawingFingerprint() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted)
+        _savedDrawingFingerprint = _drawingFingerprint(_makeSnapshot());
+    });
   }
 
   FormulaEntry _formulaEntryForSnapshot(_FormulaState formula) {
@@ -671,11 +688,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Future<void> _saveDrawing() async {
+  Future<bool> _saveDrawing() async {
     await _flushEditors();
-    if (!mounted) return;
+    if (!mounted) return false;
     var name = await _askDocumentName();
-    if (!mounted || name == null || name.isEmpty) return;
+    if (!mounted || name == null || name.isEmpty) return false;
     final document = MathDrawingDocument(
       name: name,
       drawing: _makeSnapshot(),
@@ -684,7 +701,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     try {
       await widget.documentStorage.save(document);
     } on DuplicateDrawingException {
-      if (!mounted) return;
+      if (!mounted) return false;
       final overwrite = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -702,18 +719,54 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           ],
         ),
       );
-      if (overwrite != true) return;
+      if (overwrite != true) return false;
       try {
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
         _showError('无法保存绘图：$error');
-        return;
+        return false;
       }
     } catch (error) {
       _showError('无法保存绘图：$error');
-      return;
+      return false;
     }
-    if (mounted) setState(() => _currentDocumentName = name);
+    if (mounted) {
+      setState(() => _currentDocumentName = name);
+      _savedDrawingFingerprint = _drawingFingerprint(document.drawing);
+    }
+    return true;
+  }
+
+  Future<bool> _confirmUnsavedChanges() async {
+    await _flushEditors();
+    if (!mounted) return false;
+    if (_savedDrawingFingerprint == _drawingFingerprint(_makeSnapshot())) {
+      return true;
+    }
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('有未保存的更改'),
+        content: const Text('打开其他绘图前，如何处理当前更改？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('放弃'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || save == null) return false;
+    if (!save) return true;
+    return _saveDrawing();
   }
 
   Future<void> _openDrawingList() async {
@@ -743,6 +796,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ),
     );
     if (!mounted || selected == null) return;
+    if (!await _confirmUnsavedChanges() || !mounted) return;
     try {
       final document = await widget.documentStorage.load(selected);
       if (!mounted || document == null) return;
@@ -751,6 +805,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _currentDocumentName = document.name;
         _currentDocumentExtensions = document.extensions;
       });
+      _scheduleSavedDrawingFingerprint();
     } catch (error) {
       if (!mounted) return;
       _showError('无法打开绘图：$error');
@@ -1604,7 +1659,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         IconButton(
           icon: const Icon(Icons.save_outlined),
           tooltip: '保存绘图',
-          onPressed: _saveDrawing,
+          onPressed: () {
+            _saveDrawing();
+          },
         ),
         IconButton(
           icon: Icon(Icons.add, size: 24, color: cs.primary),
