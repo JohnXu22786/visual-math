@@ -55,10 +55,19 @@ class MathDrawingStorage {
     final preferences = await SharedPreferences.getInstance();
     final raw = preferences.getString(_legacyDocumentsKey);
     if (raw == null) return;
-    final decoded = jsonDecode(raw);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      // Keep the original index intact for recovery, but do not let it block
+      // access to documents already in the new store.
+      return;
+    }
     if (decoded is! Map<String, dynamic> ||
         decoded.values.any((value) => value is! String)) {
-      throw const FormatException('Saved drawing index is damaged.');
+      // Keep malformed legacy data available for recovery without preventing
+      // the new store from being used.
+      return;
     }
     final remaining = await backend.importLegacyDocuments(
       decoded.cast<String, String>(),
