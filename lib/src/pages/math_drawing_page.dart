@@ -670,28 +670,56 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   Future<String?> _askDocumentName() async {
     var value = '';
+    var validationMessage = '';
     return showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('保存绘图'),
-        content: TextField(
-          autofocus: true,
-          onChanged: (text) => value = text,
-          decoration: InputDecoration(
-            labelText: '名称',
-            hintText: _currentDocumentName,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('保存绘图'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                autofocus: true,
+                onChanged: (text) {
+                  value = text;
+                  if (validationMessage.isNotEmpty && text.trim().isNotEmpty) {
+                    setDialogState(() => validationMessage = '');
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '名称',
+                  hintText: _currentDocumentName,
+                ),
+              ),
+              if (validationMessage.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  validationMessage,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () {
+                final name = value.trim();
+                if (name.isEmpty) {
+                  setDialogState(() => validationMessage = '请输入绘图名称后继续。');
+                  return;
+                }
+                Navigator.pop(context, name);
+              },
+              child: const Text('继续'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, value.trim()),
-            child: const Text('继续'),
-          ),
-        ],
       ),
     );
   }
