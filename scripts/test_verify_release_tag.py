@@ -7,6 +7,8 @@ import unittest
 
 
 SCRIPT = Path(__file__).with_name("verify-release-tag.sh")
+AUTHORIZED_TAG_FIXTURE = Path(__file__).with_name("testdata") / "authorized-release-tag"
+AUTHORIZED_TAG_OBJECT_SHA = "214a53c81398605e3b58bf14f92657865599c86f"
 AUTHORIZED_TAGGER = "110079544+JohnXu22786@users.noreply.github.com"
 
 
@@ -59,10 +61,9 @@ class VerifyReleaseTagTest(unittest.TestCase):
         cls.fixture_directory.cleanup()
 
     def local_authorized_tag(self):
-        repository = SCRIPT.parent.parent
-        tag_data = run(["git", "-C", str(repository), "cat-file", "tag", "v0.1.5"])
-        object_sha = run(["git", "-C", str(repository), "rev-parse", "v0.1.5"]).strip()
-        commit_sha = run(["git", "-C", str(repository), "rev-parse", "v0.1.5^{}"]).strip()
+        tag_data = AUTHORIZED_TAG_FIXTURE.read_text()
+        object_sha = AUTHORIZED_TAG_OBJECT_SHA
+        commit_sha = tag_data.splitlines()[0].removeprefix("object ")
         return tag_data, object_sha, commit_sha
 
     def run_verifier(self, scenario, *, tag_data=None, tag_object_sha=None, target_commit=None, checked_out_commit=None, include_key=True):
