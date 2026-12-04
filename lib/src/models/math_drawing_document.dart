@@ -37,6 +37,64 @@ class MathDrawingDocument {
         viewport.yMin >= viewport.yMax) {
       throw const FormatException('2D viewport bounds are invalid.');
     }
+    // Validate the IDs and references that will actually be written. The
+    // serializer assigns stable fallback IDs for older in-memory snapshots
+    // whose objects have missing or colliding IDs.
+    final view3D = _snapshotToJson(drawing)['view3D'] as Map<String, dynamic>;
+    final serializedObjects = view3D['objects'] as List<Map<String, dynamic>>;
+    final objects = drawing.scene3D;
+    final ids = serializedObjects
+        .map((object) => object['id'] as String)
+        .toSet();
+    final objectsById = {
+      for (var i = 0; i < objects.length; i++)
+        serializedObjects[i]['id'] as String: objects[i],
+    };
+    if (ids.length != objects.length ||
+        serializedObjects.any((object) => (object['id'] as String).isEmpty)) {
+      throw const FormatException(
+        '3D object IDs must be non-empty and unique.',
+      );
+    }
+    final serializedAttachments =
+        view3D['pointAttachments'] as List<Map<String, dynamic>>;
+    for (final attachment in serializedAttachments) {
+      final pointId = attachment['pointId'] as String;
+      final targetId = attachment['targetId'] as String;
+      if (!ids.contains(pointId) ||
+          !ids.contains(targetId) ||
+          objectsById[pointId]?.type != Object3DType.point) {
+        throw const FormatException(
+          'Point attachment references an unknown object ID.',
+        );
+      }
+    }
+    final serializedDependencies =
+        view3D['constructionDependencies'] as List<Map<String, dynamic>>;
+    for (final (index, dependency)
+        in drawing.constructionDependencies3D.indexed) {
+      final serializedDependency = serializedDependencies[index];
+      final objectId = serializedDependency['objectId'] as String;
+      final inputPoints =
+          serializedDependency['inputPoints'] as List<Map<String, dynamic>>;
+      final sourcePointIds =
+          serializedDependency['sourcePointIds'] as List<String?>;
+      if (!ids.contains(objectId) ||
+          !_dependencyMatchesObjectType(dependency, objectsById[objectId]) ||
+          dependency.polygonSides < 3 ||
+          dependency.polygonSides > 12 ||
+          inputPoints.length != sourcePointIds.length ||
+          sourcePointIds.any(
+            (id) =>
+                id != null &&
+                (!ids.contains(id) ||
+                    objectsById[id]?.type != Object3DType.point),
+          )) {
+        throw const FormatException(
+          'Construction dependency references an invalid object.',
+        );
+      }
+    }
   }
 
   Map<String, dynamic> toJson() {
