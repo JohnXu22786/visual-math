@@ -1992,7 +1992,7 @@ class MathExpression {
   /// Known function names (sin, cos, sqrt, etc.) are NOT modified.
   static String _addImplicitMultiplication(String expr) {
     final tokens =
-        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z]\w*|[^\s]')
+        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*|[^\s]')
             .allMatches(expr)
             .expand((match) {
               final token = match[0]!;
@@ -2005,7 +2005,7 @@ class MathExpression {
             })
             .toList();
     final result = StringBuffer();
-    bool identifier(String token) => RegExp(r'^[a-zA-Z]\w*$').hasMatch(token);
+    bool identifier(String token) => RegExp(r'^[a-zA-Z_]\w*$').hasMatch(token);
     bool number(String token) => double.tryParse(token) != null;
     for (var i = 0; i < tokens.length; i++) {
       final token = tokens[i];

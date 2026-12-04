@@ -160,6 +160,14 @@ void main() {
       expect(providedValue.evaluator(3), closeTo(7.5, 1e-10));
     });
 
+    test('implicit multiplication accepts leading-underscore parameters', () {
+      final expr = MathExpression.fromInput('2_a', parameterValues: {'_a': 3});
+
+      expect(expr.isValid, isTrue, reason: expr.parseError);
+      expect(expr.parameters, {'_a'});
+      expect(expr.evaluator(0), closeTo(6, 1e-10));
+    });
+
     test('implicit multiplication does not break function names', () {
       final expr = MathExpression.fromInput('sin(x) + cos(x)');
       expect(expr.isValid, isTrue);
