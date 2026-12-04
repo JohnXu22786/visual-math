@@ -1004,6 +1004,52 @@ void main() {
     expect(restored.opacity, 0.4);
   });
 
+  testWidgets('restoring invalid formula keeps a linked unlabeled 3D object', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(_buildTestApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    final current = controller.snapshot!;
+    final formula = current.formulas.single.copyWith(
+      rawExpression: 'x +',
+      clearParsed: true,
+    );
+    final document = MathDrawingDocument.decode(
+      MathDrawingDocument(
+        name: 'unlabeled saved plot',
+        drawing: MathDrawingSnapshot(
+          formulas: [formula],
+          parameters: {},
+          activeView: ViewMode.mode3D,
+          activeTool: ConstructionTool.move,
+          viewport2D: current.viewport2D,
+          camera3D: current.camera3D,
+          projection3D: current.projection3D,
+          scene3D: [
+            Object3D.point(const Point3D(1, 2, 3)).copyWith(
+              documentId: 'saved-invalid-plot',
+              formulaRowId: formula.id,
+            ),
+          ],
+        ),
+      ).encode(),
+    );
+
+    controller.restore(document.drawing);
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(controller.snapshot!.scene3D, hasLength(1));
+    expect(
+      controller.snapshot!.scene3D.single.documentId,
+      'saved-invalid-plot',
+    );
+    expect(controller.snapshot!.scene3D.single.formulaRowId, formula.id);
+    expect(controller.snapshot!.scene3D.single.label, isNull);
+  });
+
   testWidgets('3D replots preserve constructed objects and relationships', (
     tester,
   ) async {
