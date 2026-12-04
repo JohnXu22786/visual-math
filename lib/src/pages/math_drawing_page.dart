@@ -109,6 +109,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   String? _currentDocumentName;
   Map<String, dynamic> _currentDocumentExtensions = const {};
   String? _savedDrawingFingerprint;
+  int _drawingOpenRequest = 0;
 
   @override
   void initState() {
@@ -810,14 +811,17 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<void> _openDrawingList() async {
+    final request = ++_drawingOpenRequest;
     final List<String> names;
     try {
       names = await widget.documentStorage.listNames();
     } catch (error) {
-      _showError('无法读取绘图列表：$error');
+      if (mounted && request == _drawingOpenRequest) {
+        _showError('无法读取绘图列表：$error');
+      }
       return;
     }
-    if (!mounted) return;
+    if (!mounted || request != _drawingOpenRequest) return;
     final selected = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -835,12 +839,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ],
       ),
     );
-    if (!mounted || selected == null) return;
+    if (!mounted || request != _drawingOpenRequest || selected == null) return;
     if (!await _confirmUnsavedChanges() || !mounted) return;
     final approvedFingerprint = _drawingFingerprint(_makeSnapshot());
     try {
       final document = await widget.documentStorage.load(selected);
-      if (!mounted || document == null) return;
+      if (!mounted || request != _drawingOpenRequest || document == null) {
+        return;
+      }
       if (!await _confirmUnsavedChanges(
             baselineFingerprint: approvedFingerprint,
           ) ||
@@ -854,7 +860,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       });
       _scheduleSavedDrawingFingerprint();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _drawingOpenRequest) return;
       if (error is FormatException) {
         final formatError = error.message.toString();
         final String message;

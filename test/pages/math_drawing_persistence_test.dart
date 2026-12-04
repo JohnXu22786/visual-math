@@ -42,6 +42,17 @@ class _DelayedLoadStorage extends _MemoryDrawingStorage {
   }
 }
 
+class _QueuedLoadStorage extends _MemoryDrawingStorage {
+  final loads = <Completer<MathDrawingDocument?>>[];
+
+  @override
+  Future<MathDrawingDocument?> load(String name) {
+    final load = Completer<MathDrawingDocument?>();
+    loads.add(load);
+    return load.future;
+  }
+}
+
 Future<void> _pumpWorkspace(WidgetTester tester) async {
   // Keep pumping deterministic frames for the canvas' active animation ticker.
   for (var i = 0; i < 8; i++) {
@@ -50,6 +61,189 @@ Future<void> _pumpWorkspace(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('only the latest concurrent drawing load can be applied', (
+    tester,
+  ) async {
+    final storage = _QueuedLoadStorage();
+    final controller = MathDrawingController();
+    MathDrawingSnapshot drawing(double xMin) => MathDrawingSnapshot(
+      formulas: const [],
+      parameters: const {},
+      activeView: ViewMode.mode2D,
+      activeTool: ConstructionTool.move,
+      viewport2D: Viewport(xMin: xMin, yMin: -10, xMax: 10, yMax: 10),
+      camera3D: const Camera3D(),
+      projection3D: ProjectionType.parallel,
+      scene3D: const [],
+    );
+    final older = MathDrawingDocument(name: 'Older', drawing: drawing(-20));
+    final newer = MathDrawingDocument(name: 'Newer', drawing: drawing(-30));
+    storage.documents.addAll({'Older': older, 'Newer': newer});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          controller: controller,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Older'));
+    await _pumpWorkspace(tester);
+    expect(storage.loads, hasLength(1));
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Newer'));
+    await _pumpWorkspace(tester);
+    expect(storage.loads, hasLength(2));
+
+    storage.loads[1].complete(newer);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+    storage.loads[0].complete(older);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(controller.snapshot!.viewport2D.xMin, -30);
+    expect(find.textContaining('无法打开绘图'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ignores errors from an obsolete drawing load', (tester) async {
+    final storage = _QueuedLoadStorage();
+    final errors = <String>[];
+    final controller = MathDrawingController()..onError = errors.add;
+    storage.documents.addAll({
+      'Older': MathDrawingDocument(
+        name: 'Older',
+        drawing: MathDrawingSnapshot(
+          formulas: const [],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+        ),
+      ),
+      'Newer': MathDrawingDocument(
+        name: 'Newer',
+        drawing: MathDrawingSnapshot(
+          formulas: const [],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: const Viewport(xMin: -30, yMin: -10, xMax: 10, yMax: 10),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+        ),
+      ),
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          controller: controller,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Older'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Newer'));
+    await _pumpWorkspace(tester);
+
+    storage.loads[1].complete(storage.documents['Newer']);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+    storage.loads[0].completeError(Exception('obsolete load failed'));
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(controller.snapshot!.viewport2D.xMin, -30);
+    expect(errors, isEmpty);
+    expect(find.textContaining('无法打开绘图'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('canceling a newer open attempt invalidates a pending load', (
+    tester,
+  ) async {
+    final storage = _QueuedLoadStorage();
+    final controller = MathDrawingController();
+    storage.documents['Older'] = MathDrawingDocument(
+      name: 'Older',
+      drawing: MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: const Viewport(xMin: -30, yMin: -10, xMax: 10, yMax: 10),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          controller: controller,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Older'));
+    await _pumpWorkspace(tester);
+    expect(storage.loads, hasLength(1));
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tapAt(const Offset(1, 1));
+    await _pumpWorkspace(tester);
+    storage.loads.single.complete(storage.documents['Older']);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(controller.snapshot!.viewport2D.xMin, -10);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('saves a named drawing and reopens it from the Files list', (
     tester,
   ) async {
