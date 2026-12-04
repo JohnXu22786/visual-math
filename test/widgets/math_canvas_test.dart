@@ -468,6 +468,41 @@ void main() {
     },
   );
 
+  testWidgets('touching zero markers use current formula parameters', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MathCanvas(key: key)),
+      ),
+    );
+    await tester.pump();
+    key.currentState!.setDisplaySettings(
+      showAxes: true,
+      showGrid: true,
+      showZeros: true,
+      showExtrema: false,
+    );
+
+    await key.currentState!.setFormulas([
+      FormulaEntry(
+        rawExpression: 'cos(x-a)-1',
+        parsed: MathExpression.fromInput('cos(x-a)-1'),
+        parameterValues: {'a': 2},
+      ),
+    ]);
+    await tester.pump();
+
+    final points = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((widget) => widget.painter)
+        .whereType<GraphPainter>()
+        .single
+        .characteristicPoints;
+    expect(points.any((point) => (point.$1 - 2).abs() < 1e-5), isTrue);
+  });
+
   testWidgets('publishes initial and resized curve samples after layout', (
     tester,
   ) async {
