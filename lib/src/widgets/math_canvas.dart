@@ -660,12 +660,14 @@ class MathCanvasState extends State<MathCanvas> {
   /// which comfortably accommodates normal interaction.
   static const double _renderMarginScale = 1.0;
 
+  Map<String, double> _currentParameterValues(FormulaEntry formula) => {
+    ...formula.parsed!.parameterValues,
+    ...formula.parameterValues,
+  };
+
   MathExpression _expressionWithCurrentParameters(FormulaEntry formula) {
     var parsed = formula.parsed!;
-    final parameterValues = {
-      ...parsed.parameterValues,
-      ...formula.parameterValues,
-    };
+    final parameterValues = _currentParameterValues(formula);
     if (parsed.parameters.any(
       (name) => parameterValues[name] != parsed.parameterValues[name],
     )) {
@@ -684,16 +686,17 @@ class MathCanvasState extends State<MathCanvas> {
     bool includePanMargin = true,
   }) {
     if (!formula.isValid) return [];
+    final parameterValues = _currentParameterValues(formula);
     final parsed = _expressionWithCurrentParameters(formula);
     final marginScale = includePanMargin ? _renderMarginScale : 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
     final domainStart = _resolveDomainValue(
       formula.domainStartExpression,
-      formula.parameterValues,
+      parameterValues,
     );
     final domainEnd = _resolveDomainValue(
       formula.domainEndExpression,
-      formula.parameterValues,
+      parameterValues,
     );
     if ((formula.domainStartExpression?.trim().isNotEmpty == true &&
             domainStart == null) ||
