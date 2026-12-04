@@ -516,7 +516,7 @@ class MathCanvasState extends State<MathCanvas> {
     final result = <(double, double, Color)>[];
     for (final curve in _formulaCurves) {
       if (curve.formula.parsed?.type != MathExpressionType.explicit) continue;
-      final expression = curve.formula.parsed!;
+      final expression = _expressionWithCurrentParameters(curve.formula);
       final factors = MathExpressionParser.touchingRootFactors(
         expression.normalizedExpression,
         variables: {'x', ...expression.parameters},
@@ -553,7 +553,7 @@ class MathCanvasState extends State<MathCanvas> {
                 y1.abs() <= y2.abs() &&
                 (y1.abs() < y0.abs() || y1.abs() < y2.abs())) {
               try {
-                final evaluate = curve.formula.parsed!.evaluator;
+                final evaluate = expression.evaluator;
                 var left = x0;
                 var right = p2['x']!;
                 for (var step = 0; step < 256; step++) {
@@ -660,16 +660,7 @@ class MathCanvasState extends State<MathCanvas> {
   /// which comfortably accommodates normal interaction.
   static const double _renderMarginScale = 1.0;
 
-  /// Sample a formula at the current viewport, optionally extending it by
-  /// [_renderMarginScale] on each side for smooth drag rendering.
-  ///
-  /// For explicit functions this returns a single polyline; for implicit
-  /// equations it returns many short contour segments (marching squares).
-  List<List<Map<String, double>>> _sampleCurve(
-    FormulaEntry formula, {
-    bool includePanMargin = true,
-  }) {
-    if (!formula.isValid) return [];
+  MathExpression _expressionWithCurrentParameters(FormulaEntry formula) {
     var parsed = formula.parsed!;
     final parameterValues = {
       ...parsed.parameterValues,
@@ -680,6 +671,20 @@ class MathCanvasState extends State<MathCanvas> {
     )) {
       parsed = parsed.withParameters(parameterValues);
     }
+    return parsed;
+  }
+
+  /// Sample a formula at the current viewport, optionally extending it by
+  /// [_renderMarginScale] on each side for smooth drag rendering.
+  ///
+  /// For explicit functions this returns a single polyline; for implicit
+  /// equations it returns many short contour segments (marching squares).
+  List<List<Map<String, double>>> _sampleCurve(
+    FormulaEntry formula, {
+    bool includePanMargin = true,
+  }) {
+    if (!formula.isValid) return [];
+    final parsed = _expressionWithCurrentParameters(formula);
     final marginScale = includePanMargin ? _renderMarginScale : 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
     final domainStart = _resolveDomainValue(
