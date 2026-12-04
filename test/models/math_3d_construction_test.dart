@@ -2,6 +2,40 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  test('distance construction labels a finite distance', () {
+    final state = ConstructionState(tool: ConstructionTool.distance);
+
+    expect(
+      state.addPoint(const Point3D(1, 2, 3)),
+      ConstructionAction.advanceStep,
+    );
+    expect(state.addPoint(const Point3D(4, 6, 3)), ConstructionAction.complete);
+
+    expect(state.result?.label, '长度 5.000');
+  });
+
+  test('distance rejects overflow and can recover with a finite endpoint', () {
+    final state = ConstructionState(tool: ConstructionTool.distance);
+    const start = Point3D(-1e308, 0, 0);
+
+    expect(state.addPoint(start), ConstructionAction.advanceStep);
+    expect(
+      state.addPoint(const Point3D(1e308, 0, 0)),
+      ConstructionAction.awaitInput,
+    );
+    expect(state.points, [start]);
+    expect(state.result, isNull);
+    expect(state.currentInstruction, contains('距离过大'));
+    expect(state.currentInstruction, isNot(contains('Infinity')));
+
+    expect(
+      state.addPoint(const Point3D(-5e307, 0, 0)),
+      ConstructionAction.complete,
+    );
+    expect(state.result?.label, startsWith('长度 5e+307'));
+    expect(state.result?.label, isNot(contains('Infinity')));
+  });
+
   test('line, segment, and ray reject overflowing endpoint directions', () {
     for (final tool in [
       ConstructionTool.line,
