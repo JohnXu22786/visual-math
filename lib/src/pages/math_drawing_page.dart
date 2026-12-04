@@ -773,10 +773,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     return true;
   }
 
-  Future<bool> _confirmUnsavedChanges() async {
+  Future<bool> _confirmUnsavedChanges({String? baselineFingerprint}) async {
     await _flushEditors();
     if (!mounted) return false;
-    if (_savedDrawingFingerprint == _drawingFingerprint(_makeSnapshot())) {
+    final currentFingerprint = _drawingFingerprint(_makeSnapshot());
+    if (currentFingerprint == baselineFingerprint ||
+        currentFingerprint == _savedDrawingFingerprint) {
       return true;
     }
     final save = await showDialog<bool>(
@@ -833,9 +835,16 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
     if (!mounted || selected == null) return;
     if (!await _confirmUnsavedChanges() || !mounted) return;
+    final approvedFingerprint = _drawingFingerprint(_makeSnapshot());
     try {
       final document = await widget.documentStorage.load(selected);
       if (!mounted || document == null) return;
+      if (!await _confirmUnsavedChanges(
+            baselineFingerprint: approvedFingerprint,
+          ) ||
+          !mounted) {
+        return;
+      }
       _restoreSnapshot(document.drawing);
       setState(() {
         _currentDocumentName = document.name;

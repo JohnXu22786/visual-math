@@ -168,6 +168,157 @@ void main() {
     );
   }
 
+  testWidgets('does not prompt again after saving edits during load', (
+    tester,
+  ) async {
+    final storage = _DelayedLoadStorage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'x^2',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Target');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+    final target = storage.documents['Target']!;
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Target'));
+    await _pumpWorkspace(tester);
+    expect(storage.loadStarted, isTrue);
+
+    await tester.tap(find.byTooltip('添加公式'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Saved during load');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+
+    storage.loadResult.complete(target);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(find.text('有未保存的更改'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('does not re-prompt for changes already discarded before load', (
+    tester,
+  ) async {
+    final storage = _DelayedLoadStorage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'x^2',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Target');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+    final target = storage.documents['Target']!;
+
+    await tester.tap(find.byTooltip('添加公式'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Target'));
+    await _pumpWorkspace(tester);
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    await tester.tap(find.text('放弃'));
+    await _pumpWorkspace(tester);
+    expect(storage.loadStarted, isTrue);
+
+    storage.loadResult.complete(target);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(find.text('有未保存的更改'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('rechecks unsaved edits made while a drawing loads', (
+    tester,
+  ) async {
+    final storage = _DelayedLoadStorage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'x^2',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Target');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+    final target = storage.documents['Target']!;
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Target'));
+    await _pumpWorkspace(tester);
+    expect(storage.loadStarted, isTrue);
+
+    await tester.tap(find.byTooltip('添加公式'));
+    await _pumpWorkspace(tester);
+    storage.loadResult.complete(target);
+    await tester.pump();
+    await _pumpWorkspace(tester);
+
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Preserved');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+
+    expect(storage.documents['Preserved']!.drawing.formulas, hasLength(2));
+    expect(
+      storage.documents['Preserved']!.drawing.formulas.first.rawExpression,
+      'x^2',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('saving preserves the unavailable view of an opened document', (
     tester,
   ) async {
