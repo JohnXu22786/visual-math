@@ -8,6 +8,69 @@ import 'package:visual_math/visual_math.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'does not save documents with dangling 3D relationship references',
+    () async {
+      const storage = MathDrawingStorage();
+      final scene = [
+        Object3D.point(const Point3D(0, 0, 0)).copyWith(documentId: 'point'),
+        Object3D.sphere(
+          center: const Point3D(0, 0, 0),
+          radius: 1,
+        ).copyWith(documentId: 'sphere'),
+      ];
+      MathDrawingSnapshot drawing({
+        List<PointAttachment> attachments = const [],
+        List<ConstructionDependency> dependencies = const [],
+      }) => MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode3D,
+        activeTool: ConstructionTool.sphere,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: scene,
+        pointAttachments3D: attachments,
+        constructionDependencies3D: dependencies,
+      );
+
+      await expectLater(
+        storage.save(
+          MathDrawingDocument(
+            name: 'dangling attachment',
+            drawing: drawing(
+              attachments: const [
+                PointAttachment(pointId: 'point', targetId: 'missing-target'),
+              ],
+            ),
+          ),
+        ),
+        throwsFormatException,
+      );
+      await expectLater(
+        storage.save(
+          MathDrawingDocument(
+            name: 'dangling dependency',
+            drawing: drawing(
+              dependencies: [
+                ConstructionDependency(
+                  objectId: 'sphere',
+                  tool: ConstructionTool.sphere,
+                  inputPoints: const [Point3D(0, 0, 0)],
+                  sourcePointIds: const ['missing-point'],
+                  workingPlaneNormal: Vector3D.unitZ,
+                  polygonSides: 6,
+                ),
+              ],
+            ),
+          ),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('migrates legacy preference documents into app-private files', () async {
     final directory = await Directory.systemTemp.createTemp(
       'visual-math-storage-migration-',

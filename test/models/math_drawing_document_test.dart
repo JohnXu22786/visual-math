@@ -438,6 +438,78 @@ void main() {
     }
   });
 
+  test('cannot encode a document with a dangling point attachment', () {
+    final document = MathDrawingDocument(
+      name: 'dangling attachment',
+      drawing: snapshot(
+        attachments: const [
+          PointAttachment(pointId: 'missing-point', targetId: 'sphere-id'),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('cannot encode a document with dangling construction references', () {
+    final document = MathDrawingDocument(
+      name: 'dangling dependency',
+      drawing: snapshot(
+        dependencies: [
+          ConstructionDependency(
+            objectId: 'missing-object',
+            tool: ConstructionTool.sphere,
+            inputPoints: const [Point3D(1, 2, 3)],
+            sourcePointIds: const ['missing-point'],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 6,
+          ),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('cannot encode a dependency with mismatched source point counts', () {
+    final document = MathDrawingDocument(
+      name: 'mismatched dependency',
+      drawing: snapshot(
+        dependencies: [
+          ConstructionDependency(
+            objectId: 'sphere-id',
+            tool: ConstructionTool.sphere,
+            inputPoints: const [Point3D(1, 2, 3)],
+            sourcePointIds: const [],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 6,
+          ),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('round trips valid point attachments and construction dependencies', () {
+    final document = MathDrawingDocument(
+      name: 'valid relationships',
+      drawing: snapshot(),
+    );
+
+    final restored = MathDrawingDocument.decode(document.encode());
+
+    expect(restored.drawing.pointAttachments3D.single.pointId, 'point-id');
+    expect(restored.drawing.pointAttachments3D.single.targetId, 'sphere-id');
+    expect(
+      restored.drawing.constructionDependencies3D.single.objectId,
+      'sphere-id',
+    );
+    expect(restored.drawing.constructionDependencies3D.single.sourcePointIds, [
+      'point-id',
+    ]);
+  });
+
   test('rejects dangling construction references', () {
     final json = MathDrawingDocument(name: 'x', drawing: snapshot()).toJson();
     final drawing = json['drawing'] as Map<String, dynamic>;
