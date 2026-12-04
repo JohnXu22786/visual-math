@@ -419,8 +419,32 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     return v;
   }
 
+  final rawFormulas = list(j['formulas'], 'formulas');
+  final rawView3D = obj(j['view3D'], 'view3D');
+  final rawSceneObjects = list(rawView3D['objects'], 'view3D.objects');
+  final usedObjectIds = <String>{
+    for (final (index, object) in rawSceneObjects.indexed)
+      _optional<String>(object, 'id', 'object-$index'),
+    for (final formula in rawFormulas)
+      if (formula['hiddenPlot3D'] != null)
+        _optional<String>(
+          obj(formula['hiddenPlot3D'], 'hiddenPlot3D'),
+          'id',
+          '',
+        ),
+  }..remove('');
+  final hiddenPlotFallbackIds = <int, String>{};
+  for (final (index, formula) in rawFormulas.indexed) {
+    final rawPlot = formula['hiddenPlot3D'];
+    if (rawPlot != null && !obj(rawPlot, 'hiddenPlot3D').containsKey('id')) {
+      hiddenPlotFallbackIds[index] = _addUniqueFallback(
+        'hidden-plot-$index',
+        usedObjectIds,
+      );
+    }
+  }
   final formulas = [
-    for (final f in list(j['formulas'], 'formulas'))
+    for (final (index, f) in rawFormulas.indexed)
       FormulaEntry(
         id: _required<String>(f, 'id'),
         rawExpression: _required<String>(f, 'source'),
@@ -434,7 +458,10 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
         visible: _required<bool>(f, 'visible'),
         hiddenPlot3D: f['hiddenPlot3D'] == null
             ? null
-            : _objectFromJson(obj(f['hiddenPlot3D'], 'hiddenPlot3D'), ''),
+            : _objectFromJson(
+                obj(f['hiddenPlot3D'], 'hiddenPlot3D'),
+                hiddenPlotFallbackIds[index] ?? '',
+              ),
         domainStartExpression: _optional<String>(f, 'domainStart', ''),
         domainEndExpression: _optional<String>(f, 'domainEnd', ''),
         includeDomainStart: _optional<bool>(f, 'includeDomainStart', true),
@@ -491,7 +518,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
   if (viewport.xMin >= viewport.xMax || viewport.yMin >= viewport.yMax) {
     throw const FormatException('2D viewport bounds are invalid.');
   }
-  final v3 = obj(j['view3D'], 'view3D');
+  final v3 = rawView3D;
   final v2 = j['view2D'] == null
       ? const <String, dynamic>{}
       : obj(j['view2D'], 'view2D');
@@ -506,7 +533,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       .firstOrNull;
   if (projection == null) throw const FormatException('Unknown 3D projection.');
   final objects = [
-    for (final (index, object) in list(v3['objects'], 'view3D.objects').indexed)
+    for (final (index, object) in rawSceneObjects.indexed)
       _objectFromJson(object, 'object-$index'),
   ];
   final sceneIds = objects.map((object) => object.documentId).toSet();

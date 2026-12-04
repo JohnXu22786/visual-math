@@ -270,6 +270,54 @@ void main() {
     );
   });
 
+  test('assigns stable unique IDs to hidden plots missing saved IDs', () {
+    final document = MathDrawingDocument(
+      name: 'legacy hidden plot IDs',
+      drawing: snapshot(
+        formulas: [
+          FormulaEntry(
+            id: 'first',
+            rawExpression: 'x',
+            hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0)),
+          ),
+          FormulaEntry(
+            id: 'second',
+            rawExpression: 'y',
+            hiddenPlot3D: Object3D.point(const Point3D(1, 0, 0)),
+          ),
+        ],
+        scene: [
+          Object3D.point(const Point3D(2, 0, 0))
+              .copyWith(documentId: 'hidden-plot-0'),
+        ],
+        attachments: const [],
+        dependencies: const [],
+      ),
+    );
+    final legacyJson = document.toJson();
+    final formulas =
+        ((legacyJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    for (final formula in formulas) {
+      ((formula as Map<String, dynamic>)['hiddenPlot3D']
+              as Map<String, dynamic>)
+          .remove('id');
+    }
+    final source = jsonEncode(legacyJson);
+
+    List<String> hiddenPlotIds() =>
+        MathDrawingDocument.decode(source).drawing.formulas
+            .map((formula) => formula.hiddenPlot3D!.documentId)
+            .toList();
+
+    final ids = hiddenPlotIds();
+    expect(ids, ['hidden-plot-0-1', 'hidden-plot-1']);
+    expect(ids.every((id) => id.isNotEmpty), isTrue);
+    expect(ids.toSet().length, ids.length);
+    expect(ids, hiddenPlotIds());
+    expect(ids, isNot(contains('hidden-plot-0')));
+  });
+
   test('assigns unique fallback IDs when saved IDs collide', () {
     final drawing = snapshot(
       formulas: const [
