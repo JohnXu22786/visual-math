@@ -53,6 +53,43 @@ void main() {
       expect(evaluate({'x': 2}), 516);
     });
 
+    test('exponentiation binds more tightly than a leading unary minus', () {
+      final evaluate = MathExpressionParser.parse('-2^2', variables: const []);
+
+      expect(evaluate({}), -4);
+      expect(
+        MathExpressionParser.toJavaScript('-2^2', variables: const []),
+        '-Math.pow(2,2)',
+      );
+    });
+
+    test('leading unary minus applies after the variable power', () {
+      final evaluate = MathExpressionParser.parse(
+        '-x^2',
+        variables: const ['x'],
+      );
+
+      expect(evaluate({'x': 3}), -9);
+      expect(evaluate({'x': -3}), -9);
+    });
+
+    test(
+      'negative exponents and right-associative powers remain supported',
+      () {
+        final negativeExponent = MathExpressionParser.parse(
+          '2^-2',
+          variables: const [],
+        );
+        final rightAssociative = MathExpressionParser.parse(
+          '2^3^2',
+          variables: const [],
+        );
+
+        expect(negativeExponent({}), 0.25);
+        expect(rightAssociative({}), 512);
+      },
+    );
+
     test('evaluates supported constants and unary and binary functions', () {
       final evaluate = MathExpressionParser.parse(
         'sin(pi / 2) + log(2, 8) + pow(2, 3) + sqrt2',
