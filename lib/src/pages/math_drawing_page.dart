@@ -836,6 +836,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     try {
       final document = await widget.documentStorage.load(selected);
       if (!mounted || document == null) return;
+      if (!await _confirmUnsavedChanges() || !mounted) return;
       _restoreSnapshot(document.drawing);
       setState(() {
         _currentDocumentName = document.name;
