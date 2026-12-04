@@ -524,7 +524,7 @@ class MathCanvasState extends State<MathCanvas> {
       final powerBases = <double Function(double)>[];
       for (final factor in factors) {
         final base = MathExpression.fromInput(factor)
-            .withParameters(curve.formula.parameterValues);
+            .withParameters(expression.parameterValues);
         if (base.isValid) powerBases.add(base.evaluator);
       }
       for (final points in curve.polylines) {
