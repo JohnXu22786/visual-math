@@ -275,6 +275,18 @@ void main() {
       expect(hit, const Point3D(1, 2, 2));
     });
 
+    test('rejects ray-plane hits with overflowing coordinates', () {
+      const ray = Ray3D(Point3D(1e308, 0, 0), Vector3D(1, 0, 1));
+
+      final hit = intersectRayPlane(
+        ray,
+        point: const Point3D(0, 0, 1e308),
+        normal: Vector3D.unitZ,
+      );
+
+      expect(hit, isNull);
+    });
+
     test('does not create a false hit for a parallel ray', () {
       const ray = Ray3D(Point3D(0, 0, 1), Vector3D.unitX);
 

@@ -156,7 +156,8 @@ Point3D? intersectRayPlane(
   }
   if (distance.isFinite) {
     if (!allowBehind && distance < 0) return null;
-    return ray.origin + direction * distance;
+    final hit = ray.origin + direction * distance;
+    return hit.x.isFinite && hit.y.isFinite && hit.z.isFinite ? hit : null;
   }
 
   // The ray parameter can exceed the largest double even when cancellation
