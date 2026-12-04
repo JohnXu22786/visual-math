@@ -54,6 +54,7 @@ void main() {
       await tester.pump();
       await tester.tapAt(sphereTap);
       await tester.pump();
+      expect(instruction, isNot('再点击第二个相交对象'));
       return state.objects
           .where((object) => object.type == Object3DType.point)
           .toList();
@@ -85,6 +86,19 @@ void main() {
       expect(point.x.isFinite, isTrue);
       expect(point.y.isFinite, isTrue);
       expect(point.z.isFinite, isTrue);
+    }
+
+    final extremeSegment = await intersect(
+      const Object3D.line(Point3D(-1e308, -1e308, 0), Point3D(1e308, 1e308, 0)),
+      const Object3D.sphere(center: Point3D.origin, radius: 1e307),
+      Point3D.origin,
+      const Offset(20, 20),
+    );
+    expect(extremeSegment, hasLength(2));
+    for (final object in extremeSegment) {
+      expect(object.point.x.isFinite, isTrue);
+      expect(object.point.y.isFinite, isTrue);
+      expect(object.point.z.isFinite, isTrue);
     }
   });
 }

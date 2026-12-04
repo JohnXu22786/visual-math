@@ -72,6 +72,24 @@ void main() {
     expect(refreshedCrossing.single.point.x, closeTo(0.5, 1e-12));
     expect(refreshedCrossing.single.point.z, closeTo(0, 1e-25));
 
+    final extremeCrossing = await intersect(
+      const Object3D.line(Point3D(-1e308, 0, 0), Point3D(1e308, 0, 0)),
+      plane: const Object3D.plane(a: 1, d: 0),
+      lineTap: Point3D.origin,
+      planeTap: const Point3D(0, 2, 0),
+    );
+    expect(extremeCrossing, hasLength(1));
+    expect(extremeCrossing.single.point.x, closeTo(0, 1e-12));
+
+    final extremeDiagonalCrossing = await intersect(
+      const Object3D.line(Point3D(-1e308, -1e308, 0), Point3D(1e308, 1e308, 0)),
+      plane: const Object3D.plane(a: 1, b: 1, d: 0),
+      lineTap: Point3D.origin,
+      planeTap: const Point3D(0, 0, 2),
+    );
+    expect(extremeDiagonalCrossing, hasLength(1));
+    expect(extremeDiagonalCrossing.single.point.x, closeTo(0, 1e-12));
+
     final parallel = await intersect(
       const Object3D.line(Point3D(0, 0, 1e-13), Point3D(1, 0, 1e-13)),
     );
