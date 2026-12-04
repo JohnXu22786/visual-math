@@ -468,7 +468,7 @@ void main() {
     },
   );
 
-  testWidgets('touching zero markers use current formula parameters', (
+  testWidgets('touching zero markers use merged formula parameters', (
     tester,
   ) async {
     final key = GlobalKey<MathCanvasState>();
@@ -485,22 +485,49 @@ void main() {
       showExtrema: false,
     );
 
-    await key.currentState!.setFormulas([
-      FormulaEntry(
-        rawExpression: 'cos(x-a)-1',
-        parsed: MathExpression.fromInput('cos(x-a)-1'),
-        parameterValues: {'a': 2},
-      ),
-    ]);
-    await tester.pump();
+    Future<List<(double, double, Color)>> zeros(FormulaEntry formula) async {
+      await key.currentState!.setFormulas([formula]);
+      await tester.pump();
+      return tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((widget) => widget.painter)
+          .whereType<GraphPainter>()
+          .single
+          .characteristicPoints;
+    }
 
-    final points = tester
-        .widgetList<CustomPaint>(find.byType(CustomPaint))
-        .map((widget) => widget.painter)
-        .whereType<GraphPainter>()
-        .single
-        .characteristicPoints;
-    expect(points.any((point) => (point.$1 - 2).abs() < 1e-5), isTrue);
+    final parsedOnly = await zeros(
+      FormulaEntry(
+        rawExpression: '(x-a)^2',
+        parsed: MathExpression.fromInput(
+          '(x-a)^2',
+          parameterValues: {'a': 5.123456},
+        ),
+      ),
+    );
+    expect(
+      parsedOnly.any((point) => (point.$1 - 5.123456).abs() < 1e-5),
+      isTrue,
+    );
+
+    final entryOverride = await zeros(
+      FormulaEntry(
+        rawExpression: '(x-a)^2',
+        parsed: MathExpression.fromInput(
+          '(x-a)^2',
+          parameterValues: {'a': 5.123456},
+        ),
+        parameterValues: {'a': 2.123456},
+      ),
+    );
+    expect(
+      entryOverride.any((point) => (point.$1 - 2.123456).abs() < 1e-5),
+      isTrue,
+    );
+    expect(
+      entryOverride.any((point) => (point.$1 - 5.123456).abs() < 1e-5),
+      isFalse,
+    );
   });
 
   testWidgets('publishes initial and resized curve samples after layout', (
