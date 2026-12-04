@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'math_drawing_document.dart';
+import 'math_drawing_file_reservation.dart';
 import 'math_drawing_storage_error.dart';
 
 Future<Directory> _documentsDirectory() async {
@@ -378,34 +379,54 @@ Future<void> _saveDocument(
 }) async {
   final source = document.encode();
   final target = await _fileFor(document.name);
-  final legacy = await _legacyFiles(target.parent, document.name);
-  if ((await target.exists() || legacy.isNotEmpty) && !overwrite) {
+  final reservation = overwrite
+      ? null
+      : await MathDrawingFileReservation.acquire('${target.path}.reserve');
+  if (!overwrite && reservation == null) {
     throw DuplicateDrawingException(document.name);
   }
-  final temp = File(
-    '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
-  );
-  await _nameFile(target).writeAsString(document.name, flush: true);
-  await temp.writeAsString(source, flush: true);
   try {
-    await temp.rename(target.path);
-  } catch (_) {
-    if (!overwrite || !await target.exists()) rethrow;
-    final backup = File('${target.path}.backup');
-    await target.rename(backup.path);
+    final legacy = await _legacyFiles(target.parent, document.name);
+    if ((await target.exists() || legacy.isNotEmpty) && !overwrite) {
+      throw DuplicateDrawingException(document.name);
+    }
+    final temp = File(
+      '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
     try {
-      await temp.rename(target.path);
-      await backup.delete();
-    } catch (_) {
-      if (!await target.exists() && await backup.exists())
-        await backup.rename(target.path);
-      rethrow;
+      await _nameFile(target).writeAsString(document.name, flush: true);
+      await temp.writeAsString(source, flush: true);
+      try {
+        if (reservation == null) {
+          await temp.rename(target.path);
+        } else {
+          if (!reservation.isOwner) {
+            throw DuplicateDrawingException(document.name);
+          }
+          temp.renameSync(target.path);
+        }
+      } catch (_) {
+        if (!overwrite || !await target.exists()) rethrow;
+        final backup = File('${target.path}.backup');
+        await target.rename(backup.path);
+        try {
+          await temp.rename(target.path);
+          await backup.delete();
+        } catch (_) {
+          if (!await target.exists() && await backup.exists()) {
+            await backup.rename(target.path);
+          }
+          rethrow;
+        }
+      }
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+    for (final file in legacy) {
+      if (await file.exists()) await file.delete();
     }
   } finally {
-    if (await temp.exists()) await temp.delete();
-  }
-  for (final file in legacy) {
-    if (await file.exists()) await file.delete();
+    await reservation?.release();
   }
 }
 
