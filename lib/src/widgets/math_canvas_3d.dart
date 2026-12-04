@@ -2876,30 +2876,88 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   List<Point3D> _createIntersectionPoints(Object3D first, Object3D second) {
     if (identical(first, second)) return const [];
 
-    ({Point3D origin, Vector3D direction, double minT, double maxT})? lineInfo(
-      Object3D object,
-    ) {
+    double directionMagnitude(Vector3D direction) {
+      final scale = dart_math.max(
+        direction.x.abs(),
+        dart_math.max(direction.y.abs(), direction.z.abs()),
+      );
+      if (scale == 0) return 0;
+      final x = direction.x / scale;
+      final y = direction.y / scale;
+      final z = direction.z / scale;
+      return scale * dart_math.sqrt(x * x + y * y + z * z);
+    }
+
+    ({
+      Point3D origin,
+      Vector3D direction,
+      double minT,
+      double maxT,
+      double parameterScale,
+    })?
+    lineInfo(Object3D object) {
       if (object.type != Object3DType.line &&
           object.type != Object3DType.vector)
         return null;
       final origin = object.type == Object3DType.vector
           ? object.point
           : object.pointA;
-      final direction = object.type == Object3DType.vector
+      var direction = object.type == Object3DType.vector
           ? object.vector
           : object.pointB - object.pointA;
+      var segmentMaxT = 1.0;
+      var parameterScale = 1.0;
+      if (object.type == Object3DType.line &&
+          (!direction.x.isFinite ||
+              !direction.y.isFinite ||
+              !direction.z.isFinite ||
+              !directionMagnitude(direction).isFinite)) {
+        // Halve before subtracting so opposite-sign finite endpoints do not
+        // overflow. Quarter the delta only when its magnitude would overflow.
+        direction = Vector3D(
+          object.pointB.x / 2 - object.pointA.x / 2,
+          object.pointB.y / 2 - object.pointA.y / 2,
+          object.pointB.z / 2 - object.pointA.z / 2,
+        );
+        segmentMaxT = 2;
+        parameterScale = 2;
+        if (!directionMagnitude(direction).isFinite) {
+          direction = Vector3D(
+            object.pointB.x / 4 - object.pointA.x / 4,
+            object.pointB.y / 4 - object.pointA.y / 4,
+            object.pointB.z / 4 - object.pointA.z / 4,
+          );
+          segmentMaxT = 4;
+          parameterScale = 4;
+        }
+      }
+      if (!origin.x.isFinite ||
+          !origin.y.isFinite ||
+          !origin.z.isFinite ||
+          !direction.x.isFinite ||
+          !direction.y.isFinite ||
+          !direction.z.isFinite) {
+        return null;
+      }
       if (direction.x == 0 && direction.y == 0 && direction.z == 0) {
         return null;
       }
       if (object.type == Object3DType.vector ||
           object.lineKind == Line3DKind.segment) {
-        return (origin: origin, direction: direction, minT: 0, maxT: 1);
+        return (
+          origin: origin,
+          direction: direction,
+          minT: 0,
+          maxT: segmentMaxT,
+          parameterScale: parameterScale,
+        );
       }
       return (
         origin: origin,
         direction: direction,
         minT: object.lineKind == Line3DKind.ray ? 0 : double.negativeInfinity,
         maxT: double.infinity,
+        parameterScale: parameterScale,
       );
     }
 
@@ -2925,22 +2983,62 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           .toDouble();
     }
 
+    double coordinateOnLine(double origin, double direction, double t) {
+      final product = direction * t;
+      final point = origin + product;
+      if (product.isFinite && point.isFinite) return point;
+      final scale = dart_math.max(origin.abs(), direction.abs());
+      if (scale == 0) return 0;
+      return scale * (origin / scale + (direction / scale) * t);
+    }
+
+    Point3D pointOnLine(
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
+      double t,
+    ) => Point3D(
+      coordinateOnLine(line.origin.x, line.direction.x, t),
+      coordinateOnLine(line.origin.y, line.direction.y, t),
+      coordinateOnLine(line.origin.z, line.direction.z, t),
+    );
+
     double finiteLineScale(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
     ) {
       if (!line.minT.isFinite || !line.maxT.isFinite) return 0;
-      final scale = (line.maxT - line.minT).abs() * line.direction.magnitude;
+      final scale =
+          (line.maxT - line.minT).abs() * directionMagnitude(line.direction);
       return scale.isFinite ? scale : 0;
     }
 
     bool inRange(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       double t,
     ) {
       if (!t.isFinite) return false;
-      final directionMagnitude = line.direction.magnitude;
-      if (!directionMagnitude.isFinite || directionMagnitude == 0) return false;
-      final point = line.origin + line.direction * t;
+      final magnitude = directionMagnitude(line.direction);
+      if (!magnitude.isFinite || magnitude == 0) return false;
+      final point = pointOnLine(line, t);
       if (![
         point.x,
         point.y,
@@ -2950,7 +3048,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       if (t < line.minT) {
         if (!line.minT.isFinite) return false;
-        final boundary = line.origin + line.direction * line.minT;
+        final boundary = pointOnLine(line, line.minT);
         if (point.distanceTo(boundary) >
             intersectionTolerance(boundary, point, finiteLineScale(line))) {
           return false;
@@ -2958,7 +3056,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       if (t > line.maxT) {
         if (!line.maxT.isFinite) return false;
-        final boundary = line.origin + line.direction * line.maxT;
+        final boundary = pointOnLine(line, line.maxT);
         if (point.distanceTo(boundary) >
             intersectionTolerance(boundary, point, finiteLineScale(line))) {
           return false;
@@ -3065,9 +3163,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> collinearLineIntersectionPoints(
-      ({Point3D origin, Vector3D direction, double minT, double maxT})
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
       firstLine,
-      ({Point3D origin, Vector3D direction, double minT, double maxT})
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
       secondLine,
     ) {
       final firstLengthSquared = firstLine.direction.dot(firstLine.direction);
@@ -3144,7 +3254,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     Point3D? linePlaneIntersection(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D plane,
       Object3D lineObject,
     ) {
@@ -3238,7 +3355,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         denominator,
         numeratorExponent - denominatorExponent,
       );
-      if (!inRange(line, t)) return null;
+      if (!inRange(line, t * line.parameterScale)) return null;
       if (lineObject.type == Object3DType.line) {
         final a = lineObject.pointA;
         final b = lineObject.pointB;
@@ -3261,17 +3378,58 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> lineSphereIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D sphere,
     ) {
-      final directionMagnitude = line.direction.magnitude;
-      if (!directionMagnitude.isFinite || directionMagnitude == 0) {
+      final magnitude = directionMagnitude(line.direction);
+      if (!magnitude.isFinite || magnitude == 0) {
         return const [];
       }
-      final unitDirection = line.direction * (1 / directionMagnitude);
-      final offset = line.origin - sphere.sphereCenter;
-      final closestDistance = -offset.dot(unitDirection);
-      final closestPoint = line.origin + unitDirection * closestDistance;
+      final pointScale = [
+        line.origin.x.abs(),
+        line.origin.y.abs(),
+        line.origin.z.abs(),
+        sphere.sphereCenter.x.abs(),
+        sphere.sphereCenter.y.abs(),
+        sphere.sphereCenter.z.abs(),
+      ].reduce(dart_math.max);
+      final directionScale = dart_math.max(
+        line.direction.x.abs(),
+        dart_math.max(line.direction.y.abs(), line.direction.z.abs()),
+      );
+      if (directionScale == 0) return const [];
+      final scaledDirection = Vector3D(
+        line.direction.x / directionScale,
+        line.direction.y / directionScale,
+        line.direction.z / directionScale,
+      );
+      final scaledDirectionSquared = scaledDirection.dot(scaledDirection);
+      final projection = pointScale == 0
+          ? 0.0
+          : ((line.origin.x / pointScale - sphere.sphereCenter.x / pointScale) *
+                        scaledDirection.x +
+                    (line.origin.y / pointScale -
+                            sphere.sphereCenter.y / pointScale) *
+                        scaledDirection.y +
+                    (line.origin.z / pointScale -
+                            sphere.sphereCenter.z / pointScale) *
+                        scaledDirection.z) /
+                scaledDirectionSquared;
+      final parameterScale = pointScale / directionScale;
+      final closestT = projection == 0
+          ? 0.0
+          : parameterScale.isFinite
+          ? -parameterScale * projection
+          : -pointScale * (projection / directionScale);
+      if (!closestT.isFinite) return const [];
+      final closestPoint = pointOnLine(line, closestT);
       final closestOffset = closestPoint - sphere.sphereCenter;
       final radius = sphere.sphereRadius.abs();
       final scale = dart_math.max(
@@ -3301,13 +3459,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       final halfChord =
           scale * dart_math.sqrt(dart_math.max(0, scaledChordSquared));
-      final candidates = <double>[closestDistance - halfChord];
-      if (halfChord > 0) candidates.add(closestDistance + halfChord);
+      final halfChordT = halfChord / magnitude;
+      final candidates = <({double t, double side})>[
+        (t: closestT - halfChordT, side: -1),
+      ];
+      if (halfChord > 0) {
+        candidates.add((t: closestT + halfChordT, side: 1));
+      }
       final intersections = <Point3D>[];
-      for (final distance in candidates) {
-        final t = distance / directionMagnitude;
+      final unitDirection =
+          scaledDirection * (1 / dart_math.sqrt(scaledDirectionSquared));
+      for (final (t: t, side: side) in candidates) {
         if (!inRange(line, t)) continue;
-        final intersection = line.origin + line.direction * t;
+        // Keep the small chord offset in point space. Converting it to a
+        // parameter can underflow when the segment is extremely long.
+        final intersection = closestPoint + unitDirection * (side * halfChord);
         if (intersection.x.isFinite &&
             intersection.y.isFinite &&
             intersection.z.isFinite) {
@@ -3318,7 +3484,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> lineConicIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Conic3D conic,
     ) {
       final normal = _conicPlaneNormal(conic);
@@ -3568,7 +3741,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> lineMeshIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D mesh,
     ) {
       final intersections = <({Point3D point, double scale})>[];
