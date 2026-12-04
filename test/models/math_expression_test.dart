@@ -145,6 +145,21 @@ void main() {
       expect(expr.evaluator(4), closeTo(5, 1e-10)); // a=1 (default): 1*(4+1)=5
     });
 
+    test('evaluates parameters whose identifiers start with an underscore', () {
+      final defaultValue = MathExpression.fromInput('_a*x');
+      expect(defaultValue.isValid, isTrue);
+      expect(defaultValue.parameters, {'_a'});
+      expect(defaultValue.evaluator(3), closeTo(3, 1e-10));
+
+      final providedValue = MathExpression.fromInput(
+        '_a*x',
+        parameterValues: {'_a': 2.5},
+      );
+      expect(providedValue.isValid, isTrue);
+      expect(providedValue.parameters, {'_a'});
+      expect(providedValue.evaluator(3), closeTo(7.5, 1e-10));
+    });
+
     test('implicit multiplication does not break function names', () {
       final expr = MathExpression.fromInput('sin(x) + cos(x)');
       expect(expr.isValid, isTrue);

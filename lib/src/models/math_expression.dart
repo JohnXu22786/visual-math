@@ -2079,7 +2079,7 @@ class MathExpression {
     final variableNames = <String>['x'];
     // Built-in constants that should not be treated as variables.
     // Use a simple regex to find potential variable names
-    final varMatches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(normalized);
+    final varMatches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(normalized);
     for (final m in varMatches) {
       final name = m[1]!;
       if (name != 'x' &&
@@ -2156,7 +2156,7 @@ class MathExpression {
     if (expr.isEmpty) return {};
 
     final params = <String>{};
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
       // Exclude x (the variable), e (Euler's number),
