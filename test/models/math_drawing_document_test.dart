@@ -358,6 +358,41 @@ void main() {
     expect(dependency.inputPoints, [const Point3D(1, 2, 3)]);
   });
 
+  test('validates 3D object opacity while decoding documents', () {
+    for (final opacity in [-0.01, 1.01]) {
+      final json = MathDrawingDocument(
+        name: 'opacity',
+        drawing: snapshot(),
+      ).toJson();
+      final drawingJson = json['drawing'] as Map<String, dynamic>;
+      final view3DJson = drawingJson['view3D'] as Map<String, dynamic>;
+      final objectsJson = view3DJson['objects'] as List<dynamic>;
+      (objectsJson.first as Map<String, dynamic>)['opacity'] = opacity;
+
+      expect(
+        () => MathDrawingDocument.decode(jsonEncode(json)),
+        throwsFormatException,
+        reason: 'opacity $opacity must be rejected',
+      );
+    }
+
+    final boundaryObjects = [
+      Object3D.point(const Point3D(0, 0, 0)).copyWith(opacity: 0),
+      Object3D.point(const Point3D(1, 1, 1)).copyWith(opacity: 1),
+    ];
+    final document = MathDrawingDocument(
+      name: 'opacity boundaries',
+      drawing: snapshot(
+        scene: boundaryObjects,
+        dependencies: const [],
+        attachments: const [],
+      ),
+    );
+    final restored = MathDrawingDocument.decode(document.encode());
+
+    expect(restored.drawing.scene3D.map((object) => object.opacity), [0, 1]);
+  });
+
   test('rejects unsupported versions and malformed required state', () {
     final json = MathDrawingDocument(name: 'x', drawing: snapshot()).toJson();
     json['version'] = 99;
