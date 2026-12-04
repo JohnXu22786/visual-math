@@ -289,7 +289,8 @@ class MathCanvasWebView extends StatefulWidget {
         if (parameters) {
           for (var key in parameters) {
             if (Object.prototype.hasOwnProperty.call(parameters, key) &&
-                key !== 'Math' && key !== 'Number' && key !== 'NaN' && key !== 'x') {
+                key !== '__vmParams' && key !== 'Math' && key !== 'Number' &&
+                key !== 'NaN' && key !== 'x') {
               try {
                 new Function('var ' + key + ';');
                 paramStr += 'var ' + key + ' = ' + parameters[key] + '; ';

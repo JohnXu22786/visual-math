@@ -422,6 +422,27 @@ void main() {
   });
 
   group('MathCanvasWebView - buildMathHtml', () {
+    test('parameter named __vmParams remains available to plotted formula', () {
+      const parameterValue = 3.5;
+      final expression = MathExpression.toJsExpression('__vmParams');
+      final html = MathCanvasWebView.buildMathHtml(
+        expression,
+        initialParameters: {'__vmParams': parameterValue},
+      );
+      final plotFunction = RegExp(
+        r'function plotFunction\(expression, parameters\) \{([\s\S]*?)\n    \}',
+      ).firstMatch(html);
+
+      expect(expression, '__vmParams["__vmParams"]');
+      expect(html, contains('var initialParameters = {"__vmParams":3.5};'));
+      expect(plotFunction, isNotNull);
+      expect(plotFunction!.group(1), contains("key !== '__vmParams'"));
+      expect(
+        plotFunction.group(1),
+        contains("'var __vmParams = ' + JSON.stringify(parameters || {})"),
+      );
+    });
+
     test('replaces EXPRESSION_PLACEHOLDER with JS expression', () {
       final html = MathCanvasWebView.buildMathHtml('Math.pow(x,2)');
       expect(html, contains('Math.pow(x,2)'));
