@@ -1,13 +1,87 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
+import 'package:visual_math/src/models/math_drawing_file_reservation.dart';
+
+Future<void> _reserveFromIsolate(List<Object?> arguments) async {
+  final path = arguments[0]! as String;
+  final sendPort = arguments[1]! as SendPort;
+  final reservation = await MathDrawingFileReservation.acquire(path);
+  sendPort.send(reservation != null);
+  await reservation?.release();
+}
+
+Future<void> _holdReservationUntilKilled(List<Object?> arguments) async {
+  final path = arguments[0]! as String;
+  final sendPort = arguments[1]! as SendPort;
+  final reservation = await MathDrawingFileReservation.acquire(path);
+  sendPort.send(reservation != null);
+  if (reservation != null) await ReceivePort().first;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'atomically reserves paths across isolates and recovers stale markers',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'visual-math-reservation-',
+      );
+      final reservationPath =
+          '${directory.path}${Platform.pathSeparator}drawing.reserve';
+      final results = ReceivePort();
+      final responses = StreamIterator<Object?>(results);
+      final exits = ReceivePort();
+      await File(reservationPath).writeAsString('');
+      final recoveredPartial = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(recoveredPartial, isNotNull);
+      await recoveredPartial!.release();
+      final reservation = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(reservation, isNotNull);
+      addTearDown(() async {
+        await reservation?.release();
+        results.close();
+        exits.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+
+      await Isolate.spawn(_reserveFromIsolate, [
+        reservationPath,
+        results.sendPort,
+      ]);
+      expect(await responses.moveNext(), isTrue);
+      expect(responses.current, isFalse);
+      await reservation!.release();
+      expect(await File(reservationPath).exists(), isFalse);
+
+      final owner = await Isolate.spawn(_holdReservationUntilKilled, [
+        reservationPath,
+        results.sendPort,
+      ], onExit: exits.sendPort);
+      expect(await responses.moveNext(), isTrue);
+      expect(responses.current, isTrue);
+      owner.kill(priority: Isolate.immediate);
+      await exits.first.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await responses.cancel();
+      final recovered = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(recovered, isNotNull);
+      await recovered!.release();
+    },
+  );
+
   test(
     'does not save documents with dangling 3D relationship references',
     () async {
@@ -266,6 +340,7 @@ void main() {
   test(
     'writes app-private .vm files and requires explicit overwrite',
     () async {
+      SharedPreferences.setMockInitialValues({});
       final directory = await Directory.systemTemp.createTemp(
         'visual-math-storage-',
       );
@@ -301,10 +376,20 @@ void main() {
         await files.single.readAsString(),
         contains('visual-math-drawing'),
       );
+      final reservation = await MathDrawingFileReservation.acquire(
+        '${files.single.path}.reserve',
+      );
+      expect(reservation, isNotNull);
+      await reservation!.release();
       await expectLater(
         storage.save(MathDrawingDocument(name: 'Alpha', drawing: drawing)),
         throwsStateError,
       );
+      final afterDuplicate = await MathDrawingFileReservation.acquire(
+        '${files.single.path}.reserve',
+      );
+      expect(afterDuplicate, isNotNull);
+      await afterDuplicate!.release();
       await storage.save(
         MathDrawingDocument(name: 'Alpha', drawing: drawing),
         overwrite: true,
@@ -325,7 +410,10 @@ void main() {
         saveWithoutOverwrite(),
       ]);
       expect(concurrentResults.where((result) => result == null), hasLength(1));
-      expect(concurrentResults.whereType<StateError>(), hasLength(1));
+      expect(
+        concurrentResults.whereType<DuplicateDrawingException>(),
+        hasLength(1),
+      );
     },
   );
 
