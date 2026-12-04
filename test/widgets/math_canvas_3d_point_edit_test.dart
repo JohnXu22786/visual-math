@@ -816,6 +816,66 @@ void main() {
     );
   });
 
+  testWidgets('restoration skips relationships with missing object IDs', (
+    tester,
+  ) async {
+    final state = await setup(tester);
+    const point = Point3D(0, 0, 0);
+    const endpoint = Point3D(1, 0, 0);
+    state.setObjects([
+      Object3D.point(point).copyWith(documentId: 'point'),
+      Object3D.line(point, endpoint).copyWith(documentId: 'line'),
+    ]);
+
+    expect(
+      () => state.restoreDocumentRelationships(
+        pointAttachments: const [
+          PointAttachment(pointId: 'point', targetId: 'line'),
+          PointAttachment(pointId: 'missing-point', targetId: 'line'),
+          PointAttachment(pointId: 'point', targetId: 'missing-target'),
+        ],
+        constructionDependencies: [
+          ConstructionDependency(
+            objectId: 'line',
+            tool: ConstructionTool.segment,
+            inputPoints: const [point, endpoint],
+            sourcePointIds: const ['point', null],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 3,
+          ),
+          ConstructionDependency(
+            objectId: 'missing-object',
+            tool: ConstructionTool.segment,
+            inputPoints: const [point, endpoint],
+            sourcePointIds: const ['point', null],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 3,
+          ),
+          ConstructionDependency(
+            objectId: 'line',
+            tool: ConstructionTool.segment,
+            inputPoints: const [point, endpoint],
+            sourcePointIds: const ['missing-source', null],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 3,
+          ),
+        ],
+      ),
+      returnsNormally,
+    );
+
+    expect(
+      state.documentPointAttachments.map(
+        (attachment) => (attachment.pointId, attachment.targetId),
+      ),
+      [('point', 'line')],
+    );
+    final restoredDependencies = state.documentConstructionDependencies;
+    expect(restoredDependencies, hasLength(1));
+    expect(restoredDependencies.single.objectId, 'line');
+    expect(restoredDependencies.single.sourcePointIds, ['point', null]);
+  });
+
   testWidgets(
     'restored construction and attachment chains follow a moved point',
     (tester) async {

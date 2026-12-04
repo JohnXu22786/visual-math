@@ -465,35 +465,37 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     final indexById = {
       for (var i = 0; i < _objects.length; i++) _objects[i].documentId: i,
     };
-    _pointAttachments
-      ..clear()
-      ..addEntries(
-        pointAttachments.map(
-          (relation) => MapEntry(
-            indexById[relation.pointId]!,
-            indexById[relation.targetId]!,
-          ),
-        ),
+    _pointAttachments.clear();
+    for (final relation in pointAttachments) {
+      final pointIndex = indexById[relation.pointId];
+      final targetIndex = indexById[relation.targetId];
+      if (pointIndex == null || targetIndex == null) continue;
+      _pointAttachments[pointIndex] = targetIndex;
+    }
+
+    _constructionDependencies.clear();
+    for (final dependency in constructionDependencies) {
+      final objectIndex = indexById[dependency.objectId];
+      if (objectIndex == null) continue;
+      final sourcePointIndices = <int?>[];
+      var hasMissingSource = false;
+      for (final id in dependency.sourcePointIds) {
+        final sourceIndex = id == null ? null : indexById[id];
+        if (id != null && sourceIndex == null) {
+          hasMissingSource = true;
+          break;
+        }
+        sourcePointIndices.add(sourceIndex);
+      }
+      if (hasMissingSource) continue;
+      _constructionDependencies[objectIndex] = _SolidSourceDependency(
+        tool: dependency.tool,
+        points: dependency.inputPoints,
+        sourcePointIndices: sourcePointIndices,
+        workingPlaneNormal: dependency.workingPlaneNormal,
+        polygonSides: dependency.polygonSides,
       );
-    _constructionDependencies
-      ..clear()
-      ..addEntries(
-        constructionDependencies.map(
-          (dependency) => MapEntry(
-            indexById[dependency.objectId]!,
-            _SolidSourceDependency(
-              tool: dependency.tool,
-              points: dependency.inputPoints,
-              sourcePointIndices: [
-                for (final id in dependency.sourcePointIds)
-                  id == null ? null : indexById[id],
-              ],
-              workingPlaneNormal: dependency.workingPlaneNormal,
-              polygonSides: dependency.polygonSides,
-            ),
-          ),
-        ),
-      );
+    }
   }
 
   // Construction state
