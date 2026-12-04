@@ -208,6 +208,18 @@ class Expression3D {
       );
     }
 
+    if (!tMin.isFinite || !tMax.isFinite) {
+      return Expression3D._(
+        rawExpression: trimmed,
+        normalizedExpression: trimmed,
+        type: Expression3DType.parametricCurve,
+        parameters: {},
+        tMin: tMin,
+        tMax: tMax,
+        parseError: '参数曲线范围必须是有限值',
+      );
+    }
+
     String? error;
     double Function(double)? curveX, curveY, curveZ;
     var params = <String>{};
