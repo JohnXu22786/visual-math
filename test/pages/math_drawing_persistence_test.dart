@@ -352,7 +352,7 @@ void main() {
         constructionDependencies3D: [
           ConstructionDependency(
             objectId: 's',
-            tool: ConstructionTool.tetrahedron,
+            tool: ConstructionTool.sphere,
             inputPoints: const [Point3D(1, 2, 3)],
             sourcePointIds: const ['p'],
             workingPlaneNormal: Vector3D.unitZ,
