@@ -237,6 +237,50 @@ void main() {
       expect(points.map((point) => point.x), [1, 0, -1]);
     });
 
+    test('samples opposite-sign extreme finite bounds without overflow', () {
+      final expr = Expression3D.parametricCurve(
+        '(t, 0, 0)',
+        tMin: -1e308,
+        tMax: 1e308,
+      );
+
+      final segments = expr.sampleCurveSegments(numSamples: 3);
+
+      expect(segments, hasLength(1));
+      final points = segments.single;
+      expect(points, hasLength(3));
+      expect(
+        points.every(
+          (point) => point.x.isFinite && point.y.isFinite && point.z.isFinite,
+        ),
+        isTrue,
+      );
+      expect(points.map((point) => point.x), [-1e308, 0, 1e308]);
+    });
+
+    test('samples same-sign large finite bounds with exact endpoints', () {
+      final expr = Expression3D.parametricCurve(
+        '(t, 0, 0)',
+        tMin: 1e308,
+        tMax: 1.7e308,
+      );
+
+      final segments = expr.sampleCurveSegments(numSamples: 3);
+
+      expect(segments, hasLength(1));
+      final points = segments.single;
+      expect(points, hasLength(3));
+      expect(
+        points.every(
+          (point) => point.x.isFinite && point.y.isFinite && point.z.isFinite,
+        ),
+        isTrue,
+      );
+      expect(points.first.x, 1e308);
+      expect(points[1].x, closeTo(1.35e308, 1e292));
+      expect(points.last.x, 1.7e308);
+    });
+
     test('sampleCurve generates correct number of points', () {
       final expr = Expression3D.parametricCurve(
         '(cos(t), sin(t), t)',

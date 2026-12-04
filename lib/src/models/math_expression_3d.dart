@@ -292,7 +292,6 @@ class Expression3D {
 
     final segments = <List<Point3D>>[];
     var current = <Point3D>[];
-    final step = (tMax - tMin) / (numSamples - 1);
 
     void endSegment() {
       if (current.isNotEmpty) segments.add(current);
@@ -300,7 +299,7 @@ class Expression3D {
     }
 
     for (int i = 0; i < numSamples; i++) {
-      final t = tMin + i * step;
+      final t = _interpolateCurveParameter(i, numSamples);
       late final Point3D point;
       try {
         point = evaluateCurve(t);
@@ -315,7 +314,7 @@ class Expression3D {
       }
 
       if (current.isNotEmpty && i > 0) {
-        final previousT = tMin + (i - 1) * step;
+        final previousT = _interpolateCurveParameter(i - 1, numSamples);
         try {
           if (_isCurveIntervalDiscontinuous(
             previousT,
@@ -336,6 +335,17 @@ class Expression3D {
     }
     endSegment();
     return segments;
+  }
+
+  double _interpolateCurveParameter(int index, int numSamples) {
+    if (index <= 0) return tMin;
+    if (index >= numSamples - 1) return tMax;
+
+    final fraction = index / (numSamples - 1);
+    if (tMin.isNegative == tMax.isNegative) {
+      return tMin + (tMax - tMin) * fraction;
+    }
+    return tMin * (1 - fraction) + tMax * fraction;
   }
 
   bool _hasSignificantMidpointDeviation(
