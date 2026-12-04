@@ -28,6 +28,15 @@ class MathDrawingDocument {
     if (name.trim().isEmpty) {
       throw const FormatException('Document name is missing.');
     }
+    final viewport = drawing.viewport2D;
+    if (!viewport.xMin.isFinite ||
+        !viewport.yMin.isFinite ||
+        !viewport.xMax.isFinite ||
+        !viewport.yMax.isFinite ||
+        viewport.xMin >= viewport.xMax ||
+        viewport.yMin >= viewport.yMax) {
+      throw const FormatException('2D viewport bounds are invalid.');
+    }
   }
 
   Map<String, dynamic> toJson() {
