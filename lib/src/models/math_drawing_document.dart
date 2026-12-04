@@ -509,10 +509,16 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     for (final (index, object) in list(v3['objects'], 'view3D.objects').indexed)
       _objectFromJson(object, 'object-$index'),
   ];
-  final ids = objects.map((object) => object.documentId).toSet();
+  final sceneIds = objects.map((object) => object.documentId).toSet();
+  final allObjectIds = [
+    ...objects.map((object) => object.documentId),
+    for (final formula in formulas)
+      if (formula.hiddenPlot3D case final plot?) plot.documentId,
+  ];
+  final ids = allObjectIds.toSet();
   final objectsById = {for (final object in objects) object.documentId: object};
-  if (ids.length != objects.length ||
-      objects.any((object) => object.documentId.isEmpty)) {
+  if (ids.length != allObjectIds.length ||
+      allObjectIds.any((id) => id.isEmpty)) {
     throw const FormatException('3D object IDs must be non-empty and unique.');
   }
   final attachments = [
@@ -533,8 +539,8 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       _dependencyFromJson(dependency),
   ];
   for (final attachment in attachments) {
-    if (!ids.contains(attachment.pointId) ||
-        !ids.contains(attachment.targetId) ||
+    if (!sceneIds.contains(attachment.pointId) ||
+        !sceneIds.contains(attachment.targetId) ||
         objectsById[attachment.pointId]?.type != Object3DType.point) {
       throw const FormatException(
         'Point attachment references an unknown object ID.',
@@ -542,7 +548,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     }
   }
   for (final dependency in dependencies) {
-    if (!ids.contains(dependency.objectId) ||
+    if (!sceneIds.contains(dependency.objectId) ||
         !_dependencyMatchesObjectType(
           dependency,
           objectsById[dependency.objectId],
@@ -552,7 +558,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
         dependency.sourcePointIds.any(
           (id) =>
               id != null &&
-              (!ids.contains(id) ||
+              (!sceneIds.contains(id) ||
                   objectsById[id]?.type != Object3DType.point),
         )) {
       throw const FormatException(

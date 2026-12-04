@@ -190,6 +190,86 @@ void main() {
     ]);
   });
 
+  test('rejects hidden plot IDs that collide with document object IDs', () {
+    final document = MathDrawingDocument(
+      name: 'hidden plot IDs',
+      drawing: snapshot(
+        formulas: [
+          FormulaEntry(
+            id: 'hidden-1',
+            rawExpression: 'x',
+            hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0)),
+          ),
+          FormulaEntry(
+            id: 'hidden-2',
+            rawExpression: 'y',
+            hiddenPlot3D: Object3D.point(const Point3D(1, 0, 0)),
+          ),
+        ],
+      ),
+    );
+    final validJson = document.toJson();
+    final formulas =
+        ((validJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    final sceneObjects =
+        ((((validJson['drawing'] as Map<String, dynamic>)['view3D']
+                as Map<String, dynamic>)['objects'])
+            as List<dynamic>);
+    final sceneId = (sceneObjects.first as Map<String, dynamic>)['id'];
+    final firstHiddenPlot =
+        (formulas.first as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    firstHiddenPlot['id'] = sceneId;
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(validJson)),
+      throwsFormatException,
+      reason: 'a hidden plot ID must not collide with a scene object ID',
+    );
+
+    final duplicateHiddenJson = document.toJson();
+    final duplicateFormulas =
+        ((duplicateHiddenJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    final duplicateFirst =
+        (duplicateFormulas.first as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    final duplicateSecond =
+        (duplicateFormulas.last as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    duplicateSecond['id'] = duplicateFirst['id'];
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(duplicateHiddenJson)),
+      throwsFormatException,
+      reason: 'hidden plot IDs must be unique across the document',
+    );
+
+    final hiddenAttachmentJson = document.toJson();
+    final hiddenAttachmentDrawing =
+        hiddenAttachmentJson['drawing'] as Map<String, dynamic>;
+    final hiddenAttachmentFormulas =
+        hiddenAttachmentDrawing['formulas'] as List<dynamic>;
+    final hiddenAttachmentView3D =
+        hiddenAttachmentDrawing['view3D'] as Map<String, dynamic>;
+    final hiddenAttachmentScene =
+        hiddenAttachmentView3D['objects'] as List<dynamic>;
+    final hiddenAttachmentPlot =
+        ((hiddenAttachmentFormulas.first
+                as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>);
+    hiddenAttachmentView3D['pointAttachments'] = [
+      {
+        'pointId': (hiddenAttachmentScene[1] as Map<String, dynamic>)['id'],
+        'targetId': hiddenAttachmentPlot['id'],
+      },
+    ];
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(hiddenAttachmentJson)),
+      throwsFormatException,
+      reason: 'attachments must not target a hidden plot outside the scene',
+    );
+  });
+
   test('assigns unique fallback IDs when saved IDs collide', () {
     final drawing = snapshot(
       formulas: const [
