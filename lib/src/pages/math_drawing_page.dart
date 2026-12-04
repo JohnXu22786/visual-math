@@ -1391,12 +1391,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         continue;
       }
 
-      // A 2D-only or incomplete formula is expected to be invalid as 3D on
-      // restore; retain its last saved geometry rather than dropping it.
-      if (skipInvalid &&
-          preserveInvalidSavedObjects &&
-          old != null &&
-          !MathExpression.fromInput(text).isValid) {
+      // A formula that cannot be replotted as 3D may still have useful saved
+      // geometry (including when it is valid only in 2D).
+      if (skipInvalid && preserveInvalidSavedObjects && old != null) {
         objects.add(old);
       }
       if (!skipInvalid) {
