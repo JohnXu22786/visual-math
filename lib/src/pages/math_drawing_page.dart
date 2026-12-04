@@ -96,6 +96,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   List<FormulaEntry> _plottedFormulas = [];
   bool _plot2DDirty = false;
   bool _plot3DDirty = false;
+  bool _needsRestore3DReplot = false;
 
   void _invalidatePlots() {
     _plot2DDirty = true;
@@ -574,6 +575,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ViewMode.mode3D when widget.options.show3D => ViewMode.mode3D,
       _ => widget.options.initialView,
     };
+    _needsRestore3DReplot = restoredView == ViewMode.mode2D;
     setState(() {
       _autoColorCycleStarted = false;
       for (final formula in _formulas) {
@@ -660,7 +662,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         // a valid 3D parametric formula as a 2D expression can fail, so only
         // formulas valid in 2D are also plotted on the offstage canvas.
         _plotAll2D(skipInvalid: true);
-        _plotAll3D(skipInvalid: true);
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
         _syncController();
       }
     });
@@ -1019,6 +1021,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _publish3DChange();
         widget.controller?.onPlotted?.call(_makeSnapshot());
       }
+      if (_needsRestore3DReplot) {
+        _needsRestore3DReplot = false;
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
+        _publish3DChange();
+      }
     }
     widget.controller?.onViewChanged?.call(target);
   }
@@ -1337,7 +1344,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     ]);
   }
 
-  void _plotAll3D({bool skipInvalid = false}) {
+  void _plotAll3D({
+    bool skipInvalid = false,
+    bool preserveInvalidSavedObjects = false,
+  }) {
     final objects = <Object3D>[];
     final current = _canvas3DKey.currentState?.objects ?? const <Object3D>[];
     final usedIds = current.map((object) => object.documentId).toSet();
@@ -1375,8 +1385,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         continue;
       }
 
-      // A 2D-only formula is expected to be invalid as 3D on restore; leave
-      // it to the offstage 2D plot instead of reporting a 3D parse error.
+      // A 2D-only or incomplete formula is expected to be invalid as 3D on
+      // restore; retain its last saved geometry rather than dropping it.
+      if (skipInvalid &&
+          preserveInvalidSavedObjects &&
+          old != null &&
+          !MathExpression.fromInput(text).isValid) {
+        objects.add(old);
+      }
       if (!skipInvalid) {
         _showError('无法解析为3D表达式: $text');
         return;
