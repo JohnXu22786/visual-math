@@ -141,6 +141,21 @@ void main() {
       },
     );
 
+    test(
+      'implicit curve multiplication accepts leading-underscore parameters',
+      () {
+        final curve = Expression3D.parametricCurve(
+          '(2_a*t, t, 0)',
+          parameterValues: {'_a': 3},
+        );
+
+        expect(curve.isValid, isTrue, reason: curve.parseError);
+        expect(curve.parameters, {'_a'});
+        final point = curve.evaluateCurve(2);
+        expect([point.x, point.y, point.z], [12, 2, 0]);
+      },
+    );
+
     test('surface with z= prefix works', () {
       final expr = Expression3D.surface('z = x^2 + y^2');
       expect(expr.isValid, isTrue);

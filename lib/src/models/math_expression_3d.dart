@@ -843,7 +843,7 @@ class Expression3D {
     };
 
     final result = <String>[...knownVars];
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
       if (!result.contains(name) &&
@@ -876,7 +876,7 @@ class Expression3D {
     };
 
     final params = <String>{};
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
       if (independentVariables.contains(name) ||
@@ -896,7 +896,7 @@ class Expression3D {
 
   static String _addImplicitMultiplication(String expr) {
     final tokens =
-        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z]\w*|[^\s]')
+        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*|[^\s]')
             .allMatches(expr)
             .expand((match) {
               final token = match[0]!;
@@ -910,7 +910,7 @@ class Expression3D {
     for (var i = 0; i < tokens.length; i++) {
       if (i > 0 &&
           ((double.tryParse(tokens[i - 1]) != null &&
-                  RegExp(r'^(?:[a-zA-Z]\w*|\()$').hasMatch(tokens[i])) ||
+                  RegExp(r'^(?:[a-zA-Z_]\w*|\()$').hasMatch(tokens[i])) ||
               (RegExp(r'^[xyzuvt]$').hasMatch(tokens[i - 1]) &&
                   RegExp(r'^[xyzuvt]$').hasMatch(tokens[i])))) {
         withProducts.write('*');
@@ -919,14 +919,14 @@ class Expression3D {
     }
     var result = withProducts.toString();
     result = result.replaceAllMapped(
-      RegExp(r'(\))\s*([a-zA-Z0-9.(])'),
+      RegExp(r'(\))\s*([a-zA-Z_0-9.(])'),
       (m) => '${m[1]!}*${m[2]!}',
     );
     result = result.replaceAllMapped(
       RegExp(r'(?<![a-zA-Z])([a-zA-Z])(?![a-zA-Z])\('),
       (match) => '${match[1]}*(',
     );
-    result = result.replaceAllMapped(RegExp(r'\b([a-zA-Z]\w*)\('), (match) {
+    result = result.replaceAllMapped(RegExp(r'\b([a-zA-Z_]\w*)\('), (match) {
       final name = match[1]!;
       if (mathGreekNames.contains(name) ||
           mathConstantInputs.any(
