@@ -99,6 +99,37 @@ MathDrawingSnapshot snapshot({
 );
 
 void main() {
+  test('preserves scene objects with missing formula row references', () {
+    final document = MathDrawingDocument(
+      name: 'orphan scene object',
+      drawing: snapshot(),
+    );
+    final json = document.toJson();
+    final drawingJson = json['drawing'] as Map<String, dynamic>;
+    final view3D = drawingJson['view3D'] as Map<String, dynamic>;
+    final objects = view3D['objects'] as List<dynamic>;
+    final sphere = objects.cast<Map<String, dynamic>>().singleWhere(
+      (object) => object['id'] == 'sphere-id',
+    );
+    sphere['formulaRowId'] = 'deleted-row';
+
+    final decoded = MathDrawingDocument.decode(jsonEncode(json)).drawing;
+    final preserved = decoded.scene3D.singleWhere(
+      (object) => object.documentId == 'sphere-id',
+    );
+
+    expect(preserved.type, Object3DType.sphere);
+    expect(preserved.sphereRadius, 6);
+    expect(preserved.formulaRowId, isNull);
+    expect(
+      MathDrawingDocument.decode(
+            MathDrawingDocument(name: 'round trip', drawing: decoded).encode(),
+          ).drawing.scene3D
+          .singleWhere((object) => object.documentId == 'sphere-id')
+          .formulaRowId,
+      isNull,
+    );
+  });
   test('remaps duplicate nonempty IDs and their document references', () {
     final drawing = snapshot(
       formulas: [
