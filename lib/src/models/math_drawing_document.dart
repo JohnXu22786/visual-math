@@ -735,6 +735,9 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
       opacity = _num(j, 'opacity'),
       label = j['label'] as String?,
       edgeWidth = _num(j, 'edgeWidth');
+  if (opacity < 0 || opacity > 1) {
+    throw const FormatException('3D object opacity must be between 0 and 1.');
+  }
   final showEdges = _required<bool>(j, 'showEdges');
   final rawVertices = j['vertices'];
   final rawIndices = j['indices'];
