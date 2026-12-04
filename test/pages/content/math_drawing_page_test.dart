@@ -1220,7 +1220,7 @@ void main() {
     expect(canvas.documentPointAttachments.single.targetId, surface.documentId);
   });
 
-  testWidgets('2D restore drops stale 3D mesh for a 2D-only formula', (
+  testWidgets('2D restore retains saved 3D mesh for a 2D-only formula', (
     tester,
   ) async {
     final controller = MathDrawingController();
@@ -1232,6 +1232,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('绘制').first);
     await tester.pumpAndSettle();
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final savedPlot = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x=1');
@@ -1249,11 +1253,10 @@ void main() {
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
 
-    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
-    expect(
-      canvas.objects.where((object) => object.formulaRowId != null),
-      isEmpty,
+    final restoredPlot = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
     );
+    expect(restoredPlot.documentId, savedPlot.documentId);
   });
 
   testWidgets(
