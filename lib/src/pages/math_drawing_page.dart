@@ -1416,7 +1416,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             entry.domainEndExpression,
           ),
         },
-        for (final object in objects) ..._parametersFor3D(object.label!),
+        for (final object in objects)
+          if (object.label != null) ..._parametersFor3D(object.label!),
       };
       for (final name in _activeParameterNames) {
         _parameters.putIfAbsent(name, MathParameter.new);
