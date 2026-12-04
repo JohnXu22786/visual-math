@@ -514,13 +514,15 @@ class Expression3D {
         ? startT + (endT - startT) * 0.1
         : startT + (endT - startT) * 0.9;
     final probe = evaluateCurve(probeT);
-    if (!probe.x.isFinite || !probe.y.isFinite || !probe.z.isFinite)
+    if (!probe.x.isFinite || !probe.y.isFinite || !probe.z.isFinite) {
       return true;
+    }
     // A pole near the extreme endpoint has not crossed at the 10% probe, and
     // its value grows sharply between that probe and the sampled endpoint.
     final smallerEndpoint = start.abs() < end.abs() ? start : end;
     final probeValue = coordinate(probe);
     return probeValue * smallerEndpoint > 0 &&
+        probeValue.abs() > smallerEndpoint.abs() * 1.5 &&
         largestEndpoint > probeValue.abs() * 1000 &&
         (midpoint - _safeMidpoint(start, end)).abs() >
             (end - start).abs() * 0.4;
