@@ -1220,7 +1220,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       });
     } else if (widget.polygonSides != oldWidget.polygonSides &&
         widget.currentTool == ConstructionTool.regularPolygon) {
-      setTool(widget.currentTool, notifyInstruction: false);
+      _construction?.updatePolygonSides(widget.polygonSides);
+      if (_constGroundPos != null && _constructionPreviewPoint != null) {
+        _construction?.updatePreviewPoint(
+          _constructionPreviewPoint!,
+          workingPlaneNormal: _constPlaneNormal,
+        );
+      }
+      _constructionPreview = _construction?.previewObject;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           widget.onToolInstruction?.call(
