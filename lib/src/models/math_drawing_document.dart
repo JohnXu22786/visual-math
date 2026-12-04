@@ -534,7 +534,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
   if (projection == null) throw const FormatException('Unknown 3D projection.');
   final objects = [
     for (final (index, object) in rawSceneObjects.indexed)
-      _objectFromJson(object, 'object-$index'),
+      _objectFromJson(object, 'object-$index', validFormulaRowIds: formulaIds),
   ];
   final sceneIds = objects.map((object) => object.documentId).toSet();
   final allObjectIds = [
@@ -817,7 +817,11 @@ Map<String, dynamic> _objectToJson(
       'constant': o.conic!.constant,
     },
 };
-Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
+Object3D _objectFromJson(
+  Map<String, dynamic> j,
+  String fallbackId, {
+  Set<String>? validFormulaRowIds,
+}) {
   final type = Object3DType.values
       .where((e) => e.name == j['type'])
       .firstOrNull;
@@ -830,6 +834,13 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
     throw const FormatException('3D object opacity must be between 0 and 1.');
   }
   final showEdges = _required<bool>(j, 'showEdges');
+  final savedFormulaRowId = j['formulaRowId'] as String?;
+  final formulaRowId =
+      validFormulaRowIds != null &&
+          savedFormulaRowId != null &&
+          !validFormulaRowIds.contains(savedFormulaRowId)
+      ? null
+      : savedFormulaRowId;
   final rawVertices = j['vertices'];
   final rawIndices = j['indices'];
   final emptyFormulaPlot =
@@ -894,7 +905,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
           : Object3D.point(point, color: color, opacity: opacity, label: label);
       return result.copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -914,7 +925,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -936,7 +947,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -954,7 +965,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -969,7 +980,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -986,7 +997,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -1001,7 +1012,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -1034,7 +1045,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
