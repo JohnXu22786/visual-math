@@ -349,6 +349,61 @@ void main() {
     expect(ids, isNot(contains('hidden-plot-0')));
   });
 
+  test(
+    'assigns collision-free stable IDs to scene objects missing saved IDs',
+    () {
+      final json = MathDrawingDocument(
+        name: 'legacy scene object IDs',
+        drawing: snapshot(
+          formulas: [
+            FormulaEntry(
+              id: 'row',
+              rawExpression: 'x',
+              hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0))
+                  .copyWith(documentId: 'object-2'),
+            ),
+          ],
+          scene: [
+            Object3D.point(const Point3D(0, 0, 0)),
+            Object3D.point(const Point3D(1, 0, 0)),
+            Object3D.point(const Point3D(2, 0, 0)),
+          ],
+          attachments: const [],
+          dependencies: const [],
+        ),
+      ).toJson();
+      final drawing = json['drawing'] as Map<String, dynamic>;
+      final view3D = drawing['view3D'] as Map<String, dynamic>;
+      final objects = view3D['objects'] as List<dynamic>;
+      (objects[0] as Map<String, dynamic>).remove('id');
+      (objects[1] as Map<String, dynamic>)['id'] = 'object-0';
+      (objects[2] as Map<String, dynamic>)['id'] = null;
+
+      final source = jsonEncode(json);
+      final decoded = MathDrawingDocument.decode(source);
+      final ids = decoded.drawing.scene3D
+          .map((object) => object.documentId)
+          .toList();
+      expect(ids, ['object-0-1', 'object-0', 'object-2-1']);
+      expect(ids.toSet().length, ids.length);
+      expect(
+        decoded.drawing.formulas.single.hiddenPlot3D!.documentId,
+        'object-2',
+      );
+
+      final roundTripped = MathDrawingDocument.decode(
+        MathDrawingDocument(
+          name: decoded.name,
+          drawing: decoded.drawing,
+        ).encode(),
+      );
+      expect(
+        roundTripped.drawing.scene3D.map((object) => object.documentId),
+        ids,
+      );
+    },
+  );
+
   test('assigns unique fallback IDs when saved IDs collide', () {
     final drawing = snapshot(
       formulas: const [

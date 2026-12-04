@@ -423,8 +423,8 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
   final rawView3D = obj(j['view3D'], 'view3D');
   final rawSceneObjects = list(rawView3D['objects'], 'view3D.objects');
   final usedObjectIds = <String>{
-    for (final (index, object) in rawSceneObjects.indexed)
-      _optional<String>(object, 'id', 'object-$index'),
+    for (final object in rawSceneObjects)
+      if (object['id'] != null) _required<String>(object, 'id'),
     for (final formula in rawFormulas)
       if (formula['hiddenPlot3D'] != null)
         _optional<String>(
@@ -433,6 +433,13 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
           '',
         ),
   }..remove('');
+  final sceneObjectJson = [
+    for (final (index, object) in rawSceneObjects.indexed)
+      if (object['id'] == null)
+        {...object, 'id': _addUniqueFallback('object-$index', usedObjectIds)}
+      else
+        object,
+  ];
   final hiddenPlotFallbackIds = <int, String>{};
   for (final (index, formula) in rawFormulas.indexed) {
     final rawPlot = formula['hiddenPlot3D'];
@@ -533,7 +540,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       .firstOrNull;
   if (projection == null) throw const FormatException('Unknown 3D projection.');
   final objects = [
-    for (final (index, object) in rawSceneObjects.indexed)
+    for (final (index, object) in sceneObjectJson.indexed)
       _objectFromJson(object, 'object-$index', validFormulaRowIds: formulaIds),
   ];
   final sceneIds = objects.map((object) => object.documentId).toSet();
