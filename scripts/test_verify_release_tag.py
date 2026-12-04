@@ -20,7 +20,11 @@ class VerifyReleaseTagTest(unittest.TestCase):
                 "  if [[ \"$VERIFY_SCENARIO\" == lightweight ]]; then exit 0; fi\n"
                 "  printf '%s\\n' tag-object-sha\n"
                 "elif [[ \"$1\" == api && \"$2\" == repos/owner/repo/git/tags/tag-object-sha ]]; then\n"
-                "  printf '%s\\tcommit\\tpublish-commit\\n' \"$VERIFY_SCENARIO\"\n"
+                "  case \"$VERIFY_SCENARIO\" in\n"
+                "    different-email) printf 'true\\tcommit\\tpublish-commit\\tother@example.com\\n' ;;\n"
+                "    missing-email) printf 'true\\tcommit\\tpublish-commit\\t\\n' ;;\n"
+                "    *) printf '%s\\tcommit\\tpublish-commit\\t110079544+JohnXu22786@users.noreply.github.com\\n' \"$VERIFY_SCENARIO\" ;;\n"
+                "  esac\n"
                 "else\n"
                 "  exit 2\n"
                 "fi\n"
@@ -55,6 +59,20 @@ class VerifyReleaseTagTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, "commit=publish-commit\n")
+
+    def test_rejects_different_verified_signer(self):
+        result, output = self.run_verifier("different-email")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not signed by the authorized release identity", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_rejects_missing_signer(self):
+        result, output = self.run_verifier("missing-email")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not signed by the authorized release identity", result.stdout)
+        self.assertEqual(output, "")
 
     def test_rejects_unsigned_tag(self):
         result, _ = self.run_verifier("false")
