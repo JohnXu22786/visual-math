@@ -9,6 +9,7 @@ MathDrawingSnapshot snapshot({
   List<Object3D>? scene,
   List<ConstructionDependency>? dependencies,
   List<PointAttachment>? attachments,
+  Viewport? viewport2D,
 }) => MathDrawingSnapshot(
   formulas:
       formulas ??
@@ -35,7 +36,8 @@ MathDrawingSnapshot snapshot({
   parameters: {'a': MathParameter(value: 2.5, min: -4, max: 8, step: 0.5)},
   activeView: ViewMode.mode3D,
   activeTool: ConstructionTool.point,
-  viewport2D: const Viewport(xMin: -3, yMin: -4, xMax: 5, yMax: 6),
+  viewport2D:
+      viewport2D ?? const Viewport(xMin: -3, yMin: -4, xMax: 5, yMax: 6),
   camera3D: const Camera3D(
     target: Point3D(1, 2, 3),
     distance: 17,
@@ -380,6 +382,21 @@ void main() {
   test('cannot serialize a document with a blank name', () {
     for (final name in ['', ' \t\n ']) {
       final document = MathDrawingDocument(name: name, drawing: snapshot());
+
+      expect(() => document.toJson(), throwsFormatException);
+      expect(() => document.encode(), throwsFormatException);
+    }
+  });
+
+  test('cannot serialize a document with invalid 2D viewport bounds', () {
+    for (final viewport in [
+      const Viewport(xMin: 5, yMin: -4, xMax: 5, yMax: 6),
+      const Viewport(xMin: -3, yMin: 6, xMax: 5, yMax: -4),
+    ]) {
+      final document = MathDrawingDocument(
+        name: 'invalid viewport',
+        drawing: snapshot(viewport2D: viewport),
+      );
 
       expect(() => document.toJson(), throwsFormatException);
       expect(() => document.encode(), throwsFormatException);
