@@ -790,6 +790,77 @@ void main() {
       expect(xs.every((x) => x > -1 && x < 1), isTrue);
     });
 
+    testWidgets('domain expressions use effective formula parameters', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await key.currentState!.setViewport(-5, -5, 5, 5);
+
+      Future<List<Map<String, double>>> sample({
+        required double parsedValue,
+        Map<String, double> overrides = const {},
+      }) async {
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: 'a*x',
+            parsed: MathExpression.fromInput(
+              'a*x',
+              parameterValues: {'a': parsedValue},
+            ),
+            parameterValues: overrides,
+            domainStartExpression: 'a',
+            domainEndExpression: 'a+1',
+          ),
+        ]);
+        return key.currentState!.curvePoints;
+      }
+
+      final parsedParameterPoints = await sample(parsedValue: 2);
+      expect(parsedParameterPoints, isNotEmpty);
+      expect(
+        parsedParameterPoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(2, 1e-10),
+      );
+
+      final overriddenPoints = await sample(
+        parsedValue: 2,
+        overrides: {'a': 3},
+      );
+      expect(overriddenPoints, isNotEmpty);
+      expect(
+        overriddenPoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(3, 1e-10),
+      );
+
+      await key.currentState!.setFormulas([
+        FormulaEntry(
+          rawExpression: 'x',
+          parsed: MathExpression.fromInput('x'),
+          parameterValues: {'b': 4},
+          domainStartExpression: 'b',
+          domainEndExpression: 'b+1',
+        ),
+      ]);
+      final domainOnlyOverridePoints = key.currentState!.curvePoints;
+      expect(domainOnlyOverridePoints, isNotEmpty);
+      expect(
+        domainOnlyOverridePoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(4, 1e-10),
+      );
+    });
+
     testWidgets('coordinate-dependent bounds do not plot curves', (
       tester,
     ) async {
