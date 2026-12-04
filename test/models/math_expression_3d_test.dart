@@ -286,6 +286,26 @@ void main() {
       expect(segments.last.first.x, greaterThan(0));
     });
 
+    test('splits branches across a tangent pole', () {
+      final expr = Expression3D.parametricCurve(
+        '(tan(t), 0, t)',
+        tMin: 0,
+        tMax: dart_math.pi,
+      );
+
+      expect(expr.sampleCurveSegments().length, greaterThan(1));
+    });
+
+    test('keeps a steep continuous exponential zero crossing connected', () {
+      final expr = Expression3D.parametricCurve(
+        '(exp(-10000*t)-exp(-8), t, 0)',
+        tMin: 0,
+        tMax: 1,
+      );
+
+      expect(expr.sampleCurveSegments(numSamples: 100), hasLength(1));
+    });
+
     test('splits branches when a pole is close to a default sample', () {
       final expr = Expression3D.parametricCurve(
         '(1/(t+0.010001), 0, t)',
