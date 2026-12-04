@@ -686,6 +686,8 @@ class _RootEvidenceNode {
           if (left!.code == right!.code) return [left!];
           return [...left!.rootFactors, ...right!.rootFactors];
         }
+      case '/':
+        if (continuous && right!.nonzero) return left!.rootFactors;
     }
     return const [];
   }
