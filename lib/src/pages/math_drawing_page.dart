@@ -662,7 +662,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         // a valid 3D parametric formula as a 2D expression can fail, so only
         // formulas valid in 2D are also plotted on the offstage canvas.
         _plotAll2D(skipInvalid: true);
-        _plotAll3D(skipInvalid: true);
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
         _syncController();
       }
     });
@@ -1023,7 +1023,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       }
       if (_needsRestore3DReplot) {
         _needsRestore3DReplot = false;
-        _plotAll3D(skipInvalid: true);
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
         _publish3DChange();
       }
     }
@@ -1344,7 +1344,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     ]);
   }
 
-  void _plotAll3D({bool skipInvalid = false}) {
+  void _plotAll3D({
+    bool skipInvalid = false,
+    bool preserveInvalidSavedObjects = false,
+  }) {
     final objects = <Object3D>[];
     final current = _canvas3DKey.currentState?.objects ?? const <Object3D>[];
     final usedIds = current.map((object) => object.documentId).toSet();
@@ -1384,7 +1387,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
       // A 2D-only or incomplete formula is expected to be invalid as 3D on
       // restore; retain its last saved geometry rather than dropping it.
-      if (skipInvalid && old != null) objects.add(old);
+      if (skipInvalid &&
+          preserveInvalidSavedObjects &&
+          old != null &&
+          !MathExpression.fromInput(text).isValid) {
+        objects.add(old);
+      }
       if (!skipInvalid) {
         _showError('无法解析为3D表达式: $text');
         return;

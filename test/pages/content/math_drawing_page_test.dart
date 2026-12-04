@@ -1118,6 +1118,98 @@ void main() {
     );
   });
 
+  testWidgets('2D restore retains incomplete 3D surface attachments', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      _buildTestApp(initialExpression: 'x+y', controller: controller),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('绘制').first);
+    await tester.pumpAndSettle();
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final surface = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
+    canvas.setObjects([
+      ...canvas.objects,
+      Object3D.point(const Point3D(1, 2, 3))
+          .copyWith(documentId: 'attached-point'),
+    ]);
+    canvas.restoreDocumentRelationships(
+      pointAttachments: [
+        PointAttachment(
+          pointId: 'attached-point',
+          targetId: surface.documentId,
+        ),
+      ],
+      constructionDependencies: const [],
+    );
+    await tester.tap(find.text('2D'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'x+');
+    await tester.pump();
+
+    final saved = MathDrawingDocument.decode(
+      MathDrawingDocument(
+        name: 'incomplete-2d',
+        drawing: controller.snapshot!,
+      ).encode(),
+    ).drawing;
+    expect(saved.activeView, ViewMode.mode2D);
+    controller.restore(saved);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+
+    expect(
+      canvas.objects.any((object) => object.documentId == surface.documentId),
+      isTrue,
+    );
+    expect(canvas.documentPointAttachments, hasLength(1));
+    expect(canvas.documentPointAttachments.single.pointId, 'attached-point');
+    expect(canvas.documentPointAttachments.single.targetId, surface.documentId);
+  });
+
+  testWidgets('2D restore drops stale 3D mesh for a 2D-only formula', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      _buildTestApp(initialExpression: 'x+y', controller: controller),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('绘制').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2D'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'x=1');
+    await tester.pump();
+
+    final saved = MathDrawingDocument.decode(
+      MathDrawingDocument(
+        name: '2d-only',
+        drawing: controller.snapshot!,
+      ).encode(),
+    ).drawing;
+    expect(saved.activeView, ViewMode.mode2D);
+    controller.restore(saved);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    expect(
+      canvas.objects.where((object) => object.formulaRowId != null),
+      isEmpty,
+    );
+  });
+
   testWidgets(
     'restoring an incomplete 3D formula retains its surface attachment',
     (tester) async {
