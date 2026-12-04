@@ -600,6 +600,45 @@ void main() {
       expect(points.length, greaterThan(0));
     });
 
+    testWidgets('setFormulas samples current parameter values', (tester) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      Future<List<Map<String, double>>> sample(
+        String expression,
+        double value,
+      ) async {
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: expression,
+            parsed: MathExpression.fromInput(expression),
+            parameterValues: {'a': value},
+          ),
+        ]);
+        return key.currentState!.curvePoints;
+      }
+
+      for (final expression in ['a*x', 'a*x+y=0']) {
+        final atOne = await sample(expression, 1);
+        final atTwo = await sample(expression, 2);
+
+        expect(atOne, isNotEmpty);
+        expect(atTwo, isNotEmpty);
+        expect(atTwo, isNot(equals(atOne)), reason: expression);
+      }
+    });
+
     testWidgets('setFormulas with multiple formulas works', (tester) async {
       final key = GlobalKey<MathCanvasState>();
 

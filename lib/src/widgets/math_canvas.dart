@@ -670,7 +670,16 @@ class MathCanvasState extends State<MathCanvas> {
     bool includePanMargin = true,
   }) {
     if (!formula.isValid) return [];
-    final parsed = formula.parsed!;
+    var parsed = formula.parsed!;
+    final parameterValues = {
+      ...parsed.parameterValues,
+      ...formula.parameterValues,
+    };
+    if (parsed.parameters.any(
+      (name) => parameterValues[name] != parsed.parameterValues[name],
+    )) {
+      parsed = parsed.withParameters(parameterValues);
+    }
     final marginScale = includePanMargin ? _renderMarginScale : 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
     final domainStart = _resolveDomainValue(
