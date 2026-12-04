@@ -179,6 +179,49 @@ void main() {
       expect(ptHalfPi.y, closeTo(1, 1e-4));
     });
 
+    test('rejects non-finite lower parameter bounds', () {
+      for (final tMin in [
+        double.negativeInfinity,
+        double.infinity,
+        double.nan,
+      ]) {
+        final expr = Expression3D.parametricCurve(
+          '(t, 0, 0)',
+          tMin: tMin,
+          tMax: 1,
+        );
+
+        expect(expr.isValid, isFalse);
+        expect(expr.sampleCurveSegments(), isEmpty);
+      }
+    });
+
+    test('rejects non-finite upper parameter bounds', () {
+      for (final tMax in [
+        double.negativeInfinity,
+        double.infinity,
+        double.nan,
+      ]) {
+        final expr = Expression3D.parametricCurve(
+          '(t, 0, 0)',
+          tMin: 0,
+          tMax: tMax,
+        );
+
+        expect(expr.isValid, isFalse);
+        expect(expr.sampleCurveSegments(), isEmpty);
+      }
+    });
+
+    test('keeps finite parameter bounds valid and sampleable', () {
+      final expr = Expression3D.parametricCurve('(t, 0, 0)', tMin: 1, tMax: -1);
+
+      expect(expr.isValid, isTrue);
+      final points = expr.sampleCurveSegments(numSamples: 3).single;
+      expect(points, hasLength(3));
+      expect(points.map((point) => point.x), [1, 0, -1]);
+    });
+
     test('sampleCurve generates correct number of points', () {
       final expr = Expression3D.parametricCurve(
         '(cos(t), sin(t), t)',
