@@ -31,6 +31,30 @@ class _MemoryDrawingStorage extends MathDrawingStorage {
   }
 }
 
+class _SerializedDrawingStorage extends MathDrawingStorage {
+  final Map<String, String> files = {};
+
+  @override
+  Future<List<String>> listNames() async => files.keys.toList()..sort();
+
+  @override
+  Future<MathDrawingDocument?> load(String name) async {
+    final source = files[name];
+    return source == null ? null : MathDrawingDocument.decode(source);
+  }
+
+  @override
+  Future<void> save(
+    MathDrawingDocument document, {
+    bool overwrite = false,
+  }) async {
+    if (files.containsKey(document.name) && !overwrite) {
+      throw DuplicateDrawingException(document.name);
+    }
+    files[document.name] = document.encode();
+  }
+}
+
 class _DelayedLoadStorage extends _MemoryDrawingStorage {
   final loadResult = Completer<MathDrawingDocument?>();
   bool loadStarted = false;
@@ -331,6 +355,112 @@ void main() {
     final ids = updated.drawing.formulas.map((formula) => formula.id).toSet();
     expect(ids.length, updated.drawing.formulas.length);
   });
+
+  testWidgets(
+    'legacy triangle-free surface and attachment survive Files 2D/3D save reopen',
+    (tester) async {
+      final storage = _SerializedDrawingStorage();
+      final initial = MathDrawingSnapshot(
+        formulas: const [FormulaEntry(id: 'old-row-id', rawExpression: '')],
+        parameters: const {},
+        activeView: ViewMode.mode3D,
+        activeTool: ConstructionTool.move,
+        viewport2D: const Viewport(xMin: -10, yMin: -10, xMax: 10, yMax: 10),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: [
+          Object3D.surface(
+            vertices: const [Point3D(1, 2, 3)],
+            indices: const [],
+            label: 'legacy surface',
+          ).copyWith(
+            documentId: 'legacy-surface-id',
+            formulaRowId: 'old-row-id',
+          ),
+          Object3D.point(const Point3D(1, 2, 4))
+              .copyWith(documentId: 'legacy-point-id'),
+        ],
+        pointAttachments3D: const [
+          PointAttachment(
+            pointId: 'legacy-point-id',
+            targetId: 'legacy-surface-id',
+          ),
+        ],
+      );
+      // Seed the Files list with serialized .vm content. The zero-index surface
+      // reproduces an older saved mesh that contains a surface vertex but no
+      // triangles, while retaining the persisted object and attachment IDs.
+      final legacyDocument = MathDrawingDocument(
+        name: 'Legacy',
+        drawing: initial,
+      );
+      storage.files['Legacy'] = legacyDocument.encode();
+      expect(
+        MathDrawingDocument.decode(storage.files['Legacy']!).drawing.scene3D,
+        hasLength(2),
+      );
+
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            controller: controller,
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            options: const MathWorkspaceOptions(
+              show2D: true,
+              show3D: true,
+              initialView: ViewMode.mode3D,
+              showFormulaEditor: false,
+              showKeyboard: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('Legacy'));
+      await _pumpWorkspace(tester);
+      expect(
+        controller.snapshot!.scene3D.map((object) => object.documentId),
+        containsAll(['legacy-surface-id', 'legacy-point-id']),
+      );
+
+      await tester.tap(find.text('2D'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('3D'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('保存绘图'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Legacy round trip');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('Legacy round trip'));
+      await _pumpWorkspace(tester);
+
+      final reopened = controller.snapshot!;
+      final surface = reopened.scene3D.singleWhere(
+        (object) => object.documentId == 'legacy-surface-id',
+      );
+      expect(surface.type, Object3DType.surface);
+      expect(surface.indices, isEmpty);
+      expect(surface.formulaRowId, 'old-row-id');
+      expect(
+        reopened.scene3D.map((object) => object.documentId),
+        containsAll(['legacy-surface-id', 'legacy-point-id']),
+      );
+      expect(reopened.pointAttachments3D, hasLength(1));
+      expect(reopened.pointAttachments3D.single.pointId, 'legacy-point-id');
+      expect(reopened.pointAttachments3D.single.targetId, 'legacy-surface-id');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final failLoad in [false, true]) {
     testWidgets(
