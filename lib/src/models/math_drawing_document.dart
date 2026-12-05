@@ -842,14 +842,23 @@ Object3D _objectFromJson(
   }
   final showEdges = _required<bool>(j, 'showEdges');
   final savedFormulaRowId = j['formulaRowId'] as String?;
+  final rawVertices = j['vertices'];
+  final rawIndices = j['indices'];
+  // Triangle-free formula surfaces need their orphaned row ID retained so
+  // saving the opened legacy document does not make the surface unreadable.
+  final unresolvedFormulaSurface =
+      type == Object3DType.surface &&
+      savedFormulaRowId != null &&
+      label != null &&
+      rawIndices is List &&
+      rawIndices.isEmpty;
   final formulaRowId =
       validFormulaRowIds != null &&
           savedFormulaRowId != null &&
-          !validFormulaRowIds.contains(savedFormulaRowId)
+          !validFormulaRowIds.contains(savedFormulaRowId) &&
+          !unresolvedFormulaSurface
       ? null
       : savedFormulaRowId;
-  final rawVertices = j['vertices'];
-  final rawIndices = j['indices'];
   final emptyFormulaPlot =
       j['formulaRowId'] is String &&
       label != null &&
