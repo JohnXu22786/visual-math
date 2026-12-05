@@ -351,7 +351,10 @@ void main() {
 
       expect(controller.snapshot!.viewport2D.xMin, -10);
       expect(controller.snapshot!.formulas, hasLength(2));
-      expect(storage.documents['Current edits']!.drawing.formulas, hasLength(2));
+      expect(
+        storage.documents['Current edits']!.drawing.formulas,
+        hasLength(2),
+      );
       expect(tester.takeException(), isNull);
     },
   );
