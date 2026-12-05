@@ -357,6 +357,90 @@ void main() {
   });
 
   testWidgets(
+    'saved blank formula keeps or removes its 3D surface based on Draw action',
+    (tester) async {
+      final storage = _SerializedDrawingStorage();
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            initialExpression: 'x+y',
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            controller: controller,
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('3D'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('绘制').first);
+      await _pumpWorkspace(tester);
+
+      Future<void> saveAs(String name) async {
+        await tester.tap(find.byTooltip('保存绘图'));
+        await _pumpWorkspace(tester);
+        await tester.enterText(find.byType(TextField).last, name);
+        await tester.tap(find.text('继续'));
+        await _pumpWorkspace(tester);
+        if (find.text('覆盖').evaluate().isNotEmpty) {
+          await tester.tap(find.text('覆盖'));
+          await _pumpWorkspace(tester);
+        }
+      }
+
+      Future<void> reopen(String name) async {
+        await tester.tap(find.byTooltip('打开绘图'));
+        await _pumpWorkspace(tester);
+        await tester.tap(find.text(name));
+        await _pumpWorkspace(tester);
+      }
+
+      await saveAs('Source');
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pump();
+      await saveAs('Blank');
+
+      await reopen('Blank');
+      var canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        hasLength(1),
+      );
+
+      await tester.tap(find.byTooltip('绘制').first);
+      await _pumpWorkspace(tester);
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      await saveAs('Blank');
+      expect(
+        MathDrawingDocument.decode(storage.files['Blank']!)
+            .drawing
+            .formulas
+            .single
+            .hiddenPlot3D,
+        isNull,
+      );
+      expect(
+        MathDrawingDocument.decode(storage.files['Blank']!).drawing.scene3D
+            .where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      await reopen('Blank');
+
+      canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'legacy triangle-free surface and attachment survive Files 2D/3D save reopen',
     (tester) async {
       final storage = _SerializedDrawingStorage();

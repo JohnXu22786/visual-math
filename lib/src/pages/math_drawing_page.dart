@@ -1047,8 +1047,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     return (_currentView == ViewMode.mode2D ? _plot2DDirty : _plot3DDirty) ||
         _formulas.any((f) {
           final text = f.controller.text.trim();
-          return text != f.committedText(_currentView);
+          return text != f.committedText(_currentView) || _hasBlank3DPlot(f);
         });
+  }
+
+  bool _hasBlank3DPlot(_FormulaState formula) {
+    if (_currentView != ViewMode.mode3D ||
+        formula.controller.text.trim().isNotEmpty) {
+      return false;
+    }
+    return _canvas3DKey.currentState?.objects.any(
+          (object) => object.formulaRowId == formula.id,
+        ) ??
+        false;
   }
 
   /// Plot all visible formulas that have changes.
@@ -1435,6 +1446,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         } else if (skipInvalid &&
             f.visible &&
             f.controller.text.trim().isNotEmpty) {
+          f.hiddenPlot3D = null;
+        } else if (!skipInvalid && f.controller.text.trim().isEmpty) {
+          // An explicit Draw with an empty row removes its cached surface too.
           f.hiddenPlot3D = null;
         } else {
           final previous = current.where(
@@ -2114,7 +2128,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Widget _buildFormulaRow(ColorScheme cs, int index) {
     final f = _formulas[index];
     final hasChanged =
-        f.controller.text.trim() != f.committedText(_currentView);
+        f.controller.text.trim() != f.committedText(_currentView) ||
+        _hasBlank3DPlot(f);
 
     return Padding(
       key: f.rowKey,
