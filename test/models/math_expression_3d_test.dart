@@ -389,6 +389,16 @@ void main() {
       expect(expr.sampleCurveSegments().length, greaterThan(1));
     });
 
+    test('splits branches when a constant offset hides a pole sign change', () {
+      final expr = Expression3D.parametricCurve(
+        '(1000000000 + 1/(t-0.0101010201), 0, t)',
+        tMin: -1,
+        tMax: 1,
+      );
+
+      expect(expr.sampleCurveSegments().length, greaterThan(1));
+    });
+
     test('keeps a steep smooth crossing near a sample connected', () {
       final expr = Expression3D.parametricCurve(
         '(tanh(10000*(t-0.01010096)), 0, t)',

@@ -74,6 +74,25 @@ void main() {
     expect(ordinary, hasLength(2));
     expect(ordinary.map((object) => object.point.x), [-2, 2]);
 
+    final longSegment = await intersect(
+      const Object3D.line(Point3D(-1e16, 0, 0), Point3D(1e16, 0, 0)),
+      const Object3D.sphere(center: Point3D.origin, radius: 1),
+      Point3D.origin,
+      screen(Point3D.origin),
+    );
+    expect(longSegment, hasLength(2));
+    expect(longSegment.map((object) => object.point.x), [-1, 1]);
+
+    final offsetLongSegment = await intersect(
+      const Object3D.line(Point3D(-1e16, 0, 0), Point3D(2e16, 0, 0)),
+      const Object3D.sphere(center: Point3D(1, 0, 0), radius: 0.1),
+      Point3D.origin,
+      screen(const Point3D(1, 0, 0)),
+    );
+    expect(offsetLongSegment, hasLength(2));
+    expect(offsetLongSegment.first.point.x, closeTo(0.9, 1e-9));
+    expect(offsetLongSegment.last.point.x, closeTo(1.1, 1e-9));
+
     final large = await intersect(
       line,
       const Object3D.sphere(center: Point3D.origin, radius: 1e155),
