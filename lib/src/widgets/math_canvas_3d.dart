@@ -3253,6 +3253,78 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           : const [];
     }
 
+    (BigInt, int) sumBinaryTerms(List<(BigInt, int)> terms) {
+      if (terms.isEmpty) return (BigInt.zero, 0);
+      final exponent = terms.map((p) => p.$2).reduce(dart_math.min);
+      var sum = BigInt.zero;
+      for (final (value, power) in terms) {
+        sum += value << (power - exponent);
+      }
+      return (sum, exponent);
+    }
+
+    (BigInt, int) binaryDouble(double value) {
+      final bytes = ByteData(8)..setFloat64(0, value);
+      final high = bytes.getUint32(0);
+      final low = bytes.getUint32(4);
+      final exponent = (high >> 20) & 0x7ff;
+      var significand = (BigInt.from(high & 0xfffff) << 32) | BigInt.from(low);
+      if (exponent != 0) significand |= BigInt.one << 52;
+      if ((high & 0x80000000) != 0) significand = -significand;
+      return (significand, exponent == 0 ? -1074 : exponent - 1075);
+    }
+
+    // Sum products of finite binary doubles without rounding away a small
+    // residual when much larger terms cancel.
+    (BigInt, int) sumProducts(List<(double, double)> terms) {
+      final products = <(BigInt, int)>[];
+      for (final (left, right) in terms) {
+        final (a, aExponent) = binaryDouble(left);
+        final (b, bExponent) = binaryDouble(right);
+        if (a != BigInt.zero && b != BigInt.zero) {
+          products.add((a * b, aExponent + bExponent));
+        }
+      }
+      return sumBinaryTerms(products);
+    }
+
+    double scaleByPowerOfTwo(double value, int power) {
+      // Split the scale so an intermediate power of two stays representable.
+      final firstPower = power.clamp(-1022, 1023);
+      return value *
+          dart_math.pow(2.0, firstPower) *
+          dart_math.pow(2.0, power - firstPower);
+    }
+
+    double ratio(BigInt value, BigInt divisor, int exponent) {
+      if (value == BigInt.zero) return 0;
+      final numerator = value.abs();
+      final denominator = divisor.abs();
+      final negative = value.isNegative != divisor.isNegative;
+      final estimate = numerator.bitLength - denominator.bitLength;
+      final belowEstimate = estimate >= 0
+          ? numerator < (denominator << estimate)
+          : (numerator << -estimate) < denominator;
+      final valueExponent = exponent + estimate - (belowEstimate ? 1 : 0);
+      if (valueExponent > 1023) {
+        return negative ? double.negativeInfinity : double.infinity;
+      }
+      if (valueExponent < -1075) return negative ? -0.0 : 0.0;
+
+      // Round the quotient once, to the nearest representable significand.
+      final quantum = dart_math.max(valueExponent - 52, -1074);
+      final shift = exponent - quantum;
+      final scaledNumerator = numerator << dart_math.max(shift, 0);
+      final scaledDenominator = denominator << dart_math.max(-shift, 0);
+      final quotient = scaledNumerator ~/ scaledDenominator;
+      final twiceRemainder = (scaledNumerator % scaledDenominator) << 1;
+      final roundUp =
+          twiceRemainder > scaledDenominator ||
+          twiceRemainder == scaledDenominator && quotient.isOdd;
+      final rounded = (roundUp ? quotient + BigInt.one : quotient).toDouble();
+      return scaleByPowerOfTwo(negative ? -rounded : rounded, quantum);
+    }
+
     Point3D? linePlaneIntersection(
       ({
         Point3D origin,
@@ -3270,36 +3342,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       // Keep the supplied binary coefficients exact while summing products:
       // normalization and rounded dot products can turn parallel into crossing
       // (or vice versa) when their components nearly cancel.
-      (BigInt, int) binary(double value) {
-        final bytes = ByteData(8)..setFloat64(0, value);
-        final high = bytes.getUint32(0);
-        final low = bytes.getUint32(4);
-        final exponent = (high >> 20) & 0x7ff;
-        var significand =
-            (BigInt.from(high & 0xfffff) << 32) | BigInt.from(low);
-        if (exponent != 0) significand |= BigInt.one << 52;
-        if ((high & 0x80000000) != 0) significand = -significand;
-        return (significand, exponent == 0 ? -1074 : exponent - 1075);
-      }
-
-      (BigInt, int) sumProducts(List<(double, double)> terms) {
-        final products = <(BigInt, int)>[];
-        for (final (left, right) in terms) {
-          final (a, aExponent) = binary(left);
-          final (b, bExponent) = binary(right);
-          if (a != BigInt.zero && b != BigInt.zero) {
-            products.add((a * b, aExponent + bExponent));
-          }
-        }
-        if (products.isEmpty) return (BigInt.zero, 0);
-        final exponent = products.map((p) => p.$2).reduce(dart_math.min);
-        var sum = BigInt.zero;
-        for (final (value, power) in products) {
-          sum += value << (power - exponent);
-        }
-        return (sum, exponent);
-      }
-
       final direction = line.direction;
       final origin = line.origin;
       if (![
@@ -3332,24 +3374,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         (-plane.planeB, origin.y),
         (-plane.planeC, origin.z),
       ]);
-      double ratio(BigInt value, BigInt divisor, int exponent) {
-        if (value == BigInt.zero) return 0;
-        final valueShift = dart_math.max(0, value.abs().bitLength - 53);
-        final divisorShift = dart_math.max(0, divisor.abs().bitLength - 53);
-        final fraction =
-            (value.abs() >> valueShift).toDouble() /
-            (divisor.abs() >> divisorShift).toDouble();
-        final sign = value.isNegative == divisor.isNegative ? 1 : -1;
-        final power = exponent + valueShift - divisorShift;
-        // Split the scale so a representable result does not overflow or
-        // underflow merely because an intermediate power of two does.
-        final firstPower = power.clamp(-1022, 1023);
-        return sign *
-            fraction *
-            dart_math.pow(2, firstPower) *
-            dart_math.pow(2, power - firstPower);
-      }
-
       final t = ratio(
         numerator,
         denominator,
@@ -3387,144 +3411,323 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       })
       line,
       Object3D sphere,
+      Object3D lineObject,
     ) {
-      final magnitude = directionMagnitude(line.direction);
-      if (!magnitude.isFinite || magnitude == 0) {
-        return const [];
-      }
-      final pointScale = [
-        line.origin.x.abs(),
-        line.origin.y.abs(),
-        line.origin.z.abs(),
-        sphere.sphereCenter.x.abs(),
-        sphere.sphereCenter.y.abs(),
-        sphere.sphereCenter.z.abs(),
-      ].reduce(dart_math.max);
       final directionScale = dart_math.max(
         line.direction.x.abs(),
         dart_math.max(line.direction.y.abs(), line.direction.z.abs()),
       );
-      if (directionScale == 0) return const [];
-      final scaledDirection = Vector3D(
-        line.direction.x / directionScale,
-        line.direction.y / directionScale,
-        line.direction.z / directionScale,
-      );
-      final scaledDirectionSquared = scaledDirection.dot(scaledDirection);
-      final projection = pointScale == 0
-          ? 0.0
-          : ((line.origin.x / pointScale - sphere.sphereCenter.x / pointScale) *
-                        scaledDirection.x +
-                    (line.origin.y / pointScale -
-                            sphere.sphereCenter.y / pointScale) *
-                        scaledDirection.y +
-                    (line.origin.z / pointScale -
-                            sphere.sphereCenter.z / pointScale) *
-                        scaledDirection.z) /
-                scaledDirectionSquared;
-      final parameterScale = pointScale / directionScale;
-      final closestT = projection == 0
-          ? 0.0
-          : parameterScale.isFinite
-          ? -parameterScale * projection
-          : -pointScale * (projection / directionScale);
-      if (!closestT.isFinite) return const [];
-      final unitDirection =
-          scaledDirection * (1 / dart_math.sqrt(scaledDirectionSquared));
-      final centerOffset = Vector3D(
-        sphere.sphereCenter.x - line.origin.x,
-        sphere.sphereCenter.y - line.origin.y,
-        sphere.sphereCenter.z - line.origin.z,
-      );
-      var centerOffsetScale = dart_math.max(
-        centerOffset.x.abs(),
-        dart_math.max(centerOffset.y.abs(), centerOffset.z.abs()),
-      );
-      late final Vector3D scaledCenterOffset;
-      if (centerOffsetScale.isFinite) {
-        scaledCenterOffset = centerOffsetScale == 0
-            ? Vector3D.zero
-            : Vector3D(
-                centerOffset.x / centerOffsetScale,
-                centerOffset.y / centerOffsetScale,
-                centerOffset.z / centerOffsetScale,
-              );
-      } else {
-        centerOffsetScale = dart_math.max(
-          pointScale,
-          dart_math.max(
-            sphere.sphereCenter.x.abs(),
-            dart_math.max(
-              sphere.sphereCenter.y.abs(),
-              sphere.sphereCenter.z.abs(),
-            ),
-          ),
-        );
-        if (centerOffsetScale == 0 || !centerOffsetScale.isFinite) {
-          return const [];
-        }
-        scaledCenterOffset = Vector3D(
-          sphere.sphereCenter.x / centerOffsetScale -
-              line.origin.x / centerOffsetScale,
-          sphere.sphereCenter.y / centerOffsetScale -
-              line.origin.y / centerOffsetScale,
-          sphere.sphereCenter.z / centerOffsetScale -
-              line.origin.z / centerOffsetScale,
-        );
-      }
-      final closestOffset = centerOffsetScale == 0
-          ? Vector3D.zero
-          : unitDirection.cross(scaledCenterOffset.cross(unitDirection)) *
-                -centerOffsetScale;
+      final center = sphere.sphereCenter;
       final radius = sphere.sphereRadius.abs();
-      final scale = dart_math.max(
-        radius,
-        dart_math.max(
-          closestOffset.x.abs(),
-          dart_math.max(closestOffset.y.abs(), closestOffset.z.abs()),
-        ),
-      );
-      if (!scale.isFinite) return const [];
-      final scaledRadius = scale == 0 ? 0 : radius / scale;
-      final scaledClosestX = scale == 0 ? 0 : closestOffset.x / scale;
-      final scaledClosestY = scale == 0 ? 0 : closestOffset.y / scale;
-      final scaledClosestZ = scale == 0 ? 0 : closestOffset.z / scale;
-      final scaledRadiusSquared = scaledRadius * scaledRadius;
-      final scaledClosestDistanceSquared =
-          scaledClosestX * scaledClosestX +
-          scaledClosestY * scaledClosestY +
-          scaledClosestZ * scaledClosestZ;
-      final scaledChordSquared =
-          scaledRadiusSquared - scaledClosestDistanceSquared;
-      final tangentTolerance =
-          (scaledRadiusSquared + scaledClosestDistanceSquared) * 1e-12;
-      if (!scaledChordSquared.isFinite ||
-          scaledChordSquared < -tangentTolerance) {
+      if (!center.x.isFinite ||
+          !center.y.isFinite ||
+          !center.z.isFinite ||
+          !radius.isFinite) {
         return const [];
       }
-      final halfChord =
-          scale * dart_math.sqrt(dart_math.max(0, scaledChordSquared));
-      final halfChordT = halfChord / magnitude;
-      final candidates = <({double t, double side})>[
-        (t: closestT - halfChordT, side: -1),
+
+      final origin = line.origin;
+      final end = lineObject.pointB;
+      final exactDirection = lineObject.type == Object3DType.line
+          ? [
+              [end.x, -origin.x],
+              [end.y, -origin.y],
+              [end.z, -origin.z],
+            ]
+          : [
+              [line.direction.x],
+              [line.direction.y],
+              [line.direction.z],
+            ];
+      final centerOffset = [
+        [center.x, -origin.x],
+        [center.y, -origin.y],
+        [center.z, -origin.z],
       ];
-      if (halfChord > 0) {
-        candidates.add((t: closestT + halfChordT, side: 1));
-      }
-      final intersections = <Point3D>[];
-      for (final (t: t, side: side) in candidates) {
-        if (!inRange(line, t)) continue;
-        // Keep the small chord offset in point space. Converting it to a
-        // parameter can underflow when the segment is extremely long.
-        final intersection =
-            sphere.sphereCenter +
-            closestOffset +
-            unitDirection * (side * halfChord);
-        if (intersection.x.isFinite &&
-            intersection.y.isFinite &&
-            intersection.z.isFinite) {
-          intersections.add(intersection);
+      (BigInt, int) squaredLength(List<List<double>> components) =>
+          sumProducts([
+            for (final terms in components)
+              for (final term in terms)
+                for (final other in terms) (term, other),
+          ]);
+      final (directionSquared, directionExponent) = squaredLength(
+        exactDirection,
+      );
+      final (offsetSquared, offsetExponent) = squaredLength(centerOffset);
+      final (radiusSignificand, radiusPower) = binaryDouble(radius);
+      final (centerProjection, projectionExponent) = sumProducts([
+        for (var i = 0; i < centerOffset.length; i++)
+          for (final offset in centerOffset[i])
+            for (final direction in exactDirection[i]) (offset, direction),
+      ]);
+
+      // Keep the quadratic discriminant exact. Normalizing the coordinates
+      // first can lose a small perpendicular offset or turn tangency into
+      // two crossings.
+      final scaledRadiusSquared =
+          radiusSignificand * radiusSignificand * directionSquared;
+      final scaledRadiusExponent = 2 * radiusPower + directionExponent;
+      final (chordNumerator, chordExponent) = sumBinaryTerms([
+        (scaledRadiusSquared, scaledRadiusExponent),
+        (-offsetSquared * directionSquared, offsetExponent + directionExponent),
+        (centerProjection * centerProjection, 2 * projectionExponent),
+      ]);
+      const tangentTolerance = 1e-12;
+      if (chordNumerator.isNegative) {
+        // Preserve tangency within the existing tolerance relative to the
+        // sum of squared radius and perpendicular distance. Express that
+        // tolerance as a fraction of radius² to compare the exact residual.
+        if (scaledRadiusSquared == BigInt.zero ||
+            ratio(
+                  -chordNumerator,
+                  scaledRadiusSquared,
+                  chordExponent - scaledRadiusExponent,
+                ) >
+                2 * tangentTolerance / (1 - tangentTolerance)) {
+          return const [];
         }
+      }
+      (BigInt, int) scaleCoordinate(double coordinate) {
+        final (value, exponent) = binaryDouble(coordinate);
+        return (value * directionSquared, exponent + directionExponent);
+      }
+
+      final originCoordinates = [origin.x, origin.y, origin.z];
+      final directionCoordinates = [
+        for (final terms in exactDirection)
+          sumProducts([for (final term in terms) (term, 1)]),
+      ];
+      // The projected point is origin + direction * dot(center-origin,
+      // direction)/|direction|². Keep its numerator intact until the chord
+      // offset has been added, so the large terms can cancel exactly.
+      final projected = <(BigInt, int)>[];
+      for (var i = 0; i < originCoordinates.length; i++) {
+        final (directionValue, directionPower) = directionCoordinates[i];
+        projected.add(
+          sumBinaryTerms([
+            scaleCoordinate(originCoordinates[i]),
+            (
+              directionValue * centerProjection,
+              directionPower + projectionExponent,
+            ),
+          ]),
+        );
+      }
+      bool isRoundedAxisTangency() {
+        // Preserve an ordinary decimal tangent when the single axis offset
+        // rounds to the radius. Several squared components can round away a
+        // genuine positive chord, so use the exact result in that case.
+        final centerCoordinates = [center.x, center.y, center.z];
+        var nonzeroComponents = 0;
+        for (var i = 0; i < projected.length; i++) {
+          final (projectedValue, projectedPower) = projected[i];
+          final (value, exponent) = sumBinaryTerms([
+            scaleCoordinate(centerCoordinates[i]),
+            (-projectedValue, projectedPower),
+          ]);
+          if (value == BigInt.zero) continue;
+          nonzeroComponents++;
+          if (nonzeroComponents > 1 ||
+              ratio(
+                    value,
+                    directionSquared,
+                    exponent - directionExponent,
+                  ).abs() !=
+                  radius) {
+            return false;
+          }
+        }
+        return nonzeroComponents == 1;
+      }
+
+      BigInt integerSquareRoot(BigInt value) {
+        var estimate = BigInt.one << ((value.bitLength + 1) ~/ 2);
+        while (true) {
+          final next = (estimate + value ~/ estimate) >> 1;
+          if (next >= estimate) return estimate;
+          estimate = next;
+        }
+      }
+
+      final isSecant = chordNumerator > BigInt.zero;
+      // The dominant coordinate orders points on the line without the
+      // cancellation of a parameter measured from a distant origin.
+      final axis = line.direction.x.abs() == directionScale
+          ? 0
+          : line.direction.y.abs() == directionScale
+          ? 1
+          : 2;
+      double coordinate(Point3D point) => [point.x, point.y, point.z][axis];
+      double component(Vector3D vector) => [vector.x, vector.y, vector.z][axis];
+
+      final directionSign = component(line.direction) > 0 ? 1 : -1;
+
+      Point3D? clipAtBoundary(
+        Point3D intersection,
+        (BigInt, int) candidateCoordinate,
+        int side,
+        Point3D boundaryBase,
+        Vector3D boundaryOffset,
+        int outsideSign,
+      ) {
+        final boundary = boundaryBase + boundaryOffset;
+        final value = coordinate(intersection);
+        final limit = coordinate(boundary);
+        final displayedOutside = outsideSign < 0
+            ? value < limit
+            : value > limit;
+        // Compare before rounding either the crossing or the vector end.
+        final (difference, _) = sumBinaryTerms([
+          candidateCoordinate,
+          scaleCoordinate(-coordinate(boundaryBase)),
+          scaleCoordinate(-component(boundaryOffset)),
+        ]);
+        final distanceToBoundary = boundary.distanceTo(intersection);
+        final closeToBoundary =
+            distanceToBoundary.isFinite &&
+            distanceToBoundary <=
+                dart_math.max(
+                  intersectionTolerance(boundary, intersection, radius),
+                  2 * double.minPositive,
+                );
+        if (!closeToBoundary) {
+          return displayedOutside || difference.sign == outsideSign
+              ? null
+              : intersection;
+        }
+
+        // Near an endpoint, rounding in the chord itself can change which
+        // side it falls on. Evaluate the sphere equation at the endpoint to
+        // tell whether it precedes, follows, or lies between the two roots.
+        final offsets = [
+          [boundaryBase.x, boundaryOffset.x, -center.x],
+          [boundaryBase.y, boundaryOffset.y, -center.y],
+          [boundaryBase.z, boundaryOffset.z, -center.z],
+        ];
+        final (sphereSide, _) = sumProducts([
+          (-radius, radius),
+          for (final offset in offsets)
+            for (final term in offset)
+              for (final other in offset) (term, other),
+        ]);
+        final (projection, _) = sumProducts([
+          for (var i = 0; i < offsets.length; i++)
+            for (final term in offsets[i])
+              for (final direction in exactDirection[i]) (term, direction),
+        ]);
+        if (sphereSide == BigInt.zero &&
+            (projection.sign == side || projection.sign == 0 || !isSecant)) {
+          return boundary;
+        }
+
+        final crossingSide = sphereSide <= BigInt.zero && isSecant
+            ? side * directionSign
+            : projection.sign == 0
+            ? difference.sign
+            : -projection.sign * directionSign;
+        if (crossingSide == outsideSign) return null;
+        return displayedOutside ? boundary : intersection;
+      }
+
+      Point3D pointFromCoordinates(List<(BigInt, int)> coordinates) {
+        final parts = [
+          for (final (value, exponent) in coordinates)
+            ratio(value, directionSquared, exponent - directionExponent),
+        ];
+        return Point3D(parts[0], parts[1], parts[2]);
+      }
+
+      (List<(BigInt, int)>, Point3D) reconstructCrossing(int side) {
+        if (!isSecant) return (projected, pointFromCoordinates(projected));
+        final exponentParity = chordExponent.isOdd ? 1 : 0;
+        final radicand = chordNumerator << exponentParity;
+        var extraBits = dart_math.max(0, 2 * 53 - radicand.bitLength ~/ 2);
+
+        List<(BigInt, int)> coordinatesAt(BigInt root, int exponent) {
+          final signedRoot = side < 0 ? -root : root;
+          return [
+            for (var i = 0; i < projected.length; i++)
+              sumBinaryTerms([
+                projected[i],
+                (
+                  directionCoordinates[i].$1 * signedRoot,
+                  directionCoordinates[i].$2 + exponent,
+                ),
+              ]),
+          ];
+        }
+
+        // An integer square root bounds the exact root between consecutive
+        // scaled integers. Refine until even coordinates with cancellation
+        // round to the same double at both bounds. A nonzero direction
+        // times an irrational root cannot land on a binary rounding tie.
+        while (true) {
+          final scaledRadicand = radicand << (2 * extraBits);
+          final root = integerSquareRoot(scaledRadicand);
+          final exponent = (chordExponent - exponentParity) ~/ 2 - extraBits;
+          final coordinates = coordinatesAt(root, exponent);
+          final point = pointFromCoordinates(coordinates);
+          if (root * root == scaledRadicand ||
+              point ==
+                  pointFromCoordinates(
+                    coordinatesAt(root + BigInt.one, exponent),
+                  )) {
+            return (coordinates, point);
+          }
+          extraBits += dart_math.max(extraBits, 53);
+        }
+      }
+
+      final intersections = <Point3D>[];
+      for (final side in [-1, if (isSecant) 1]) {
+        final (coordinates, intersection) = reconstructCrossing(side);
+        if (!intersection.x.isFinite ||
+            !intersection.y.isFinite ||
+            !intersection.z.isFinite) {
+          continue;
+        }
+        final aboveStart = line.minT.isFinite
+            ? clipAtBoundary(
+                intersection,
+                coordinates[axis],
+                side,
+                line.origin,
+                Vector3D.zero,
+                -directionSign,
+              )
+            : intersection;
+        if (aboveStart == null) continue;
+        final belowEnd = line.maxT.isFinite
+            ? clipAtBoundary(
+                intersection,
+                coordinates[axis],
+                side,
+                lineObject.type == Object3DType.vector
+                    ? line.origin
+                    : lineObject.pointB,
+                lineObject.type == Object3DType.vector
+                    ? line.direction
+                    : Vector3D.zero,
+                directionSign,
+              )
+            : intersection;
+        if (belowEnd == null) continue;
+        final clipped = belowEnd == intersection ? aboveStart : belowEnd;
+        if (!intersections.contains(clipped)) {
+          intersections.add(clipped);
+        }
+      }
+      // Clip both true roots first. An approximate tangent may straddle
+      // an endpoint even though only one crossing is on the segment.
+      if (intersections.length == 2 &&
+          ratio(
+                chordNumerator,
+                scaledRadiusSquared,
+                chordExponent - scaledRadiusExponent,
+              ) <=
+              tangentTolerance &&
+          isRoundedAxisTangency()) {
+        return [pointFromCoordinates(projected)];
       }
       return intersections;
     }
@@ -4186,7 +4389,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       return point == null ? const [] : [point];
     }
     if (other.type == Object3DType.sphere) {
-      return lineSphereIntersections(line, other);
+      return lineSphereIntersections(
+        line,
+        other,
+        firstLine != null ? first : second,
+      );
     }
     if (other.type == Object3DType.surface ||
         other.type == Object3DType.polyhedron) {

@@ -1,7 +1,14 @@
+import 'dart:math' as math;
+
 import 'math_expression.dart';
 import 'math_input_catalog.dart';
 import 'math_expression_parser.dart';
 import 'math_3d_object.dart';
+
+typedef _CurveComponent = ({
+  double Function(double) evaluate,
+  bool Function(double, double) hasContinuousRange,
+});
 
 /// The type of a 3D expression.
 enum Expression3DType {
@@ -32,9 +39,9 @@ class Expression3D {
   final double Function(double x, double y)? _surfaceEvaluator;
 
   // Parametric curve: (x(t), y(t), z(t))
-  final double Function(double t)? _curveX;
-  final double Function(double t)? _curveY;
-  final double Function(double t)? _curveZ;
+  final _CurveComponent? _curveX;
+  final _CurveComponent? _curveY;
+  final _CurveComponent? _curveZ;
   final double tMin;
   final double tMax;
 
@@ -58,9 +65,9 @@ class Expression3D {
     required this.type,
     required this.parameters,
     double Function(double, double)? surfaceEvaluator,
-    double Function(double t)? curveX,
-    double Function(double t)? curveY,
-    double Function(double t)? curveZ,
+    _CurveComponent? curveX,
+    _CurveComponent? curveY,
+    _CurveComponent? curveZ,
     double Function(double u, double v)? surfX,
     double Function(double u, double v)? surfY,
     double Function(double u, double v)? surfZ,
@@ -221,7 +228,7 @@ class Expression3D {
     }
 
     String? error;
-    double Function(double)? curveX, curveY, curveZ;
+    _CurveComponent? curveX, curveY, curveZ;
     var params = <String>{};
 
     try {
@@ -272,7 +279,11 @@ class Expression3D {
     if (_curveX == null || _curveY == null || _curveZ == null) {
       throw _parseError ?? '无效的参数曲线';
     }
-    return Point3D(_curveX(t), _curveY(t), _curveZ(t));
+    return Point3D(
+      _curveX.evaluate(t),
+      _curveY.evaluate(t),
+      _curveZ.evaluate(t),
+    );
   }
 
   /// Sample the curve at [numSamples] points, omitting non-finite results.
@@ -315,6 +326,15 @@ class Expression3D {
 
       if (current.isNotEmpty && i > 0) {
         final previousT = _interpolateCurveParameter(i - 1, numSamples);
+        // Use the original interval and require evidence for every
+        // coordinate. A spurious signal in one coordinate may be the only
+        // probe that keeps a real pole in another from being connected.
+        late final continuousInterval = [_curveX, _curveY!, _curveZ!].every(
+          (component) => component.hasContinuousRange(
+            math.min(previousT, t),
+            math.max(previousT, t),
+          ),
+        );
         try {
           if (_isCurveIntervalDiscontinuous(
             previousT,
@@ -322,6 +342,7 @@ class Expression3D {
             t,
             point,
             probeBudget: [_maxCurveIntervalProbes],
+            canRuleOutPole: () => continuousInterval,
           )) {
             endSegment();
           }
@@ -382,6 +403,7 @@ class Expression3D {
     double endT,
     Point3D end, {
     required List<int> probeBudget,
+    required bool Function() canRuleOutPole,
     int depth = 0,
     Point3D? anchor,
     Point3D? referenceScale,
@@ -406,6 +428,7 @@ class Expression3D {
           midpoint.x,
           probeBudget,
           (point) => point.x,
+          canRuleOutPole,
         ) ||
         _hasPoleLikeSignChange(
           startT,
@@ -415,6 +438,7 @@ class Expression3D {
           midpoint.y,
           probeBudget,
           (point) => point.y,
+          canRuleOutPole,
         ) ||
         _hasPoleLikeSignChange(
           startT,
@@ -424,6 +448,7 @@ class Expression3D {
           midpoint.z,
           probeBudget,
           (point) => point.z,
+          canRuleOutPole,
         )) {
       return true;
     }
@@ -463,14 +488,14 @@ class Expression3D {
           (nextIncreasingZ >= 3 &&
               _maxDeviation(start.z, midpoint.z, end.z, anchor.z) >
                   referenceScale.z * 5);
-      if (isDiverging) return true;
+      if (isDiverging && !canRuleOutPole()) return true;
       if (depth >= 24) return false;
 
-      final increasing = [nextIncreasingX, nextIncreasingY, nextIncreasingZ];
-      final axis = increasing.indexOf(
-        increasing.reduce((a, b) => a > b ? a : b),
-      );
-      if (increasing[axis] < 3) return false;
+      // A steep continuous coordinate can still guide probes to a pole
+      // in another coordinate whose sampled values appear nearly linear.
+      final growth = [nextIncreasingX, nextIncreasingY, nextIncreasingZ];
+      final axis = growth.indexOf(growth.reduce((a, b) => a > b ? a : b));
+      if (growth[axis] < 3) return false;
       final startPoint = axis == 0
           ? start.x
           : axis == 1
@@ -495,6 +520,7 @@ class Expression3D {
         continueLeft ? midpointT : endT,
         continueLeft ? midpoint : end,
         probeBudget: probeBudget,
+        canRuleOutPole: canRuleOutPole,
         depth: depth + 1,
         anchor: anchor,
         referenceScale: referenceScale,
@@ -517,6 +543,7 @@ class Expression3D {
           midpointT,
           midpoint,
           probeBudget: probeBudget,
+          canRuleOutPole: canRuleOutPole,
           depth: depth + 1,
           anchor: anchor,
           referenceScale: referenceScale,
@@ -531,6 +558,7 @@ class Expression3D {
           endT,
           end,
           probeBudget: probeBudget,
+          canRuleOutPole: canRuleOutPole,
           depth: depth + 1,
           anchor: anchor,
           referenceScale: referenceScale,
@@ -549,6 +577,7 @@ class Expression3D {
     double midpoint,
     List<int> probeBudget,
     double Function(Point3D) coordinate,
+    bool Function() canRuleOutPole,
   ) {
     final crossesZero = (start < 0 && end > 0) || (start > 0 && end < 0);
     final largestEndpoint = start.abs() > end.abs() ? start.abs() : end.abs();
@@ -576,7 +605,8 @@ class Expression3D {
         probeValue.abs() > smallerEndpoint.abs() * 1.5 &&
         largestEndpoint > probeValue.abs() * 1000 &&
         (midpoint - _safeMidpoint(start, end)).abs() >
-            (end - start).abs() * 0.4;
+            (end - start).abs() * 0.4 &&
+        !canRuleOutPole();
   }
 
   double _maxDeviation(
@@ -829,7 +859,7 @@ class Expression3D {
   }
 
   /// Create a single-variable evaluator for parametric curve components.
-  static double Function(double) _createParametricEvaluator(
+  static _CurveComponent _createParametricEvaluator(
     String expr,
     List<String> variableNames,
     Map<String, double> parameterValues,
@@ -847,11 +877,17 @@ class Expression3D {
     }
 
     final evaluate = MathExpressionParser.parse(normalized, variables: allVars);
-    return (double t) {
-      final args = Map<String, num>.from(mergedParams);
-      args['t'] = t;
-      return evaluate(args);
-    };
+    mergedParams.remove('t');
+    return (
+      evaluate: (double t) => evaluate({...mergedParams, 't': t}),
+      hasContinuousRange: (double start, double end) =>
+          MathExpressionParser.hasContinuousRange(
+            normalized,
+            variables: allVars,
+            substitutions: mergedParams,
+            intervals: {'t': (start, end)},
+          ),
+    );
   }
 
   /// Create a two-variable evaluator for parametric surface components.
