@@ -597,7 +597,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               color: entry.color,
               autoColor: entry.autoColor,
               visible: entry.visible,
-              hiddenPlot3D: entry.hiddenPlot3D,
+              // The saved scene is authoritative for a visible blank row.
+              // Older files may still carry a removed surface in this cache.
+              hiddenPlot3D: entry.visible && entry.rawExpression.trim().isEmpty
+                  ? null
+                  : entry.hiddenPlot3D,
               domainStartExpression: entry.domainStartExpression ?? '',
               domainEndExpression: entry.domainEndExpression ?? '',
               includeDomainStart: entry.includeDomainStart,
@@ -1443,26 +1447,22 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       if (!f.visible) continue;
 
       final previous = current.where((item) => item.formulaRowId == f.id);
-      final old = previous.isEmpty
-          ? (f.hiddenPlot3D ?? f.removedPlotStyle3D)
-          : previous.first;
       if (text.isEmpty) {
-        if (skipInvalid &&
-            preserveInvalidSavedObjects &&
-            old != null &&
-            (previous.isNotEmpty || f.hiddenPlot3D != null)) {
-          objects.add(old);
+        if (skipInvalid && preserveInvalidSavedObjects && previous.isNotEmpty) {
+          objects.add(previous.first);
         }
         continue;
       }
 
+      final savedPlot = previous.isEmpty ? f.hiddenPlot3D : previous.first;
+      final style = savedPlot ?? f.removedPlotStyle3D;
       final object = _sampleFormula3D(
         text,
-        old?.color ?? f.color.toARGB32(),
+        style?.color ?? f.color.toARGB32(),
         allowEmpty: true,
       );
       if (object != null) {
-        var id = old?.documentId ?? 'formula-plot-3d:${f.id}';
+        var id = savedPlot?.documentId ?? 'formula-plot-3d:${f.id}';
         if (previous.isEmpty) {
           while (usedIds.contains(id)) {
             id = '$id:';
@@ -1473,11 +1473,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           object.copyWith(
             documentId: id,
             formulaRowId: f.id,
-            opacity: old?.opacity,
-            edgeWidth: old?.edgeWidth,
-            showEdges: old?.showEdges,
-            visible: old?.visible,
-            transformOrigin: old?.transformOrigin,
+            opacity: style?.opacity,
+            edgeWidth: style?.edgeWidth,
+            showEdges: style?.showEdges,
+            visible: style?.visible,
+            transformOrigin: style?.transformOrigin,
           ),
         );
         continue;
@@ -1485,8 +1485,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
       // A formula that cannot be replotted as 3D may still have useful saved
       // geometry (including when it is valid only in 2D).
-      if (skipInvalid && preserveInvalidSavedObjects && old != null) {
-        objects.add(old);
+      if (skipInvalid && preserveInvalidSavedObjects && savedPlot != null) {
+        objects.add(savedPlot);
       }
       if (!skipInvalid) {
         _showError('无法解析为3D表达式: $text');
