@@ -696,6 +696,48 @@ void main() {
         edge.any((segment) => segment.every((point) => point['y'] == 0)),
         isTrue,
       );
+      for (final exponent in ['9007199254740992', '9223372036854775806']) {
+        final largeExponentEdge = sample('y^$exponent=0');
+        expect(
+          largeExponentEdge.any(
+            (segment) => segment.every((point) => point['y'] == 0),
+          ),
+          isTrue,
+          reason: exponent,
+        );
+      }
+      const narrowOverflow = '(2/(1+1e8*(x-0.12345)^2))^2e3';
+      final overflowEdge = sample('$narrowOverflow-$narrowOverflow+y=0');
+      expect(
+        overflowEdge.every(
+          (segment) =>
+              segment.any((point) => point['y'] != 0) ||
+              (segment.first['x']! - 0.12345) * (segment.last['x']! - 0.12345) >
+                  0,
+        ),
+        isTrue,
+      );
+      final boundedPower = sample('0*(x+(1-x))^1000000000+y=0');
+      expect(
+        boundedPower.any(
+          (segment) => segment.every((point) => point['y'] == 0),
+        ),
+        isTrue,
+      );
+      const intermediateOverflow =
+          '(1e308*(2/(1+1e8*(x-0.12345)^2))/1e308)^2.0';
+      final intermediateGap = sample(
+        '$intermediateOverflow-$intermediateOverflow+y=0',
+      );
+      expect(
+        intermediateGap.every(
+          (segment) =>
+              segment.any((point) => point['y'] != 0) ||
+              (segment.first['x']! - 0.12345) * (segment.last['x']! - 0.12345) >
+                  0,
+        ),
+        isTrue,
+      );
       final cancelledEdge = sample('x+y=x');
       expect(
         cancelledEdge.any(

@@ -399,6 +399,89 @@ void main() {
       expect(expr.sampleCurveSegments().length, greaterThan(1));
     });
 
+    test(
+      'keeps a steep shifted curve with a positive denominator connected',
+      () {
+        const delta = 't-0.0101010201';
+        final squares = [
+          '($delta)^2',
+          '($delta)*($delta)',
+          '-(-($delta)*($delta))',
+          'abs(($delta)*($delta))',
+          'sqrt(($delta)^4)',
+          '(($delta)^4)^0.5',
+          'pow($delta,2)',
+          '($delta)^2.0',
+          'pow($delta,2.0)',
+          '($delta)^(1+1)',
+        ];
+        for (final denominator in [
+          for (final square in squares) '$square+1e-20',
+          'abs(($delta)^2+1e-20)',
+          '($delta)^2-pow(-1,-1)*1e-20',
+          '(($delta)^2+1e-20)^(0.5+0.5)',
+        ]) {
+          final expr = Expression3D.parametricCurve(
+            '(1e9+($delta)/($denominator), 0, t)',
+            tMin: -1,
+            tMax: 1,
+          );
+
+          expect(expr.isValid, isTrue, reason: expr.parseError);
+          expect(expr.sampleCurveSegments(), hasLength(1), reason: denominator);
+        }
+      },
+    );
+
+    test('splits a pole when a function evaluation cancels a constant', () {
+      for (final difference in [
+        'pow(0.1,1)-0.1',
+        'cot(0.2)-${1 / dart_math.tan(0.2)}',
+      ]) {
+        final expr = Expression3D.parametricCurve(
+          '(1/($difference+t-1e-25), t, 0)',
+          tMin: 0,
+          tMax: 1e-18,
+        );
+
+        expect(expr.isValid, isTrue, reason: expr.parseError);
+        final segments = expr.sampleCurveSegments();
+        expect(segments, hasLength(2), reason: difference);
+        expect(segments.first.last.y, lessThan(1e-25));
+        expect(segments.last.first.y, greaterThan(1e-25));
+      }
+    });
+
+    test('probes a real pole beside a steep continuous coordinate', () {
+      for (final expression in [
+        '(1/(t+0.000001), t+1e-20/(t-0.0009765625), 0)',
+        '(1/(t+0.000001), t+1e-100/(t-0.0009765625), atan(1000000*(t-0.003)))',
+        '((t-1e-6)/((t-1e-6)^2+1e-20), t+1e-100/(t-0.3), 0)',
+      ]) {
+        final expr = Expression3D.parametricCurve(expression, tMin: 0, tMax: 1);
+
+        expect(expr.isValid, isTrue, reason: expr.parseError);
+        final segments = expr.sampleCurveSegments(numSamples: 2);
+        expect(segments, hasLength(2), reason: expression);
+        expect(segments.first.single.y, closeTo(0, 1e-15));
+        expect(segments.last.single.y, 1);
+      }
+    });
+
+    test('splits an offset pole near the start of the parameter range', () {
+      final expr = Expression3D.parametricCurve(
+        '(0.0001+0.0000000001/(t-0.000000000001), t, 0)',
+        tMin: 0,
+        tMax: 1,
+      );
+
+      expect(expr.isValid, isTrue, reason: expr.parseError);
+      final segments = expr.sampleCurveSegments();
+      expect(segments, hasLength(2));
+      expect(segments.first.last.y, lessThan(1e-12));
+      expect(segments.last.first.y, greaterThan(1e-12));
+    });
+
     test('keeps a steep smooth crossing near a sample connected', () {
       final expr = Expression3D.parametricCurve(
         '(tanh(10000*(t-0.01010096)), 0, t)',
