@@ -359,6 +359,10 @@ void main() {
   testWidgets(
     'saved blank formula keeps or removes its 3D surface based on Draw action',
     (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final storage = _SerializedDrawingStorage();
       final controller = MathDrawingController();
       await tester.pumpWidget(
@@ -377,6 +381,12 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.byTooltip('绘制').first);
       await _pumpWorkspace(tester);
+      final canvas3D = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D),
+      );
+      final construction = Object3D.point(const Point3D(1, 2, 3))
+          .copyWith(documentId: 'construction-point');
+      canvas3D.setObjects([...canvas3D.objects, construction]);
 
       Future<void> saveAs(String name) async {
         await tester.tap(find.byTooltip('保存绘图'));
@@ -431,10 +441,107 @@ void main() {
       );
       await reopen('Blank');
 
+      canvas = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D, skipOffstage: false),
+      );
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+
+      // The built-in keyboard's Draw command is another explicit plotting
+      // entry point and must commit the same removal as the row action.
+      await reopen('Source');
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.calculate_outlined).first);
+      await _pumpWorkspace(tester);
+      expect(find.text('绘图'), findsOneWidget);
+      await tester.tap(find.text('绘图'));
+      await _pumpWorkspace(tester);
       canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       expect(
         canvas.objects.where((object) => object.formulaRowId != null),
         isEmpty,
+      );
+      await saveAs('Keyboard Removed');
+      await reopen('Keyboard Removed');
+      canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+
+      await reopen('Source');
+      await tester.tap(find.byIcon(Icons.keyboard).first);
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('添加公式'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField).last, 'x+');
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pump();
+      await tester.tap(find.byTooltip('绘制').first);
+      await _pumpWorkspace(tester);
+      canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      await saveAs('Invalid Other');
+      await reopen('Invalid Other');
+      canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+
+      await reopen('Source');
+      await tester.tap(find.text('2D'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pump();
+      await saveAs('2D Blank');
+      await reopen('2D Blank');
+      canvas = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D, skipOffstage: false),
+      );
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        hasLength(1),
+      );
+      await tester.tap(find.byTooltip('绘制').first);
+      await _pumpWorkspace(tester);
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      expect(
+        canvas.objects.where(
+          (object) => object.documentId == 'construction-point',
+        ),
+        hasLength(1),
+      );
+      await saveAs('2D Blank');
+      await reopen('2D Blank');
+      canvas = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D, skipOffstage: false),
+      );
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      await tester.tap(find.text('3D'));
+      await _pumpWorkspace(tester);
+      canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      expect(
+        canvas.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
+      expect(
+        canvas.objects.where(
+          (object) => object.documentId == 'construction-point',
+        ),
+        hasLength(1),
       );
       expect(tester.takeException(), isNull);
     },

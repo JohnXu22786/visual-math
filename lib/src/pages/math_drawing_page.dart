@@ -139,7 +139,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
     widget.controller?.attach(
       initialSnapshot: _makeSnapshot(),
-      plot: _plotAll,
+      plot: _plotExplicitly,
       reset2D: () => _canvasKey.currentState?.resetView(),
       reset3D: () => _canvas3DKey.currentState?.resetView(),
       fit2D: () => _canvasKey.currentState?.fitToView(),
@@ -183,7 +183,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       oldWidget.controller?.detach();
       widget.controller?.attach(
         initialSnapshot: _makeSnapshot(),
-        plot: _plotAll,
+        plot: _plotExplicitly,
         reset2D: () => _canvasKey.currentState?.resetView(),
         reset3D: () => _canvas3DKey.currentState?.resetView(),
         fit2D: () => _canvasKey.currentState?.fitToView(),
@@ -977,7 +977,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           _confirmRemove(_formulas[index]);
         }
       },
-      plot: _plotAll,
+      plot: _plotExplicitly,
       setParameter: _updateParameter,
       dismissKeyboard: _dismissKeyboard,
       sendEditorCommand: _sendEditorCommand,
@@ -1052,8 +1052,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   bool _hasBlank3DPlot(_FormulaState formula) {
-    if (_currentView != ViewMode.mode3D ||
-        formula.controller.text.trim().isNotEmpty) {
+    if (formula.controller.text.trim().isNotEmpty) {
       return false;
     }
     return _canvas3DKey.currentState?.objects.any(
@@ -1063,17 +1062,23 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   /// Plot all visible formulas that have changes.
-  Future<void> _plotAll() async {
+  Future<void> _plotAll({bool removeEmptyFormulaCache = false}) async {
     await _flushEditors();
     if (!mounted) return;
     final view = _currentView;
     _plotError = null;
+    var removedBlank3DPlots = false;
     if (view == ViewMode.mode2D) {
       _plotAll2D();
+      if (removeEmptyFormulaCache) {
+        removedBlank3DPlots = _removeBlankFormulaPlots3D();
+      }
     } else {
-      _plotAll3D();
+      _plotAll3D(removeEmptyFormulaCache: removeEmptyFormulaCache);
     }
     if (view == ViewMode.mode3D) {
+      _publish3DChange();
+    } else if (removedBlank3DPlots) {
       _publish3DChange();
     } else {
       _syncController();
@@ -1081,6 +1086,46 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (_plotError == null) {
       widget.controller?.onPlotted?.call(_makeSnapshot());
     }
+  }
+
+  Future<void> _plotExplicitly() => _plotAll(removeEmptyFormulaCache: true);
+
+  bool _removeBlankFormulaPlots3D() {
+    final canvas = _canvas3DKey.currentState;
+    if (canvas == null) return false;
+    final current = canvas.objects;
+    final blankFormulaIds = {
+      for (final formula in _formulas)
+        if (formula.controller.text.trim().isEmpty) formula.id,
+    };
+    if (blankFormulaIds.isEmpty) return false;
+
+    for (final formula in _formulas) {
+      if (!blankFormulaIds.contains(formula.id)) continue;
+      final existing = current.where(
+        (object) => object.formulaRowId == formula.id,
+      );
+      if (existing.isNotEmpty) {
+        formula.removedPlotStyle3D = existing.first;
+      } else if (formula.hiddenPlot3D != null) {
+        formula.removedPlotStyle3D = formula.hiddenPlot3D;
+      }
+      formula.hiddenPlot3D = null;
+      formula.committedText3D = '';
+    }
+
+    final retainedFormulaObjects = [
+      for (final object in current)
+        if (object.formulaRowId != null &&
+            !blankFormulaIds.contains(object.formulaRowId))
+          object,
+    ];
+    if (retainedFormulaObjects.length ==
+        current.where((object) => object.formulaRowId != null).length) {
+      return false;
+    }
+    canvas.replaceFormulaObjects(retainedFormulaObjects);
+    return true;
   }
 
   void _plotAll2D({bool skipInvalid = false}) {
@@ -1367,6 +1412,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   void _plotAll3D({
     bool skipInvalid = false,
     bool preserveInvalidSavedObjects = false,
+    bool removeEmptyFormulaCache = false,
   }) {
     final objects = <Object3D>[];
     final current = _canvas3DKey.currentState?.objects ?? const <Object3D>[];
@@ -1376,9 +1422,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       if (!f.visible) continue;
 
       final previous = current.where((item) => item.formulaRowId == f.id);
-      final old = previous.isEmpty ? f.hiddenPlot3D : previous.first;
+      final old = previous.isEmpty
+          ? (f.hiddenPlot3D ?? f.removedPlotStyle3D)
+          : previous.first;
       if (text.isEmpty) {
-        if (skipInvalid && preserveInvalidSavedObjects && old != null) {
+        if (skipInvalid &&
+            preserveInvalidSavedObjects &&
+            old != null &&
+            (previous.isNotEmpty || f.hiddenPlot3D != null)) {
           objects.add(old);
         }
         continue;
@@ -1418,6 +1469,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       }
       if (!skipInvalid) {
         _showError('无法解析为3D表达式: $text');
+        if (removeEmptyFormulaCache) _removeBlankFormulaPlots3D();
         return;
       }
     }
@@ -1443,12 +1495,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       for (final f in _formulas) {
         if (objects.any((object) => object.formulaRowId == f.id)) {
           f.hiddenPlot3D = null;
+          f.removedPlotStyle3D = null;
         } else if (skipInvalid &&
             f.visible &&
             f.controller.text.trim().isNotEmpty) {
           f.hiddenPlot3D = null;
-        } else if (!skipInvalid && f.controller.text.trim().isEmpty) {
-          // An explicit Draw with an empty row removes its cached surface too.
+        } else if (removeEmptyFormulaCache &&
+            f.controller.text.trim().isEmpty) {
+          // Keep style for later re-entry, without retaining geometry that
+          // could bring the explicitly removed surface back after reopening.
+          final previous = current.where(
+            (object) => object.formulaRowId == f.id,
+          );
+          f.removedPlotStyle3D = previous.isNotEmpty
+              ? previous.first
+              : (f.hiddenPlot3D ?? f.removedPlotStyle3D);
           f.hiddenPlot3D = null;
         } else {
           final previous = current.where(
@@ -1688,6 +1749,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                               if (hidden != null) {
                                 _formulas[formulaIndex].hiddenPlot3D = hidden
                                     .copyWith(color: color.toARGB32());
+                              }
+                              final removed =
+                                  _formulas[formulaIndex].removedPlotStyle3D;
+                              if (removed != null) {
+                                _formulas[formulaIndex].removedPlotStyle3D =
+                                    removed.copyWith(color: color.toARGB32());
                               }
                             });
                             _canvas3DKey.currentState?.setFormulaColor(
@@ -1934,7 +2001,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ),
       onCommand: _sendEditorCommand,
       onDismiss: _dismissKeyboard,
-      onPlot: _plotAll,
+      onPlot: _plotExplicitly,
       labelResolver: widget.options.presentation.labels.resolve,
       dialogBuilder: widget.options.presentation.buildDialog,
       persistenceEnabled: widget.options.persistence.enabled,
@@ -1963,7 +2030,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         onChanged: () {
           if (mounted) setState(() {});
         },
-        onSubmitted: _plotAll,
+        onSubmitted: _plotExplicitly,
         onReadyChanged: () {
           if (mounted) setState(() {});
         },
@@ -2181,7 +2248,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   f.controller.text,
                 );
               },
-              onSubmitted: _plotAll,
+              onSubmitted: _plotExplicitly,
               onReadyChanged: () {
                 if (mounted) setState(() {});
               },
@@ -2243,7 +2310,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             tooltip: widget.options.presentation.labels.resolve(
               widget.options.presentation.labels.plotFormula,
             ),
-            onPressed: _canPlot ? _plotAll : null,
+            onPressed: _canPlot ? _plotExplicitly : null,
           ),
         ],
       ),
@@ -2625,6 +2692,7 @@ class _FormulaState {
   String committedText2D = '';
   String committedText3D = '';
   Object3D? hiddenPlot3D;
+  Object3D? removedPlotStyle3D;
 
   String committedText(ViewMode view) =>
       view == ViewMode.mode2D ? committedText2D : committedText3D;
