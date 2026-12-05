@@ -110,6 +110,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Map<String, dynamic> _currentDocumentExtensions = const {};
   String? _savedDrawingFingerprint;
   int _drawingOpenRequest = 0;
+  int _drawingDocumentGeneration = 0;
 
   @override
   void initState() {
@@ -378,10 +379,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   String _drawingFingerprint(MathDrawingSnapshot snapshot) =>
-      MathDrawingDocument(
-        name: _currentDocumentName ?? '__untitled__',
-        drawing: snapshot,
-      ).encode();
+      MathDrawingDocument(name: '__untitled__', drawing: snapshot).encode();
 
   void _scheduleSavedDrawingFingerprint() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -727,11 +725,18 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Future<bool> _saveDrawing() async {
+  Future<String?> _saveDrawing({int? openRequest}) async {
+    final generation = _drawingDocumentGeneration;
+    bool isCurrentDocument() =>
+        mounted && generation == _drawingDocumentGeneration;
+    bool canContinue() =>
+        isCurrentDocument() &&
+        (openRequest == null || openRequest == _drawingOpenRequest);
+
     await _flushEditors();
-    if (!mounted) return false;
-    var name = await _askDocumentName();
-    if (!mounted || name == null || name.isEmpty) return false;
+    if (!canContinue()) return null;
+    final name = await _askDocumentName();
+    if (!canContinue() || name == null || name.isEmpty) return null;
     final document = MathDrawingDocument(
       name: name,
       drawing: _makeSnapshot(),
@@ -740,7 +745,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     try {
       await widget.documentStorage.save(document);
     } on DuplicateDrawingException {
-      if (!mounted) return false;
+      if (!canContinue()) return null;
       final overwrite = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -758,27 +763,34 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           ],
         ),
       );
-      if (overwrite != true) return false;
+      if (!canContinue() || overwrite != true) return null;
       try {
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
-        _showError('无法保存绘图：$error');
-        return false;
+        if (canContinue()) _showError('无法保存绘图：$error');
+        return null;
       }
     } catch (error) {
-      _showError('无法保存绘图：$error');
-      return false;
+      if (canContinue()) _showError('无法保存绘图：$error');
+      return null;
     }
-    if (mounted) {
-      setState(() => _currentDocumentName = name);
-      _savedDrawingFingerprint = _drawingFingerprint(document.drawing);
-    }
-    return true;
+    // A write that already started can finish even if another drawing opens.
+    if (!isCurrentDocument()) return null;
+    final savedFingerprint = _drawingFingerprint(document.drawing);
+    setState(() => _currentDocumentName = name);
+    _savedDrawingFingerprint = savedFingerprint;
+    return savedFingerprint;
   }
 
-  Future<bool> _confirmUnsavedChanges({String? baselineFingerprint}) async {
+  bool _isCurrentDrawingOpen(int request) =>
+      mounted && request == _drawingOpenRequest;
+
+  Future<bool> _confirmUnsavedChanges(
+    int request, {
+    String? baselineFingerprint,
+  }) async {
     await _flushEditors();
-    if (!mounted) return false;
+    if (!_isCurrentDrawingOpen(request)) return false;
     final currentFingerprint = _drawingFingerprint(_makeSnapshot());
     if (currentFingerprint == baselineFingerprint ||
         currentFingerprint == _savedDrawingFingerprint) {
@@ -805,12 +817,16 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         ],
       ),
     );
-    if (!mounted || save == null) return false;
+    if (!_isCurrentDrawingOpen(request) || save == null) return false;
     if (!save) return true;
-    if (!await _saveDrawing() || !mounted) return false;
-    final savedFingerprint = _savedDrawingFingerprint;
-    if (_drawingFingerprint(_makeSnapshot()) == savedFingerprint) return true;
-    return _confirmUnsavedChanges(baselineFingerprint: savedFingerprint);
+    final savedFingerprint = await _saveDrawing(openRequest: request);
+    if (!_isCurrentDrawingOpen(request) || savedFingerprint == null) {
+      return false;
+    }
+    return _confirmUnsavedChanges(
+      request,
+      baselineFingerprint: savedFingerprint,
+    );
   }
 
   Future<void> _openDrawingList() async {
@@ -819,12 +835,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     try {
       names = await widget.documentStorage.listNames();
     } catch (error) {
-      if (mounted && request == _drawingOpenRequest) {
+      if (_isCurrentDrawingOpen(request)) {
         _showError('无法读取绘图列表：$error');
       }
       return;
     }
-    if (!mounted || request != _drawingOpenRequest) return;
+    if (!_isCurrentDrawingOpen(request)) return;
     final selected = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -842,28 +858,33 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ],
       ),
     );
-    if (!mounted || request != _drawingOpenRequest || selected == null) return;
-    if (!await _confirmUnsavedChanges() || !mounted) return;
+    if (!_isCurrentDrawingOpen(request) || selected == null) return;
+    if (!await _confirmUnsavedChanges(request) ||
+        !_isCurrentDrawingOpen(request)) {
+      return;
+    }
     final approvedFingerprint = _drawingFingerprint(_makeSnapshot());
     try {
       final document = await widget.documentStorage.load(selected);
-      if (!mounted || request != _drawingOpenRequest || document == null) {
+      if (!_isCurrentDrawingOpen(request) || document == null) {
         return;
       }
       if (!await _confirmUnsavedChanges(
+            request,
             baselineFingerprint: approvedFingerprint,
           ) ||
-          !mounted) {
+          !_isCurrentDrawingOpen(request)) {
         return;
       }
-      _restoreSnapshot(document.drawing);
+      _drawingDocumentGeneration++;
       setState(() {
         _currentDocumentName = document.name;
         _currentDocumentExtensions = document.extensions;
       });
+      _restoreSnapshot(document.drawing);
       _scheduleSavedDrawingFingerprint();
     } catch (error) {
-      if (!mounted || request != _drawingOpenRequest) return;
+      if (!_isCurrentDrawingOpen(request)) return;
       if (error is FormatException) {
         final formatError = error.message.toString();
         final String message;

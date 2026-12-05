@@ -95,6 +95,17 @@ class _QueuedLoadStorage extends _MemoryDrawingStorage {
   }
 }
 
+class _DelayedSaveAndLoadStorage extends _DelayedSaveStorage {
+  final loadStarted = Completer<String>();
+  final loadResult = Completer<MathDrawingDocument?>();
+
+  @override
+  Future<MathDrawingDocument?> load(String name) {
+    loadStarted.complete(name);
+    return loadResult.future;
+  }
+}
+
 Future<void> _pumpWorkspace(WidgetTester tester) async {
   // Keep pumping deterministic frames for the canvas' active animation ticker.
   for (var i = 0; i < 8; i++) {
@@ -358,6 +369,131 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'canceling a newer open invalidates an older open saving after its load',
+    (tester) async {
+      final storage = _DelayedSaveAndLoadStorage();
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            initialExpression: 'x^2',
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            controller: controller,
+            options: const MathWorkspaceOptions(
+              show3D: false,
+              showFormulaEditor: false,
+              showKeyboard: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+      final target = MathDrawingDocument(
+        name: 'Target',
+        drawing: controller.snapshot!,
+      );
+      storage.documents[target.name] = target;
+
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('Target'));
+      await _pumpWorkspace(tester);
+      expect(storage.loadStarted.isCompleted, isTrue);
+      expect(await storage.loadStarted.future, 'Target');
+      expect(find.text('有未保存的更改'), findsNothing);
+
+      await tester.tap(find.byTooltip('添加公式'));
+      await _pumpWorkspace(tester);
+      storage.loadResult.complete(target);
+      await _pumpWorkspace(tester);
+      expect(find.text('有未保存的更改'), findsOneWidget);
+      await tester.tap(find.text('保存'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Current edits');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+      expect(storage.saveStarted.isCompleted, isTrue);
+      final saved = await storage.saveStarted.future;
+      expect(saved.drawing.formulas, hasLength(2));
+
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      expect(find.text('Target'), findsOneWidget);
+      await tester.tapAt(const Offset(1, 1));
+      await _pumpWorkspace(tester);
+      expect(find.text('Target'), findsNothing);
+
+      storage.saveResult.complete();
+      await _pumpWorkspace(tester);
+      expect(controller.snapshot!.formulas, hasLength(2));
+      expect(storage.documents['Current edits'], same(saved));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('a pending save does not rename a newly opened drawing', (
+    tester,
+  ) async {
+    final storage = _DelayedSaveStorage();
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'x^2',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          documentStorage: storage,
+          controller: controller,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+    final target = MathDrawingDocument(
+      name: 'Target',
+      drawing: controller.snapshot!,
+    );
+    storage.documents[target.name] = target;
+
+    await tester.tap(find.byTooltip('添加公式'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), 'Older workspace');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+    expect(storage.saveStarted.isCompleted, isTrue);
+    final saved = await storage.saveStarted.future;
+    expect(saved.drawing.formulas, hasLength(2));
+
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('Target'));
+    await _pumpWorkspace(tester);
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    await tester.tap(find.text('放弃'));
+    await _pumpWorkspace(tester);
+
+    storage.saveResult.complete();
+    await _pumpWorkspace(tester);
+    expect(storage.documents['Older workspace'], same(saved));
+    expect(controller.snapshot!.formulas, hasLength(1));
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).decoration!.hintText,
+      'Target',
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('saves a named drawing and reopens it from the Files list', (
     tester,
