@@ -3050,7 +3050,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         if (!line.minT.isFinite) return false;
         final boundary = pointOnLine(line, line.minT);
         if (point.distanceTo(boundary) >
-            intersectionTolerance(boundary, point, finiteLineScale(line))) {
+            intersectionTolerance(boundary, point, 0)) {
           return false;
         }
       }
@@ -3058,7 +3058,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         if (!line.maxT.isFinite) return false;
         final boundary = pointOnLine(line, line.maxT);
         if (point.distanceTo(boundary) >
-            intersectionTolerance(boundary, point, finiteLineScale(line))) {
+            intersectionTolerance(boundary, point, 0)) {
           return false;
         }
       }
