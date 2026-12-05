@@ -3429,8 +3429,53 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           ? -parameterScale * projection
           : -pointScale * (projection / directionScale);
       if (!closestT.isFinite) return const [];
-      final closestPoint = pointOnLine(line, closestT);
-      final closestOffset = closestPoint - sphere.sphereCenter;
+      final unitDirection =
+          scaledDirection * (1 / dart_math.sqrt(scaledDirectionSquared));
+      final centerOffset = Vector3D(
+        sphere.sphereCenter.x - line.origin.x,
+        sphere.sphereCenter.y - line.origin.y,
+        sphere.sphereCenter.z - line.origin.z,
+      );
+      var centerOffsetScale = dart_math.max(
+        centerOffset.x.abs(),
+        dart_math.max(centerOffset.y.abs(), centerOffset.z.abs()),
+      );
+      late final Vector3D scaledCenterOffset;
+      if (centerOffsetScale.isFinite) {
+        scaledCenterOffset = centerOffsetScale == 0
+            ? Vector3D.zero
+            : Vector3D(
+                centerOffset.x / centerOffsetScale,
+                centerOffset.y / centerOffsetScale,
+                centerOffset.z / centerOffsetScale,
+              );
+      } else {
+        centerOffsetScale = dart_math.max(
+          pointScale,
+          dart_math.max(
+            sphere.sphereCenter.x.abs(),
+            dart_math.max(
+              sphere.sphereCenter.y.abs(),
+              sphere.sphereCenter.z.abs(),
+            ),
+          ),
+        );
+        if (centerOffsetScale == 0 || !centerOffsetScale.isFinite) {
+          return const [];
+        }
+        scaledCenterOffset = Vector3D(
+          sphere.sphereCenter.x / centerOffsetScale -
+              line.origin.x / centerOffsetScale,
+          sphere.sphereCenter.y / centerOffsetScale -
+              line.origin.y / centerOffsetScale,
+          sphere.sphereCenter.z / centerOffsetScale -
+              line.origin.z / centerOffsetScale,
+        );
+      }
+      final closestOffset = centerOffsetScale == 0
+          ? Vector3D.zero
+          : unitDirection.cross(scaledCenterOffset.cross(unitDirection)) *
+                -centerOffsetScale;
       final radius = sphere.sphereRadius.abs();
       final scale = dart_math.max(
         radius,
@@ -3467,13 +3512,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         candidates.add((t: closestT + halfChordT, side: 1));
       }
       final intersections = <Point3D>[];
-      final unitDirection =
-          scaledDirection * (1 / dart_math.sqrt(scaledDirectionSquared));
       for (final (t: t, side: side) in candidates) {
         if (!inRange(line, t)) continue;
         // Keep the small chord offset in point space. Converting it to a
         // parameter can underflow when the segment is extremely long.
-        final intersection = closestPoint + unitDirection * (side * halfChord);
+        final intersection =
+            sphere.sphereCenter +
+            closestOffset +
+            unitDirection * (side * halfChord);
         if (intersection.x.isFinite &&
             intersection.y.isFinite &&
             intersection.z.isFinite) {

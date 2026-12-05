@@ -453,7 +453,8 @@ class Expression3D {
         ? increasingZ + 1
         : 0;
     if (depth >= 8) {
-      return (nextIncreasingX >= 3 &&
+      final isDiverging =
+          (nextIncreasingX >= 3 &&
               _maxDeviation(start.x, midpoint.x, end.x, anchor.x) >
                   referenceScale.x * 5) ||
           (nextIncreasingY >= 3 &&
@@ -462,6 +463,46 @@ class Expression3D {
           (nextIncreasingZ >= 3 &&
               _maxDeviation(start.z, midpoint.z, end.z, anchor.z) >
                   referenceScale.z * 5);
+      if (isDiverging) return true;
+      if (depth >= 24) return false;
+
+      final increasing = [nextIncreasingX, nextIncreasingY, nextIncreasingZ];
+      final axis = increasing.indexOf(
+        increasing.reduce((a, b) => a > b ? a : b),
+      );
+      if (increasing[axis] < 3) return false;
+      final startPoint = axis == 0
+          ? start.x
+          : axis == 1
+          ? start.y
+          : start.z;
+      final midpointPoint = axis == 0
+          ? midpoint.x
+          : axis == 1
+          ? midpoint.y
+          : midpoint.z;
+      final endPoint = axis == 0
+          ? end.x
+          : axis == 1
+          ? end.y
+          : end.z;
+      final leftSlope = (midpointPoint - startPoint).abs() / (duration / 2);
+      final rightSlope = (endPoint - midpointPoint).abs() / (duration / 2);
+      final continueLeft = leftSlope >= rightSlope;
+      return _isCurveIntervalDiscontinuous(
+        continueLeft ? startT : midpointT,
+        continueLeft ? start : midpoint,
+        continueLeft ? midpointT : endT,
+        continueLeft ? midpoint : end,
+        probeBudget: probeBudget,
+        depth: depth + 1,
+        anchor: anchor,
+        referenceScale: referenceScale,
+        previousSlope: slope,
+        increasingX: nextIncreasingX,
+        increasingY: nextIncreasingY,
+        increasingZ: nextIncreasingZ,
+      );
     }
 
     final hasSignificantDeviation =
