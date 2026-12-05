@@ -149,5 +149,14 @@ void main() {
       cameraTarget: Point3D(1e16 + 1000, 0, 0),
     );
     expect(beyondLongSegmentEndpoint, isEmpty);
+
+    final atSegmentEndpoint = await intersect(
+      const Object3D.line(Point3D(0, 0, 0), Point3D(1, 0, 0)),
+      const Object3D.sphere(center: Point3D(2, 0, 0), radius: 1),
+      const Point3D(0.5, 0, 0),
+      const Point3D(2, 0, 0),
+    );
+    expect(atSegmentEndpoint, hasLength(1));
+    expect(atSegmentEndpoint.single.point, const Point3D(1, 0, 0));
   });
 }
