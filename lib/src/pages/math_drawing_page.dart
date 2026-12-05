@@ -1362,11 +1362,17 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final usedIds = current.map((object) => object.documentId).toSet();
     for (final f in _formulas) {
       final text = f.controller.text.trim();
-      if (text.isEmpty) continue;
       if (!f.visible) continue;
 
       final previous = current.where((item) => item.formulaRowId == f.id);
       final old = previous.isEmpty ? f.hiddenPlot3D : previous.first;
+      if (text.isEmpty) {
+        if (skipInvalid && preserveInvalidSavedObjects && old != null) {
+          objects.add(old);
+        }
+        continue;
+      }
+
       final object = _sampleFormula3D(
         text,
         old?.color ?? f.color.toARGB32(),

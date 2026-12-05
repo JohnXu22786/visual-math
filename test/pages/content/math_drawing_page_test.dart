@@ -1220,6 +1220,62 @@ void main() {
     expect(canvas.documentPointAttachments.single.targetId, surface.documentId);
   });
 
+  testWidgets(
+    'restoring an empty 3D draft retains its saved surface attachment',
+    (tester) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        _buildTestApp(initialExpression: 'x+y', controller: controller),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('绘制').first);
+      await tester.pumpAndSettle();
+
+      final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+      final surface = canvas.objects.singleWhere(
+        (object) => object.formulaRowId != null,
+      );
+      canvas.setObjects([
+        ...canvas.objects,
+        Object3D.point(const Point3D(1, 2, 3))
+            .copyWith(documentId: 'attached-point'),
+      ]);
+      canvas.restoreDocumentRelationships(
+        pointAttachments: [
+          PointAttachment(
+            pointId: 'attached-point',
+            targetId: surface.documentId,
+          ),
+        ],
+        constructionDependencies: const [],
+      );
+
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      final saved = MathDrawingDocument.decode(
+        MathDrawingDocument(
+          name: 'empty-draft',
+          drawing: controller.snapshot!,
+        ).encode(),
+      ).drawing;
+      controller.restore(saved);
+      await tester.pumpAndSettle();
+
+      expect(
+        canvas.objects.any((object) => object.documentId == surface.documentId),
+        isTrue,
+      );
+      expect(canvas.documentPointAttachments, hasLength(1));
+      expect(canvas.documentPointAttachments.single.pointId, 'attached-point');
+      expect(
+        canvas.documentPointAttachments.single.targetId,
+        surface.documentId,
+      );
+    },
+  );
+
   testWidgets('2D restore retains saved 3D mesh for a 2D-only formula', (
     tester,
   ) async {
