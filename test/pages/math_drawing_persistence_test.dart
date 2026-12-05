@@ -286,6 +286,79 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'canceling a newer open while saving keeps the current workspace',
+    (tester) async {
+      final storage = _DelayedSaveStorage();
+      MathDrawingSnapshot drawing(double xMin) => MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport(xMin: xMin, yMin: -10, xMax: 10, yMax: 10),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      );
+      storage.documents.addAll({
+        'A': MathDrawingDocument(name: 'A', drawing: drawing(-20)),
+        'B': MathDrawingDocument(name: 'B', drawing: drawing(-30)),
+      });
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            initialExpression: 'x^2',
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            controller: controller,
+            options: const MathWorkspaceOptions(
+              show3D: false,
+              showFormulaEditor: false,
+              showKeyboard: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+
+      await tester.tap(find.byTooltip('添加公式'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('A'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('保存'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Current edits');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+      final saved = await storage.saveStarted.future;
+      expect(saved.drawing.formulas, hasLength(2));
+
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('B'));
+      await _pumpWorkspace(tester);
+      expect(find.text('有未保存的更改'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await _pumpWorkspace(tester);
+
+      storage.saveResult.complete();
+      await tester.pump();
+      await _pumpWorkspace(tester);
+
+      expect(controller.snapshot!.viewport2D.xMin, -10);
+      expect(controller.snapshot!.formulas, hasLength(2));
+      expect(
+        storage.documents['Current edits']!.drawing.formulas,
+        hasLength(2),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('saves a named drawing and reopens it from the Files list', (
     tester,
   ) async {
