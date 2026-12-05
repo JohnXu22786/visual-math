@@ -921,12 +921,23 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('绘制').first);
     await tester.pumpAndSettle();
+    final formulaRow = find
+        .ancestor(of: find.byType(TextField).first, matching: find.byType(Row))
+        .first;
+    final colorButton = find
+        .descendant(of: formulaRow, matching: find.byType(GestureDetector))
+        .first;
+    await tester.tap(colorButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('公式颜色 2'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
     await tester.tap(find.byTooltip('绘制').first);
     await tester.pumpAndSettle();
     final recreated = canvas.objects.singleWhere((o) => o.formulaRowId != null);
-    expect(recreated.color, plot.color);
+    expect(recreated.color, controller.formulas.first.color.toARGB32());
+    expect(recreated.color, isNot(plot.color));
     expect(recreated.edgeWidth, plot.edgeWidth);
     expect(recreated.showEdges, plot.showEdges);
   });
