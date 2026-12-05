@@ -3,6 +3,7 @@ import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
+import 'package:visual_math_example/orbiting_math_splash.dart';
 
 class MemoryStorage extends MathDrawingStorage {
   MemoryStorage(this.document);
@@ -23,7 +24,46 @@ class MemoryStorage extends MathDrawingStorage {
   Future<MathDrawingDocument?> load(String name) async => document;
 }
 
+class EmptyStorage extends MathDrawingStorage {
+  @override
+  Future<List<String>> listNames() async => [];
+}
+
 void main() {
+  testWidgets('startup splash blocks menu taps until its exit completes', (
+    tester,
+  ) async {
+    var transitionComplete = false;
+    final storage = EmptyStorage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Stack(
+          children: [
+            ExampleMenu(documentStorage: storage),
+            OrbitingMathSplash(
+              progress: 1,
+              onTransitionComplete: () => transitionComplete = true,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Files'), warnIfMissed: false);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(transitionComplete, isTrue);
+    expect(find.byType(FilesPage), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(home: ExampleMenu(documentStorage: storage)),
+    );
+    await tester.tap(find.byType(ListTile).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(FilesPage), findsOneWidget);
+  });
+
   testWidgets('customized workspace can save a drawing for Files', (
     tester,
   ) async {
