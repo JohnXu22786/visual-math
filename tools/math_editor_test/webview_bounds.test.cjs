@@ -245,3 +245,46 @@ test('partial parameter updates retain the current expression scope', () => {
   context.window.updateParameters(JSON.stringify({a: 3}));
   assert.equal(evaluate(2), 16);
 });
+
+test('special parameter names evaluate and updates match sampled coordinates', () => {
+  const source = fs.readFileSync(process.env.WEBVIEW_SOURCE || path.join(__dirname,
+    '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
+  const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
+    .replaceAll('$boardId', 'board')
+    .replaceAll('$encodedExpression', JSON.stringify('x + __vmParams["default"]'))
+    .replaceAll('$encodedInitialParameters', JSON.stringify({default: 2, __vmParams: 7}));
+  let evaluate;
+  let timer;
+  const messages = [];
+  const board = {
+    getBoundingBox: () => [-1, 10, 1, -10],
+    on: () => {}, removeObject: () => {},
+    create: (_, args) => { evaluate = args[0]; return {}; },
+  };
+  const context = {
+    JXG: {JSXGraph: {initBoard: () => board}},
+    window: {flutter_inappwebview: {
+      callHandler: (_, message) => messages.push(JSON.parse(message)),
+    }},
+    document: {getElementById: () => null},
+    setInterval: callback => { timer = callback; return 1; },
+    clearInterval: () => {}, console,
+  };
+  vm.runInNewContext(script, context);
+
+  assert.equal(evaluate(1), 3);
+  context.window.updateParameters(JSON.stringify({default: 4}));
+  assert.equal(evaluate(1), 5);
+  timer();
+  let points = messages.find(message => message.type === 'coordinateUpdate').points;
+  assert.equal(points.length, 51);
+  assert.equal(points[0].y, 3);
+  assert.equal(points[25].y, 4);
+  assert.equal(points[50].y, 5);
+
+  context.window.updateParameters(JSON.stringify({__vmParams: 9}));
+  assert.equal(evaluate(1), 5);
+  timer();
+  points = messages.filter(message => message.type === 'coordinateUpdate').at(-1).points;
+  assert.equal(points[25].y, 4);
+});
