@@ -757,6 +757,178 @@ void main() {
   );
 
   testWidgets(
+    'archived blank row cannot restore a plot missing from the scene',
+    (tester) async {
+      final storage = _SerializedDrawingStorage();
+      final controller = MathDrawingController();
+      final surface = Object3D.surface(
+        vertices: const [Point3D(0, 0, 0), Point3D(1, 0, 0), Point3D(0, 1, 0)],
+        indices: const [0, 1, 2],
+        label: 'x+y',
+      );
+      final savedSurface = surface.copyWith(
+        documentId: 'saved-surface',
+        formulaRowId: 'invalid-draft',
+      );
+      final hiddenSurface = surface.copyWith(
+        documentId: 'hidden-surface',
+        formulaRowId: 'hidden',
+      );
+      final document = MathDrawingDocument(
+        name: 'Archived drawing',
+        drawing: MathDrawingSnapshot(
+          formulas: [
+            FormulaEntry(
+              id: 'blank',
+              rawExpression: ' ',
+              hiddenPlot3D: surface.copyWith(
+                documentId: 'removed-surface',
+                formulaRowId: 'blank',
+              ),
+            ),
+            const FormulaEntry(id: 'invalid-draft', rawExpression: 'x+'),
+            FormulaEntry(
+              id: 'hidden',
+              rawExpression: 'x+y',
+              visible: false,
+              hiddenPlot3D: hiddenSurface,
+            ),
+          ],
+          parameters: const {},
+          activeView: ViewMode.mode3D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: [
+            savedSurface,
+            Object3D.point(const Point3D(0, 0, 0))
+                .copyWith(documentId: 'attached-point'),
+          ],
+          pointAttachments3D: const [
+            PointAttachment(
+              pointId: 'attached-point',
+              targetId: 'saved-surface',
+            ),
+          ],
+        ),
+      );
+      storage.files[document.name] = document.encode();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            controller: controller,
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            options: const MathWorkspaceOptions(showFormulaEditor: false),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+
+      Future<void> reopen(String name) async {
+        await tester.tap(find.byTooltip('打开绘图'));
+        await _pumpWorkspace(tester);
+        await tester.tap(find.text(name));
+        await _pumpWorkspace(tester);
+      }
+
+      void expectRestoredPlots(MathDrawingSnapshot snapshot) {
+        expect(
+          snapshot.scene3D.map((object) => object.documentId),
+          unorderedEquals(['saved-surface', 'attached-point']),
+        );
+        expect(snapshot.pointAttachments3D.single.targetId, 'saved-surface');
+        expect(snapshot.formulas.first.rawExpression.trim(), isEmpty);
+        expect(snapshot.formulas.first.hiddenPlot3D, isNull);
+        expect(snapshot.formulas.last.visible, isFalse);
+        expect(
+          snapshot.formulas.last.hiddenPlot3D?.documentId,
+          'hidden-surface',
+        );
+      }
+
+      await reopen(document.name);
+      expectRestoredPlots(controller.snapshot!);
+      await tester.tap(find.text('2D'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('保存绘图'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Archived round trip');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+      final saved = (await storage.load('Archived round trip'))!.drawing;
+      expect(saved.activeView, ViewMode.mode2D);
+      expectRestoredPlots(saved);
+
+      await reopen('Archived round trip');
+      await tester.tap(find.text('3D'));
+      await _pumpWorkspace(tester);
+      expectRestoredPlots(controller.snapshot!);
+    },
+  );
+
+  testWidgets(
+    'deferred invalid 3D replot cannot restore a removed surface from style',
+    (tester) async {
+      final controller = MathDrawingController();
+      final document = MathDrawingDocument(
+        name: 'Blank draft in 2D',
+        drawing: MathDrawingSnapshot(
+          formulas: const [FormulaEntry(id: 'draft', rawExpression: '')],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: [
+            Object3D.surface(
+              vertices: const [
+                Point3D(0, 0, 0),
+                Point3D(1, 0, 0),
+                Point3D(0, 1, 0),
+              ],
+              indices: const [0, 1, 2],
+              color: 0xff123456,
+              label: 'x+y',
+            ).copyWith(documentId: 'prior-surface', formulaRowId: 'draft'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            controller: controller,
+            initialDocument: document,
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+      expect(controller.scene3D.single.documentId, 'prior-surface');
+
+      await controller.plot();
+      await _pumpWorkspace(tester);
+      expect(controller.scene3D, isEmpty);
+      await tester.enterText(find.byType(TextField), 'x+');
+      await tester.tap(find.text('3D'));
+      await _pumpWorkspace(tester);
+      expect(controller.scene3D, isEmpty);
+
+      await tester.enterText(find.byType(TextField), 'x-y');
+      await controller.plot();
+      await _pumpWorkspace(tester);
+      final replacement = controller.scene3D.single;
+      expect(replacement.label, 'x-y');
+      expect(replacement.color, 0xff123456);
+    },
+  );
+
+  testWidgets(
     'legacy triangle-free surface and attachment survive Files 2D/3D save reopen',
     (tester) async {
       final storage = _SerializedDrawingStorage();
