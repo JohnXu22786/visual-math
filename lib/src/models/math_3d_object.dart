@@ -246,8 +246,11 @@ class Object3D {
   /// Stable identity used by portable documents and scene relationships.
   final String documentId;
 
-  /// Formula row that generated this plot, or null for constructed objects.
+  /// Active formula row that owns and can redraw this plot.
   final String? formulaRowId;
+
+  /// Source row saved with a plot whose original binding no longer exists.
+  final String? detachedFormulaRowId;
 
   // Point fields
   final Point3D? _point;
@@ -309,6 +312,7 @@ class Object3D {
     required this.type,
     this.documentId = '',
     this.formulaRowId,
+    this.detachedFormulaRowId,
     this.lineKind = Line3DKind.segment,
     Point3D? point,
     Point3D? pointA,
@@ -351,6 +355,7 @@ class Object3D {
   Object3D copyWith({
     String? documentId,
     String? formulaRowId,
+    String? detachedFormulaRowId,
     Point3D? point,
     String? label,
     int? color,
@@ -362,7 +367,12 @@ class Object3D {
   }) => Object3D._(
     type: type,
     documentId: documentId ?? this.documentId,
-    formulaRowId: formulaRowId ?? this.formulaRowId,
+    formulaRowId:
+        formulaRowId ??
+        (detachedFormulaRowId == null ? this.formulaRowId : null),
+    detachedFormulaRowId: formulaRowId == null
+        ? detachedFormulaRowId ?? this.detachedFormulaRowId
+        : null,
     lineKind: lineKind,
     point: point ?? _point,
     pointA: _pointA,
@@ -396,6 +406,7 @@ class Object3D {
     type: type,
     documentId: documentId,
     formulaRowId: formulaRowId,
+    detachedFormulaRowId: detachedFormulaRowId,
     lineKind: lineKind,
     point: _point,
     pointA: _pointA,
