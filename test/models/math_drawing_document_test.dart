@@ -121,14 +121,13 @@ void main() {
     expect(preserved.type, Object3DType.sphere);
     expect(preserved.sphereRadius, 6);
     expect(preserved.formulaRowId, isNull);
-    expect(
-      MathDrawingDocument.decode(
-            MathDrawingDocument(name: 'round trip', drawing: decoded).encode(),
-          ).drawing.scene3D
-          .singleWhere((object) => object.documentId == 'sphere-id')
-          .formulaRowId,
-      isNull,
-    );
+    expect(preserved.detachedFormulaRowId, 'deleted-row');
+
+    final reopened = MathDrawingDocument.decode(
+      MathDrawingDocument(name: 'round trip', drawing: decoded).encode(),
+    ).drawing.scene3D.singleWhere((object) => object.documentId == 'sphere-id');
+    expect(reopened.formulaRowId, isNull);
+    expect(reopened.detachedFormulaRowId, 'deleted-row');
   });
   test('remaps duplicate nonempty IDs and their document references', () {
     final drawing = snapshot(
@@ -953,50 +952,70 @@ void main() {
     expect(decoded.drawing.scene3D.last.vertices, points);
   });
 
-  test('round trips a triangle-free surface with a missing formula row', () {
+  test('round trips detached incomplete legacy plots with a reused row ID', () {
     final surface = Object3D.surface(
       vertices: const [Point3D(0, 0, 0)],
       indices: const [],
-      label: 'deleted formula',
-    ).copyWith(documentId: 'orphaned-plot', formulaRowId: 'deleted-row');
+      label: 'deleted surface formula',
+    ).copyWith(documentId: 'orphaned-surface', formulaRowId: 'row-1');
+    final curve = Object3D.curve(
+      points: const [],
+      label: 'deleted curve formula',
+    ).copyWith(documentId: 'orphaned-curve', formulaRowId: 'row-1');
     final legacy = MathDrawingDocument(
-      name: 'legacy surface',
+      name: 'legacy plots',
       drawing: snapshot(
-        formulas: [FormulaEntry(id: 'current-row', rawExpression: 'x')],
-        scene: [...snapshot().scene3D, surface],
+        formulas: const [
+          FormulaEntry(id: 'row', rawExpression: 'x'),
+          FormulaEntry(id: 'row', rawExpression: 'y'),
+        ],
+        scene: [...snapshot().scene3D, surface, curve],
       ),
     );
 
     final opened = MathDrawingDocument.decode(legacy.encode());
-    final restoredSurface = opened.drawing.scene3D.singleWhere(
-      (object) => object.documentId == 'orphaned-plot',
+    expect(opened.drawing.formulas.last.id, 'row-1');
+    final reopened = MathDrawingDocument.decode(
+      MathDrawingDocument(
+        name: 'detached plots',
+        drawing: snapshot(
+          formulas: [FormulaEntry(id: 'row-1', rawExpression: 'y')],
+          scene: opened.drawing.scene3D,
+        ),
+      ).encode(),
     );
-    expect(restoredSurface.formulaRowId, 'deleted-row');
+    for (final document in [opened, reopened]) {
+      final scene = {
+        for (final object in document.drawing.scene3D)
+          object.documentId: object,
+      };
+      expect(scene['orphaned-surface']?.formulaRowId, isNull);
+      expect(scene['orphaned-surface']?.detachedFormulaRowId, 'row-1');
+      expect(scene['orphaned-surface']?.vertices, surface.vertices);
+      expect(scene['orphaned-surface']?.indices, isEmpty);
+      expect(scene['orphaned-curve']?.formulaRowId, isNull);
+      expect(scene['orphaned-curve']?.detachedFormulaRowId, 'row-1');
+      expect(scene['orphaned-curve']?.type, Object3DType.curve);
+      expect(scene['orphaned-curve']?.vertices, isEmpty);
+    }
 
-    final reopened = MathDrawingDocument.decode(opened.encode());
-    final roundTrippedSurface = reopened.drawing.scene3D.singleWhere(
-      (object) => object.documentId == 'orphaned-plot',
-    );
-    expect(roundTrippedSurface.indices, isEmpty);
-    expect(roundTrippedSurface.formulaRowId, 'deleted-row');
-
-    final malformed = MathDrawingDocument(
-      name: 'malformed surface',
-      drawing: snapshot(
-        scene: [
-          ...snapshot().scene3D,
-          Object3D.surface(
-            vertices: const [],
-            indices: const [],
-            label: 'not a formula plot',
-          ),
-        ],
+    for (final object in [
+      Object3D.surface(
+        vertices: const [],
+        indices: const [],
+        label: 'generic surface',
       ),
-    ).toJson();
-    expect(
-      () => MathDrawingDocument.decode(jsonEncode(malformed)),
-      throwsFormatException,
-    );
+      Object3D.curve(points: const [], label: 'generic curve'),
+    ]) {
+      final malformed = MathDrawingDocument(
+        name: 'malformed object',
+        drawing: snapshot(scene: [...snapshot().scene3D, object]),
+      );
+      expect(
+        () => MathDrawingDocument.decode(malformed.encode()),
+        throwsFormatException,
+      );
+    }
   });
 
   test('round trips a sampled formula surface with no triangles', () {

@@ -218,7 +218,7 @@ String? _remapSceneFormulaReference(
       if (formulas[i].id == id) i,
   ];
   if (formulaIndexes.length < 2) {
-    return formulaIndexes.isEmpty ? id : uniqueIds[formulaIndexes.single];
+    return formulaIndexes.isEmpty ? null : uniqueIds[formulaIndexes.single];
   }
 
   final label = objects[objectIndex].label?.trim();
@@ -299,7 +299,7 @@ Map<String, dynamic> _snapshotToJsonWithIds(
           'hiddenPlot3D': _objectToJson(
             plot,
             hiddenPlotIdsByFormula[i]!,
-            formulaRowId: plot.formulaRowId == s.formulas[i].id
+            boundFormulaRowId: plot.formulaRowId == s.formulas[i].id
                 ? formulaIds[i]
                 : _remapFormulaReference(
                     s.formulas,
@@ -350,7 +350,7 @@ Map<String, dynamic> _snapshotToJsonWithIds(
         _objectToJson(
           s.scene3D[i],
           objectIds[i],
-          formulaRowId: _remapSceneFormulaReference(
+          boundFormulaRowId: _remapSceneFormulaReference(
             s.formulas,
             formulaIds,
             s.scene3D,
@@ -786,11 +786,16 @@ ConstructionDependency _dependencyFromJson(Map<String, dynamic> json) {
 Map<String, dynamic> _objectToJson(
   Object3D o,
   String id, {
-  String? formulaRowId,
+  String? boundFormulaRowId,
 }) => {
   'id': id,
   'type': o.type.name,
-  if (formulaRowId != null) 'formulaRowId': formulaRowId,
+  if (boundFormulaRowId ?? o.formulaRowId ?? o.detachedFormulaRowId
+      case final rowId?)
+    'formulaRowId': rowId,
+  if (boundFormulaRowId == null &&
+      (o.formulaRowId != null || o.detachedFormulaRowId != null))
+    'formulaRowDetached': true,
   'color': o.color,
   'opacity': o.opacity,
   'edgeWidth': o.edgeWidth,
@@ -824,6 +829,7 @@ Map<String, dynamic> _objectToJson(
       'constant': o.conic!.constant,
     },
 };
+
 Object3D _objectFromJson(
   Map<String, dynamic> j,
   String fallbackId, {
@@ -844,30 +850,22 @@ Object3D _objectFromJson(
   final savedFormulaRowId = j['formulaRowId'] as String?;
   final rawVertices = j['vertices'];
   final rawIndices = j['indices'];
-  // Triangle-free formula surfaces need their orphaned row ID retained so
-  // saving the opened legacy document does not make the surface unreadable.
-  final unresolvedFormulaSurface =
-      type == Object3DType.surface &&
+  // A saved source ID still identifies sampled geometry when the row is gone.
+  // The marker prevents a later formula with the same ID from claiming it.
+  final detachedFormulaRow =
+      _optional<bool>(j, 'formulaRowDetached', false) ||
+      (validFormulaRowIds != null &&
+          !validFormulaRowIds.contains(savedFormulaRowId));
+  final formulaRowId = detachedFormulaRow ? null : savedFormulaRowId;
+  final detachedFormulaRowId = detachedFormulaRow ? savedFormulaRowId : null;
+  final incompleteFormulaGeometry =
       savedFormulaRowId != null &&
       label != null &&
       rawIndices is List &&
       rawIndices.isEmpty;
-  final formulaRowId =
-      validFormulaRowIds != null &&
-          savedFormulaRowId != null &&
-          !validFormulaRowIds.contains(savedFormulaRowId) &&
-          !unresolvedFormulaSurface
-      ? null
-      : savedFormulaRowId;
-  final emptyFormulaPlot =
-      j['formulaRowId'] is String &&
-      label != null &&
-      rawVertices is List &&
-      rawVertices.isEmpty &&
-      rawIndices is List &&
-      rawIndices.isEmpty;
   if (type == Object3DType.curve &&
-      (rawVertices is! List || (rawVertices.isEmpty && !emptyFormulaPlot))) {
+      (rawVertices is! List ||
+          (rawVertices.isEmpty && !incompleteFormulaGeometry))) {
     throw const FormatException(
       'Curve geometry must contain at least one point.',
     );
@@ -876,10 +874,7 @@ Object3D _objectFromJson(
       (rawVertices is! List ||
           rawIndices is! List ||
           ((rawVertices.length < 3 || rawIndices.length < 3) &&
-              !(type == Object3DType.surface &&
-                  j['formulaRowId'] is String &&
-                  label != null &&
-                  rawIndices.isEmpty)))) {
+              !(type == Object3DType.surface && incompleteFormulaGeometry)))) {
     throw const FormatException('Mesh geometry is missing required triangles.');
   }
   final vertices = (j['vertices'] as List? ?? const [])
@@ -922,6 +917,7 @@ Object3D _objectFromJson(
       return result.copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -942,6 +938,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -964,6 +961,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -982,6 +980,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -997,6 +996,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -1014,6 +1014,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -1029,6 +1030,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -1062,6 +1064,7 @@ Object3D _objectFromJson(
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
         formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
