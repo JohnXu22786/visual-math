@@ -807,7 +807,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
     if (!mounted || save == null) return false;
     if (!save) return true;
-    return _saveDrawing();
+    if (!await _saveDrawing() || !mounted) return false;
+    final savedFingerprint = _savedDrawingFingerprint;
+    if (_drawingFingerprint(_makeSnapshot()) == savedFingerprint) return true;
+    return _confirmUnsavedChanges(baselineFingerprint: savedFingerprint);
   }
 
   Future<void> _openDrawingList() async {

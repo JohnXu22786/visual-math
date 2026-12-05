@@ -42,6 +42,24 @@ class _DelayedLoadStorage extends _MemoryDrawingStorage {
   }
 }
 
+class _DelayedSaveStorage extends _MemoryDrawingStorage {
+  final saveStarted = Completer<MathDrawingDocument>();
+  final saveResult = Completer<void>();
+  bool delaySaves = true;
+
+  @override
+  Future<void> save(MathDrawingDocument document, {bool overwrite = false}) {
+    if (!delaySaves) {
+      documents[document.name] = document;
+      return Future.value();
+    }
+    saveStarted.complete(document);
+    return saveResult.future.then((_) {
+      documents[document.name] = document;
+    });
+  }
+}
+
 class _QueuedLoadStorage extends _MemoryDrawingStorage {
   final loads = <Completer<MathDrawingDocument?>>[];
 
@@ -456,6 +474,80 @@ void main() {
     expect(find.text('有未保存的更改'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'rechecks edits made while saving before opening another drawing',
+    (tester) async {
+      final storage = _DelayedSaveStorage();
+      final target = MathDrawingDocument(
+        name: 'Target',
+        drawing: MathDrawingSnapshot(
+          formulas: const [],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+        ),
+      );
+      storage.documents['Target'] = target;
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            initialExpression: 'x^2',
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            documentStorage: storage,
+            controller: controller,
+            options: const MathWorkspaceOptions(
+              show3D: false,
+              showFormulaEditor: false,
+              showKeyboard: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+
+      storage.delaySaves = false;
+      await tester.tap(find.byTooltip('保存绘图'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Baseline');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+      storage.delaySaves = true;
+
+      await tester.tap(find.byTooltip('添加公式'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('Target'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('保存'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField), 'Draft');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+      final persisted = await storage.saveStarted.future;
+      expect(persisted.drawing.formulas, hasLength(2));
+
+      await tester.tap(find.byTooltip('添加公式'));
+      await _pumpWorkspace(tester);
+      storage.saveResult.complete();
+      await tester.pump();
+      await _pumpWorkspace(tester);
+
+      expect(find.text('有未保存的更改'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await _pumpWorkspace(tester);
+      expect(controller.snapshot!.formulas, hasLength(3));
+      expect(storage.documents['Draft']!.drawing.formulas, hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('rechecks unsaved edits made while a drawing loads', (
     tester,
