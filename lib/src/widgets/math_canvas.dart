@@ -464,6 +464,9 @@ class MathCanvasState extends State<MathCanvas> {
     _notifyViewportChange();
   }
 
+  /// Vertical center in math coordinates, independent of canvas dimensions.
+  double get viewportCenterY => _yMin + (_yMax - _yMin) / 2;
+
   /// Get the visible viewport bounds in math coordinates.
   (double xMin, double yMin, double xMax, double yMax) get viewport {
     final (yMin, yMax) = _effectiveYBounds();
@@ -1035,7 +1038,7 @@ class MathCanvasState extends State<MathCanvas> {
         _hasCanvasDimensions = true;
         if (dimensionsChanged && width > 0 && height > 0) {
           final aspect = width / height;
-          final yCenter = _yMin + (_yMax - _yMin) / 2;
+          final yCenter = viewportCenterY;
           final yRange = (_xMax - _xMin) / aspect;
           if (yCenter - yRange / 2 >= yCenter + yRange / 2) {
             final minimumRange = dart_math.max(

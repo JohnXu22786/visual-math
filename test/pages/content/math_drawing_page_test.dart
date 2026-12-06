@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
@@ -1587,6 +1587,236 @@ void main() {
 // Editing snapshots are asynchronous on native WebViews. Exercise the page
 // with the bridge boundary rather than constructing a platform view in tests.
 void editorInteractionTests() {
+  testWidgets('a clean native-editor workspace allows iOS swipe Back', (
+    tester,
+  ) async {
+    final (route, editor) = await _pushNativeWorkspace(tester);
+    expect(route.popGestureEnabled, isTrue);
+
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(route.popGestureEnabled, isFalse);
+    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.pumpAndSettle();
+    expect(route.popGestureEnabled, isTrue);
+
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
+    await tester.pumpAndSettle();
+    expect(route.popGestureEnabled, isTrue);
+
+    await tester.dragFrom(const Offset(1, 300), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Files'), findsOneWidget);
+  });
+
+  testWidgets('switching source mode from another row preserves iOS swipe', (
+    tester,
+  ) async {
+    final (route, first) = await _pushNativeWorkspace(
+      tester,
+      formulas: const [
+        FormulaEntry(rawExpression: 'x^2'),
+        FormulaEntry(rawExpression: 'x'),
+      ],
+    );
+    first.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    first.emit({'type': 'blur', 'revision': 0});
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNWidgets(2));
+    expect(route.popGestureEnabled, isTrue);
+  });
+
+  testWidgets('a native editor without a keypad permits iOS swipe after blur', (
+    tester,
+  ) async {
+    final (route, editor) = await _pushNativeWorkspace(
+      tester,
+      showKeyboard: false,
+    );
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsNothing);
+    expect(route.popGestureEnabled, isFalse);
+
+    editor.emit({'type': 'blur', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(route.popGestureEnabled, isTrue);
+  });
+
+  testWidgets('Back reads the final edit when a keypad-free editor blurs', (
+    tester,
+  ) async {
+    final (_, editor) = await _pushNativeWorkspace(tester, showKeyboard: false);
+    editor.emit({'type': 'focus', 'revision': 0});
+    editor.blurSnapshot = {'revision': 0, 'edited': true, 'latex': 'x+100'};
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    expect(find.byType(MathDrawingPage), findsOneWidget);
+  });
+
+  testWidgets('Save keeps its request while another dialog covers the editor', (
+    tester,
+  ) async {
+    final (route, editor) = await _pushNativeWorkspace(tester);
+    final snapshotGate = Completer<void>();
+    editor.snapshotGate = snapshotGate.future;
+    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.pumpAndSettle();
+    expect(editor.snapshotStarted.isCompleted, isTrue);
+
+    unawaited(
+      showDialog<void>(
+        context: route.navigator!.context,
+        builder: (context) => AlertDialog(
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close covering dialog'),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    snapshotGate.complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, '名称'), findsNothing);
+    await tester.tap(find.text('Close covering dialog'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, '名称'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Back pauses when the native editor reopens during a flush', (
+    tester,
+  ) async {
+    final (route, editor) = await _pushNativeWorkspace(tester);
+    await tester.tap(find.byTooltip('放大').first);
+    await tester.pumpAndSettle();
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    final snapshotGate = Completer<void>();
+    editor.snapshotGate = snapshotGate.future;
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(editor.snapshotStarted.isCompleted, isTrue);
+    expect(find.byType(MathKeyboard), findsNothing);
+    expect(await route.navigator!.maybePop(), isTrue);
+    await tester.pump();
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsOneWidget);
+
+    snapshotGate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(MathDrawingPage), findsOneWidget);
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    expect(find.text('有未保存的更改'), findsNothing);
+  });
+
+  testWidgets('Back requires explicit discard when the native snapshot fails', (
+    tester,
+  ) async {
+    final (_, editor) = await _pushNativeWorkspace(tester);
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    editor.snapshotFailure = StateError('MathLive snapshot failed');
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '保存'))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    await tester.tap(find.text('放弃'));
+    await tester.pumpAndSettle();
+    expect(find.text('Files'), findsOneWidget);
+  });
+
+  testWidgets('explicit source edits can replace an unread native draft', (
+    tester,
+  ) async {
+    final (_, editor) = await _pushNativeWorkspace(tester);
+    editor.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    editor.snapshotFailure = StateError('MathLive snapshot failed');
+    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'x+100');
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '保存'))
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('deleting the active row keeps another unread editor protected', (
+    tester,
+  ) async {
+    final (_, first) = await _pushNativeWorkspace(tester);
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pump();
+    final platform = InAppWebViewPlatform.instance! as _DelayedEditorPlatform;
+    final second = platform.editors.last;
+    final bridge = second.controllerFromPlatform<InAppWebViewController>(
+      second.controller,
+    );
+    second.params.onWebViewCreated!(bridge);
+    second.params.onLoadStop!(bridge, null);
+    await tester.pumpAndSettle();
+
+    first.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    second.controller.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    first.snapshotFailure = StateError('first row snapshot failed');
+
+    await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsNothing);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '保存'))
+          .onPressed,
+      isNull,
+    );
+  });
+
   testWidgets(
     'a tap bridge event reopens the keyboard after dismissal without a new focus event',
     (tester) async {
@@ -1884,6 +2114,60 @@ void editorInteractionTests() {
   });
 }
 
+Future<(MaterialPageRoute<void>, _DelayedEditorController)>
+_pushNativeWorkspace(
+  WidgetTester tester, {
+  bool showKeyboard = true,
+  List<FormulaEntry>? formulas,
+}) async {
+  final previousPlatform = InAppWebViewPlatform.instance;
+  final platform = _DelayedEditorPlatform();
+  InAppWebViewPlatform.instance = platform;
+  addTearDown(_delayedEditorPlatformRestoration(previousPlatform));
+
+  final navigator = GlobalKey<NavigatorState>();
+  await tester.pumpWidget(
+    MaterialApp(
+      navigatorKey: navigator,
+      theme: ThemeData(platform: TargetPlatform.iOS),
+      home: const Scaffold(body: Text('Files')),
+    ),
+  );
+  final route = MaterialPageRoute<void>(
+    builder: (_) => MathDrawingPage(
+      initialExpression: 'x^2',
+      initialDocument: formulas == null
+          ? null
+          : MathDrawingDocument(
+              name: 'Drawing',
+              drawing: MathDrawingSnapshot(
+                formulas: formulas,
+                parameters: const {},
+                activeView: ViewMode.mode2D,
+                activeTool: ConstructionTool.move,
+                viewport2D: Viewport.defaultViewport(),
+                camera3D: const Camera3D(),
+                projection3D: ProjectionType.parallel,
+                scene3D: const [],
+              ),
+            ),
+      initialMathematicalMode: true,
+      options: MathWorkspaceOptions(showKeyboard: showKeyboard),
+    ),
+  );
+  unawaited(navigator.currentState!.push(route));
+  await tester.pump();
+  for (final editor in platform.editors) {
+    final bridge = editor.controllerFromPlatform<InAppWebViewController>(
+      editor.controller,
+    );
+    editor.params.onWebViewCreated!(bridge);
+    editor.params.onLoadStop!(bridge, null);
+  }
+  await tester.pumpAndSettle();
+  return (route, platform.editors.first.controller);
+}
+
 Future<_DelayedEditorPlatform> _delayedEditors(
   WidgetTester tester, {
   required int rows,
@@ -1954,6 +2238,8 @@ class _DelayedEditor extends PlatformInAppWebViewWidget {
 
 class _DelayedEditorController extends PlatformInAppWebViewController {
   Future<void>? snapshotGate;
+  Object? snapshotFailure;
+  Map<String, Object>? blurSnapshot;
   final snapshotStarted = Completer<void>();
   JavaScriptHandlerCallback? _handler;
   _DelayedEditorController()
@@ -1970,9 +2256,14 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
     required String source,
     ContentWorld? contentWorld,
   }) async {
+    if (source.contains('stroomMath.blur()')) {
+      return blurSnapshot ?? {'revision': 0, 'edited': false};
+    }
     if (source.contains('stroomMath.snapshot()')) {
       if (!snapshotStarted.isCompleted) snapshotStarted.complete();
       await snapshotGate;
+      if (snapshotFailure case final failure?) throw failure;
+      return {'revision': 0, 'edited': false};
     }
     return null;
   }

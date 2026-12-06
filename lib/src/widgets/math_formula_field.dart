@@ -27,6 +27,13 @@ class MathFormulaField extends StatefulWidget {
   final Color? fillColor;
   final ValueChanged<bool> onModeChanged;
   final VoidCallback onActivate;
+
+  /// Called after the embedded editor reports losing focus.
+  final VoidCallback? onNativeBlur;
+
+  /// Called when the source text field is edited directly.
+  final VoidCallback? onSourceEdited;
+
   final VoidCallback onChanged;
   final VoidCallback onSubmitted;
 
@@ -36,6 +43,8 @@ class MathFormulaField extends StatefulWidget {
     required this.mathematical,
     required this.onModeChanged,
     required this.onActivate,
+    this.onNativeBlur,
+    this.onSourceEdited,
     required this.onChanged,
     required this.onSubmitted,
     required this.label,
@@ -592,15 +601,34 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
-  Future<void> flush() {
+  Future<void> flush() async {
+    await flushSnapshot();
+  }
+
+  /// Whether the current source includes the latest editor snapshot.
+  Future<bool> flushSnapshot() => _readSnapshot('window.stroomMath.snapshot()');
+
+  /// Blurs the native editor and reads its final snapshot.
+  Future<bool> blurAndFlush() => _readSnapshot('window.stroomMath.blur()');
+
+  Future<bool> _readSnapshot(String source) async {
+    if (_usesFallback) return true;
     final generation = _webGeneration;
-    return _enqueue(() async {
+    var flushed = false;
+    await _enqueue(() async {
       if (!_ready) return;
-      _acceptResult(
-        await _web!.evaluateJavascript(source: 'window.stroomMath.snapshot()'),
-        generation,
-      );
+      final value = await _web!.evaluateJavascript(source: source);
+      final snapshot = value is String ? jsonDecode(value) : value;
+      if (!mounted ||
+          generation != _webGeneration ||
+          snapshot is! Map ||
+          snapshot['revision'] != _revision) {
+        return;
+      }
+      acceptSnapshot(Map<String, dynamic>.from(snapshot));
+      flushed = true;
     });
+    return flushed;
   }
 
   Future<void> activate() async {
@@ -620,18 +648,21 @@ class MathFormulaFieldState extends State<MathFormulaField>
   });
 
   Future<void> _toggle() async {
-    await flush();
-    if (!mounted) return;
     final next = !widget.mathematical;
-    widget.onModeChanged(next);
     if (next) {
+      await flush();
+      if (!mounted) return;
+      widget.onModeChanged(true);
       await activate();
-    } else {
-      await dismiss();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _sourceFocus.requestFocus();
-      });
+      return;
     }
+    final blurred = await blurAndFlush();
+    if (!mounted) return;
+    widget.onModeChanged(false);
+    if (blurred) widget.onNativeBlur?.call();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _sourceFocus.requestFocus();
+    });
   }
 
   @override
@@ -737,6 +768,13 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                               message['type'] == 'tap') &&
                                           widget.mathematical) {
                                         widget.onActivate();
+                                      }
+                                      final sequence = message['sequence'];
+                                      if (message['revision'] == _revision &&
+                                          message['type'] == 'blur' &&
+                                          (sequence is! int ||
+                                              sequence >= _sequence)) {
+                                        widget.onNativeBlur?.call();
                                       }
                                       if (message['revision'] == _revision &&
                                           message['type'] == 'submit')
@@ -868,7 +906,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
               fontSize: 13,
               color: cs.onSurface,
             ),
-            onChanged: (_) => widget.onChanged(),
+            onChanged: (_) {
+              widget.onSourceEdited?.call();
+              widget.onChanged();
+            },
             onSubmitted: (_) => widget.onSubmitted(),
           ),
         ),
