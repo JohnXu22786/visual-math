@@ -2027,11 +2027,7 @@ void main() {
       await reopen('Source');
       await tester.enterText(find.byType(TextField).first, '');
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.calculate_outlined).first);
-      await _pumpWorkspace(tester);
-      expect(find.text('绘图'), findsOneWidget);
-      await tester.tap(find.text('绘图'));
-      await _pumpWorkspace(tester);
+      await _plotWithKeyboard(tester);
       canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       expect(
         canvas.objects.where((object) => object.formulaRowId != null),

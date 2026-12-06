@@ -870,6 +870,8 @@ void main() {
         ),
         isTrue,
       );
+      await tester.enterText(find.byType(TextField), 'x+1');
+      await tester.pump();
       await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       expect(
@@ -1087,8 +1089,7 @@ void main() {
         transformOrigin: true,
       ),
     ]);
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
     final hiddenDocument = MathDrawingDocument.decode(
       MathDrawingDocument(
@@ -1098,8 +1099,7 @@ void main() {
     );
     controller.restore(hiddenDocument.drawing);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     final plot = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(plot.documentId, old.documentId);
     expect(plot.color, 0xff123456);
@@ -1121,12 +1121,10 @@ void main() {
     expect(saved.visible, plot.visible);
     expect(saved.transformOrigin, plot.transformOrigin);
 
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
     await _plotWithKeyboard(tester, 0);
@@ -1180,12 +1178,10 @@ void main() {
 
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
 
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
 
     await tester.tap(find.text('3D'));
@@ -1212,10 +1208,8 @@ void main() {
 
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
+    await _chooseFormulaAction(tester, 0, '显示公式');
 
     final controls = tester.widget<MathParameterControls>(
       find.byType(MathParameterControls),
@@ -1692,7 +1686,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('打开数学键盘'));
       await tester.pumpAndSettle();
-      await _plotWithKeyboard(tester, 0);
+      await tester.tap(find.byTooltip('绘制'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -4800,7 +4794,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     first.snapshotFailure = StateError('first row snapshot failed');
 
-    await tester.tap(find.byTooltip('测试删除公式 2'));
+    await tester.tap(find.byTooltip('测试删除公式 3'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
@@ -5356,6 +5350,9 @@ Future<_DelayedEditorPlatform> _delayedEditors(
       home: MathDrawingPage(
         controller: controller,
         initialMathematicalMode: true,
+        options: const MathWorkspaceOptions(
+          formulaEditorBuilder: _testDeleteActions,
+        ),
       ),
     ),
   );

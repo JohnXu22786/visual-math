@@ -260,7 +260,18 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _lastSelection = controller.selection;
     if (textChanged) {
       _lastSource = controller.text;
-      if (_usesFallback) setState(() {});
+      final retryNativeImport =
+          _failure != null &&
+          widget.showWebView &&
+          _ready &&
+          _queuedNativeReply == null;
+      if (_usesFallback || retryNativeImport) {
+        setState(() {
+          if (retryNativeImport) {
+            _unconfirmedSourceImport = (_webGeneration, _revision + 1);
+          }
+        });
+      }
       _revision++;
       _sequence = -1;
       _invalidateStaleNativeClipboardCaptures();
@@ -269,7 +280,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
         _fallbackUndo.clear();
         _fallbackRedo.clear();
       }
-      unawaited(_syncSource());
+      unawaited(_syncSource(recovering: retryNativeImport));
     }
     if (selectionChanged && !_applyingFallbackNavigation) {
       _preferredVerticalColumn = null;
@@ -415,7 +426,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final version = _revision;
     final generation = _webGeneration;
     return _enqueue(() async {
-      if (_usesFallback || !_ready || version != _revision) return;
+      if ((!recovering && _usesFallback) || !_ready || version != _revision)
+        return;
       final dynamic result;
       try {
         result = await _evaluateQueuedJavascript(
@@ -461,11 +473,16 @@ class MathFormulaFieldState extends State<MathFormulaField>
         revision == _revision &&
         _sourceImportUnconfirmed;
     Future<void> reconcile() async {
-      await _readSnapshot(
-        'window.stroomMath.snapshot()',
-        reportFailure: false,
-        canReadForOpen: stillUnconfirmed,
-      );
+      try {
+        await _readSnapshot(
+          'window.stroomMath.snapshot()',
+          reportFailure: false,
+          canReadForOpen: stillUnconfirmed,
+        ).timeout(_openSnapshotTimeout);
+      } on TimeoutException {
+        // A native command ahead of this snapshot may still be stalled. The
+        // source editor remains usable while the late reply is reconciled.
+      }
       if (!stillUnconfirmed()) return;
       if (mayRetry) {
         await _syncSource(recovering: true);
@@ -1377,6 +1394,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   @override
   void dispose() {
     _webGeneration++;
+    _loadTimer?.cancel();
     _initializing = false;
     _invalidateStaleNativeClipboardCaptures();
     _retireQueuedNativeReply();

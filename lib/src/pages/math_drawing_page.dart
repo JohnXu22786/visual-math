@@ -2983,7 +2983,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             availableHeight *
             (_keyboardVisible
                 ? (shortScreen
-                      ? 0.28
+                      ? 0.22
                       : compact
                       ? 0.22
                       : 0.25)
@@ -2991,7 +2991,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         final keyboardBaseHeight = _keyboardVisible
             ? availableHeight *
                   (shortScreen
-                      ? 0.46
+                      ? 0.36
                       : compact
                       ? 0.48
                       : 0.52)
