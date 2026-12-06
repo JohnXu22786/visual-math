@@ -785,17 +785,35 @@ class MathCanvasState extends State<MathCanvas> {
     final parsed = _expressionWithCurrentParameters(formula);
     final marginScale = includePanMargin ? _renderMarginScale : 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
-    final domainStart = _resolveDomainValue(
-      formula.domainStartExpression,
-      parameterValues,
-    );
-    final domainEnd = _resolveDomainValue(
-      formula.domainEndExpression,
-      parameterValues,
-    );
-    if ((formula.domainStartExpression?.trim().isNotEmpty == true &&
+    final domainStartExpression =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.domainStartExpression
+        : (formula.domainMinExpression.isNotEmpty
+              ? formula.domainMinExpression
+              : null);
+    final domainEndExpression =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.domainEndExpression
+        : (formula.domainMaxExpression.isNotEmpty
+              ? formula.domainMaxExpression
+              : null);
+    final domainStart = domainStartExpression == null
+        ? formula.domainMin
+        : _resolveDomainValue(domainStartExpression, parameterValues);
+    final domainEnd = domainEndExpression == null
+        ? formula.domainMax
+        : _resolveDomainValue(domainEndExpression, parameterValues);
+    final includeDomainStart =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainStart
+        : formula.includeDomainMin;
+    final includeDomainEnd =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainEnd
+        : formula.includeDomainMax;
+    if ((domainStartExpression?.trim().isNotEmpty == true &&
             domainStart == null) ||
-        (formula.domainEndExpression?.trim().isNotEmpty == true &&
+        (domainEndExpression?.trim().isNotEmpty == true &&
             domainEnd == null)) {
       return [];
     }
@@ -829,8 +847,8 @@ class MathCanvasState extends State<MathCanvas> {
                 segment,
                 domainStart: domainStart,
                 domainEnd: domainEnd,
-                includeStart: formula.includeDomainStart,
-                includeEnd: formula.includeDomainEnd,
+                includeStart: includeDomainStart,
+                includeEnd: includeDomainEnd,
               )
               case final clipped?)
             clipped,
@@ -859,11 +877,10 @@ class MathCanvasState extends State<MathCanvas> {
           for (final point in segment)
             if ((domainStart == null ||
                     point['x']! > domainStart ||
-                    (formula.includeDomainStart &&
-                        point['x'] == domainStart)) &&
+                    (includeDomainStart && point['x'] == domainStart)) &&
                 (domainEnd == null ||
                     point['x']! < domainEnd ||
-                    (formula.includeDomainEnd && point['x'] == domainEnd)))
+                    (includeDomainEnd && point['x'] == domainEnd)))
               point,
         ],
     ];
@@ -929,7 +946,32 @@ class MathCanvasState extends State<MathCanvas> {
       'x': x0 + dx * t,
       'y': first['y']! + (last['y']! - first['y']!) * t,
     };
-    return [interpolate(startT), interpolate(endT)];
+    final clipped = [interpolate(startT), interpolate(endT)];
+    for (final point in clipped) {
+      final x = point['x']!;
+      double? strictBoundary;
+      if (!includeStart && domainStart != null && x <= domainStart) {
+        strictBoundary = _adjacentFloat(domainStart, upward: true);
+      } else if (!includeEnd && domainEnd != null && x >= domainEnd) {
+        strictBoundary = _adjacentFloat(domainEnd, upward: false);
+      }
+      if (strictBoundary != null) {
+        if (!strictBoundary.isFinite ||
+            (domainStart != null && strictBoundary <= domainStart) ||
+            (domainEnd != null && strictBoundary >= domainEnd)) {
+          return null;
+        }
+        final t = (strictBoundary - x0) / dx;
+        if (t < 0 || t > 1) return null;
+        point['x'] = strictBoundary;
+        point['y'] = first['y']! + (last['y']! - first['y']!) * t;
+      }
+    }
+    if ((dx > 0 && clipped.first['x']! >= clipped.last['x']!) ||
+        (dx < 0 && clipped.first['x']! <= clipped.last['x']!)) {
+      return null;
+    }
+    return clipped;
   }
 
   double? _resolveDomainValue(String? source, Map<String, double> parameters) {

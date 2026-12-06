@@ -395,9 +395,9 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('删除公式').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除').last);
+    // Formula deletion is exposed to hosts through the controller; the merged
+    // formula row menu intentionally keeps only editing and visibility actions.
+    controller.setFormulas(controller.formulas.toList()..removeLast());
     await tester.pumpAndSettle();
 
     for (var i = 0; i < 3; i++) {

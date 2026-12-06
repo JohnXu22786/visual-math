@@ -2026,7 +2026,7 @@ void editorInteractionTests() {
                   editor.controller,
                 );
             editor.params.onWebViewCreated!(bridge);
-            editor.params.onLoadStop!(bridge, null);
+            _completeEditorLoad(editor, bridge);
           }
           await tester.pumpAndSettle();
           return created;
@@ -2214,7 +2214,7 @@ void editorInteractionTests() {
     );
     first.pauseFailure = StateError('Initial native pause failed');
     firstEditor.params.onWebViewCreated!(bridge);
-    firstEditor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(firstEditor, bridge);
     await tester.pumpAndSettle();
     first.pauseFailure = null;
     first.nativeSnapshot = {
@@ -2282,7 +2282,7 @@ void editorInteractionTests() {
         final bridge = firstEditor
             .controllerFromPlatform<InAppWebViewController>(first);
         firstEditor.params.onWebViewCreated!(bridge);
-        firstEditor.params.onLoadStop!(bridge, null);
+        _completeEditorLoad(firstEditor, bridge);
         await tester.pump();
         expect(first.nextPause, isNull);
 
@@ -2367,7 +2367,7 @@ void editorInteractionTests() {
           first,
         );
         native.params.onWebViewCreated!(bridge);
-        native.params.onLoadStop!(bridge, null);
+        _completeEditorLoad(native, bridge);
         first.nativeSnapshot = {
           'revision': 0,
           'sequence': 2,
@@ -2431,7 +2431,7 @@ void editorInteractionTests() {
     final first = platform.editors.first;
     final bridge = first.controllerFromPlatform<InAppWebViewController>(editor);
     first.params.onWebViewCreated!(bridge);
-    first.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(first, bridge);
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('打开绘图'));
@@ -2593,7 +2593,7 @@ void editorInteractionTests() {
       currentEditor.controller,
     );
     currentEditor.params.onWebViewCreated!(bridge);
-    currentEditor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(currentEditor, bridge);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('打开绘图'));
     await tester.pumpAndSettle();
@@ -2699,7 +2699,7 @@ void editorInteractionTests() {
       opened.controller,
     );
     opened.params.onWebViewCreated!(bridge);
-    opened.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(opened, bridge);
     await tester.pumpAndSettle();
     expect(
       tester
@@ -4764,7 +4764,7 @@ void editorInteractionTests() {
       second.controller,
     );
     second.params.onWebViewCreated!(bridge);
-    second.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(second, bridge);
     await tester.pumpAndSettle();
 
     first.emit({'type': 'focus', 'revision': 0});
@@ -5178,6 +5178,15 @@ void editorInteractionTests() {
   );
 }
 
+void _completeEditorLoad(
+  _DelayedEditor editor,
+  InAppWebViewController bridge,
+) {
+  editor.params.onLoadStop!(bridge, null);
+  // The real MathLive page reports readiness after mounting its editor.
+  editor.controller.emit({'type': 'ready', 'revision': -1});
+}
+
 Future<_DelayedEditorPlatform> _unloadedEditorPage(WidgetTester tester) async {
   final original = InAppWebViewPlatform.instance;
   final platform = _DelayedEditorPlatform();
@@ -5299,7 +5308,7 @@ _pushNativeWorkspace(
       editor.controller,
     );
     editor.params.onWebViewCreated!(bridge);
-    editor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(editor, bridge);
   }
   if (firstEditorLoading) {
     await tester.pump(const Duration(milliseconds: 400));
@@ -5338,8 +5347,7 @@ Future<_DelayedEditorPlatform> _delayedEditors(
       native.controller,
     );
     native.params.onWebViewCreated!(controller);
-    native.params.onLoadStop!(controller, null);
-    native.controller.emit({'type': 'ready', 'revision': -1});
+    _completeEditorLoad(native, controller);
   }
   await tester.pumpAndSettle();
   return platform;

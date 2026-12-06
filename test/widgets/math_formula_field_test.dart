@@ -725,6 +725,7 @@ void main() {
         ),
         null,
       );
+      current.controller.sendMessage({'type': 'ready', 'revision': -1});
       await tester.pump();
       expect(key.currentState!.ready, isTrue);
       pending.complete({
@@ -836,6 +837,7 @@ void main() {
           '{"latex":"x","selection":"selection-1"}';
       native.params.onWebViewCreated!(controller);
       native.params.onLoadStop!(controller, null);
+      native.controller.sendMessage({'type': 'ready', 'revision': -1});
       await tester.pumpAndSettle();
 
       final block = Completer<void>();
@@ -906,6 +908,7 @@ void main() {
           '{"latex":"x","selection":"selection-1"}';
       native.params.onWebViewCreated!(controller);
       native.params.onLoadStop!(controller, null);
+      native.controller.sendMessage({'type': 'ready', 'revision': -1});
       await tester.pumpAndSettle();
 
       final clipboardWrite = Completer<void>();

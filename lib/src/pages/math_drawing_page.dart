@@ -108,14 +108,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Set<String> _activeParameterNames = {};
   List<FormulaEntry> _plottedFormulas = [];
   String? _analysisFormulaIdentity;
-  bool _plot2DDirty = false;
-  bool _plot3DDirty = false;
   bool _needsRestore3DReplot = false;
 
   void _invalidatePlots() {
     _drawingRevision++;
-    _plot2DDirty = true;
-    _plot3DDirty = true;
   }
 
   String? _plotError;
@@ -345,6 +341,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (index >= 0) {
       _setFormulaExpression(index, formula.committedText(_currentView));
     }
+  }
+
+  void _cancelCurrentFormulaEdit() {
+    final formula = _activeFormula;
+    if (formula != null) _revertFormula(formula);
   }
 
   void _ensureFormulaVisible(_FormulaState formula) {
@@ -2308,7 +2309,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _parameters.putIfAbsent(name, MathParameter.new);
       }
       _plottedFormulas = entries;
-      _plot2DDirty = false;
       for (final f in _formulas) {
         if (!skipInvalid ||
             validFormulaIds.contains(f.id) ||
@@ -2617,7 +2617,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       for (final name in _activeParameterNames) {
         _parameters.putIfAbsent(name, MathParameter.new);
       }
-      _plot3DDirty = false;
       for (final f in _formulas) {
         if (objects.any((object) => object.formulaRowId == f.id)) {
           f.hiddenPlot3D = null;
@@ -3106,7 +3105,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ),
       onCommand: _sendEditorCommand,
       onDismiss: _dismissKeyboard,
+      onCancel: _cancelCurrentFormulaEdit,
       onPlot: _plotExplicitly,
+      plotLabel: widget.options.presentation.labels.resolve(
+        widget.options.presentation.labels.plotFormula,
+      ),
       labelResolver: widget.options.presentation.labels.resolve,
       dialogBuilder: widget.options.presentation.buildDialog,
       persistenceEnabled: widget.options.persistence.enabled,

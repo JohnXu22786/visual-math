@@ -147,11 +147,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
   String get location => _location;
   int get revision => _revision;
   int get nativeGeneration => _webGeneration;
-  bool get _usesFallback => !widget.showWebView || !MathFormulaField.supported;
+  bool get _usesFallback =>
+      !widget.showWebView || !MathFormulaField.supported || _failure != null;
   bool get _sourceImportUnconfirmed =>
       _unconfirmedSourceImport == (_webGeneration, _revision);
   bool get ready =>
-      (_sourceReady && !_sourceImportUnconfirmed && _failure == null) ||
+      (_sourceReady &&
+          !_sourceImportUnconfirmed &&
+          !_initializing &&
+          _failure == null) ||
       _usesFallback;
   bool get failed => _failure != null;
   bool get supportsStructuralNavigation => !_usesFallback;
@@ -318,6 +322,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _initializing = true;
     _loadTimer?.cancel();
     _ready = true;
+    var notifyReady = false;
     try {
       final controller = _web;
       if (controller != null && _openInputPauses.isNotEmpty) {
@@ -336,12 +341,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
       await _syncTheme();
       if (mounted && generation == _webGeneration && _failure == null) {
         setState(() {});
-        widget.onReadyChanged?.call();
+        notifyReady = true;
       }
     } catch (_) {
       _markFailed(generation);
     } finally {
-      if (generation == _webGeneration) _initializing = false;
+      if (generation == _webGeneration) {
+        _initializing = false;
+        if (notifyReady) widget.onReadyChanged?.call();
+      }
     }
   }
 
