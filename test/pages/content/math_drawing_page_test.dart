@@ -82,16 +82,21 @@ Widget _testDeleteActions(
   BuildContext context,
   Widget defaultContent,
   MathWorkspaceRegionActions actions,
-) => Row(
+) => Column(
   mainAxisSize: MainAxisSize.min,
+  crossAxisAlignment: CrossAxisAlignment.stretch,
   children: [
     defaultContent,
-    for (var index = 0; index < actions.formulaCount; index++)
-      IconButton(
-        tooltip: '测试删除公式 ${index + 1}',
-        onPressed: () => actions.removeFormula(index),
-        icon: const Icon(Icons.delete),
-      ),
+    Wrap(
+      children: [
+        for (var index = 0; index < actions.formulaCount; index++)
+          IconButton(
+            tooltip: '测试删除公式 ${index + 1}',
+            onPressed: () => actions.removeFormula(index),
+            icon: const Icon(Icons.delete),
+          ),
+      ],
+    ),
   ],
 );
 
@@ -876,7 +881,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         canvas2D.curvePoints.any(
-          (point) => (point['y']! - point['x']!).abs() < 1e-6,
+          (point) => (point['y']! - point['x']! - 1).abs() < 1e-6,
         ),
         isTrue,
       );

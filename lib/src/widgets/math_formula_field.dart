@@ -473,6 +473,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
         revision == _revision &&
         _sourceImportUnconfirmed;
     Future<void> reconcile() async {
+      if (!mayRetry) _reportNativeBridgeFailure(generation);
       try {
         await _readSnapshot(
           'window.stroomMath.snapshot()',
@@ -486,8 +487,6 @@ class MathFormulaFieldState extends State<MathFormulaField>
       if (!stillUnconfirmed()) return;
       if (mayRetry) {
         await _syncSource(recovering: true);
-      } else {
-        _reportNativeBridgeFailure(generation);
       }
     }
 
