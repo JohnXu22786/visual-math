@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
+import '../models/math_local_analysis.dart' show LocalDerivativeResult;
 import 'math_ui_tokens.dart';
 
 /// Callback types for canvas → parent communication.
@@ -116,8 +117,6 @@ class MathCanvasState extends State<MathCanvas> {
   Offset? _lastFocalPoint;
   double? _lastScale;
   bool _isReady = false;
-  bool _showAxes = true;
-  bool _showGrid = true;
   bool _showZeros = false;
   bool _showExtrema = false;
 
@@ -1783,271 +1782,6 @@ class MathCanvasState extends State<MathCanvas> {
     }
   }
 
-  // ==================================================================
-  // Build helpers for painter
-  // ==================================================================
-
-  /// Flatten all formula polylines into a list for the painter.
-  List<List<Map<String, double>>> _buildCurvesList() {
-    final result = <List<Map<String, double>>>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(poly);
-      }
-    }
-    return result;
-  }
-
-  /// Build a parallel list of colors matching [_buildCurvesList].
-  List<Color> _buildColorsList() {
-    final result = <Color>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(fc.formula.color);
-      }
-    }
-    return result;
-  }
-
-  // ==================================================================
-  // Internal: expression handling
-  // ==================================================================
-
-  /// How much extra to sample beyond the visible viewport, as a fraction
-  /// of the viewport range on each side.
-  ///
-  /// A value of 1.0 means we sample 100% beyond each edge, so the total
-  /// sampled range is 3× the viewport width. This ensures that during
-  /// pan gestures the curves remain fully visible without requiring a
-  /// costly resample on every frame.
-  ///
-  /// Tuned to cover one full canvas-width of finger travel before the
-  /// edge of the sampled data is reached (pan is 1:1 with the finger),
-  /// which comfortably accommodates normal interaction.
-  static const double _renderMarginScale = 1.0;
-
-  double _adjacentFloat(double value, {required bool upward}) {
-    if (!value.isFinite) return value;
-    if (value == 0) return upward ? double.minPositive : -double.minPositive;
-    final data = ByteData(8)..setFloat64(0, value, Endian.big);
-    var bits = data.getUint64(0, Endian.big);
-    if ((value > 0) == upward) {
-      bits++;
-    } else {
-      bits--;
-    }
-    data.setUint64(0, bits, Endian.big);
-    return data.getFloat64(0, Endian.big);
-  }
-
-  double _floatSpacing(double value) {
-    final absolute = value.abs();
-    final next = _adjacentFloat(absolute, upward: true);
-    return next.isFinite
-        ? next - absolute
-        : absolute - _adjacentFloat(absolute, upward: false);
-  }
-
-  /// Sample a formula at the current viewport, optionally extending it by
-  /// [_renderMarginScale] on each side for smooth drag rendering.
-  ///
-  /// For explicit functions this returns a single polyline; for implicit
-  /// equations it returns many short contour segments (marching squares).
-  List<List<Map<String, double>>> _sampleCurve(
-    FormulaEntry formula, {
-    bool includePanMargin = true,
-  }) {
-    if (!formula.isValid) return [];
-    if ((formula.domainMinExpression.isNotEmpty && formula.domainMin == null) ||
-        (formula.domainMaxExpression.isNotEmpty && formula.domainMax == null)) {
-      return [];
-    }
-    final parsed = formula.parsed!;
-    final marginScale = includePanMargin ? _renderMarginScale : 0.0;
-    final marginX = (_xMax - _xMin) * marginScale;
-    final domainMin = formula.domainMin ?? double.negativeInfinity;
-    final domainMax = formula.domainMax ?? double.infinity;
-    if (domainMax <= domainMin) return [];
-    var sampleMin = dart_math.max(_xMin - marginX, domainMin).toDouble();
-    var sampleMax = dart_math.min(_xMax + marginX, domainMax).toDouble();
-    if (!formula.includeDomainMin && sampleMin == domainMin) {
-      sampleMin = _adjacentFloat(domainMin, upward: true);
-    }
-    if (!formula.includeDomainMax && sampleMax == domainMax) {
-      sampleMax = _adjacentFloat(domainMax, upward: false);
-    }
-    if (sampleMax <= sampleMin) return [];
-    if (parsed.type == MathExpressionType.implicit) {
-      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-      final marginY = (effectiveYMax - effectiveYMin) * marginScale;
-      // Contour segments — each is a short line across one grid cell.
-      // Extend bounds and proportionally increase grid cells so that
-      // contour detail remains consistent across the visible area.
-      final scale = 1.0 + 2.0 * marginScale;
-      return parsed.sampleContourSegments(
-        xMin: sampleMin,
-        xMax: sampleMax,
-        yMin: effectiveYMin - marginY,
-        yMax: effectiveYMax + marginY,
-        gridX: (80 * scale).round().clamp(80, 200),
-        gridY: (80 * scale).round().clamp(80, 200),
-      );
-    }
-    // Sample well beyond viewport bounds to ensure curves reach the
-    // canvas edges during pan/zoom without visible holes in the graph.
-    // With _renderMarginScale=1.0, this yields scalePoints=3.0 (3× points).
-    final scalePoints = 1.0 + 2.0 * marginScale;
-    return parsed.samplePointSegments(
-      xMin: sampleMin,
-      xMax: sampleMax,
-      numPoints: (300 * scalePoints).round().clamp(300, 1200),
-    );
-  }
-
-  // ==================================================================
-  // Gesture handling (pan + zoom)
-  // ==================================================================
-
-  void _onScaleStart(ScaleStartDetails details) {
-    _lastFocalPoint = details.localFocalPoint;
-    _lastScale = 1.0;
-  }
-
-  void _onScaleUpdate(ScaleUpdateDetails details) {
-    final focalPoint = details.localFocalPoint;
-    final scale = details.scale;
-
-    // Calculate focal point in math coordinates before zoom
-    final fx = _screenToMathX(focalPoint.dx);
-    final fy = _screenToMathY(focalPoint.dy);
-
-    // Determine if this is a pan or zoom
-    if (details.pointerCount == 1 ||
-        (scale == 1.0 && focalPoint != _lastFocalPoint)) {
-      // Pan 1:1 — the graph tracks the finger exactly.
-      //
-      // GraphPainter renders both axes with the same pixels-per-unit
-      // scale (canvasWidth / xRange; it re-derives the y range from the
-      // viewport and canvas aspect ratio to keep units isotropic), so the
-      // viewport must shift by that same math-per-pixel amount on both
-      // axes. A plain 0.5 damping factor used to halve the movement.
-      final dx = _lastFocalPoint == null
-          ? 0.0
-          : focalPoint.dx - _lastFocalPoint!.dx;
-      final dy = _lastFocalPoint == null
-          ? 0.0
-          : focalPoint.dy - _lastFocalPoint!.dy;
-      final perPixel = (_xMax - _xMin) / _canvasWidth;
-
-      setState(() {
-        _xMin -= dx * perPixel;
-        _xMax -= dx * perPixel;
-        _yMin += dy * perPixel;
-        _yMax += dy * perPixel;
-      });
-    } else if (scale != 1.0 && _lastScale != null) {
-      // Zoom: scale around focal point
-      final scaleChange = scale / _lastScale!;
-      final newXRange = (_xMax - _xMin) / scaleChange;
-      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-      final newYRange = (effectiveYMax - effectiveYMin) / scaleChange;
-
-      setState(() {
-        _xMin = fx - (fx - _xMin) / scaleChange;
-        _xMax = _xMin + newXRange;
-        _yMin = fy - (fy - effectiveYMin) / scaleChange;
-        _yMax = _yMin + newYRange;
-      });
-    }
-
-    _lastFocalPoint = focalPoint;
-    _lastScale = scale;
-  }
-
-  void _onScaleEnd(ScaleEndDetails details) {
-    _lastFocalPoint = null;
-    _lastScale = null;
-    // Resample all formulas after gesture ends for smooth result
-    setState(() {
-      _resampleAll();
-    });
-    final allPoints = curvePoints;
-    widget.onCoordinateUpdate?.call(allPoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
-  }
-
-  /// Resample all formulas at the current viewport (updates _formulaCurves).
-  void _resampleAll() {
-    for (int i = 0; i < _formulaCurves.length; i++) {
-      _formulaCurves[i] = _FormulaCurve(
-        formula: _formulaCurves[i].formula,
-        polylines: _sampleCurve(_formulaCurves[i].formula),
-      );
-    }
-    _characteristicPoints = _findCharacteristicPoints();
-  }
-
-  Future<void> _handleViewSetting(String value) async {
-    switch (value) {
-      case 'axes':
-        setState(() => _showAxes = !_showAxes);
-        return;
-      case 'grid':
-        setState(() => _showGrid = !_showGrid);
-        return;
-      case 'standardView':
-        await resetView();
-        return;
-      case 'characteristicPoints':
-        await _openCharacteristicSettings();
-        return;
-    }
-  }
-
-  // Mouse wheel zoom
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent) return;
-
-    // Scroll up zooms in; scroll down zooms out.
-    final zoomFactor = 1.0 + event.scrollDelta.dy * 0.001;
-    final clampedFactor = zoomFactor.clamp(0.1, 10.0).toDouble();
-    _zoomByRangeFactor(clampedFactor, focalPoint: event.localPosition);
-  }
-
-  // ==================================================================
-  // Coordinate conversion
-  // ==================================================================
-
-  double _screenToMathX(double screenX) {
-    return screenX / _canvasWidth * (_xMax - _xMin) + _xMin;
-  }
-
-  double _screenToMathY(double screenY) {
-    final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-    return (1.0 - screenY / _canvasHeight) * (effectiveYMax - effectiveYMin) +
-        effectiveYMin;
-  }
-
-  /// Match the aspect-corrected vertical bounds used by [GraphPainter].
-  (double, double) _effectiveYBounds() {
-    if (_canvasWidth <= 0 || _canvasHeight <= 0) return (_yMin, _yMax);
-    final aspectRatio = _canvasWidth / _canvasHeight;
-    if (!aspectRatio.isFinite || aspectRatio <= 0) return (_yMin, _yMax);
-    final yRange = (_xMax - _xMin) / aspectRatio;
-    if (!yRange.isFinite) return (_yMin, _yMax);
-    final yCenter = _yMin + (_yMax - _yMin) / 2;
-    final effectiveYMin = yCenter - yRange / 2;
-    final effectiveYMax = yCenter + yRange / 2;
-    if (!effectiveYMin.isFinite || !effectiveYMax.isFinite) {
-      return (_yMin, _yMax);
-    }
-    return (effectiveYMin, effectiveYMax);
-  }
-
-  // ==================================================================
-  // Build
-  // ==================================================================
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -2309,7 +2043,7 @@ class GraphPainter extends CustomPainter {
       size.width,
       size.height,
     );
-    if (showGrid) _drawGrid(canvas, size, eYMin, eYMax);
+    if (showGrid) _drawGrid(canvas, size, eYMin, eYMax, showAxes: showAxes);
     if (showAxes) _drawAxes(canvas, size, eYMin, eYMax);
     _drawCurves(canvas, size, eYMin, eYMax);
     _drawCharacteristicPoints(canvas, size, eYMin, eYMax);
