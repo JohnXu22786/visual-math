@@ -2042,10 +2042,6 @@ void main() {
       );
 
       await reopen('Source');
-      await tester.tap(find.byTooltip('公式操作').first);
-      await _pumpWorkspace(tester);
-      await tester.tap(find.text('打开数学键盘'));
-      await _pumpWorkspace(tester);
       await tester.tap(find.byTooltip('添加公式'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField).last, 'x+');

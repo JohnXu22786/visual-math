@@ -82,22 +82,27 @@ Widget _testDeleteActions(
   BuildContext context,
   Widget defaultContent,
   MathWorkspaceRegionActions actions,
-) => Column(
-  mainAxisSize: MainAxisSize.min,
-  crossAxisAlignment: CrossAxisAlignment.stretch,
-  children: [
-    defaultContent,
-    Wrap(
-      children: [
-        for (var index = 0; index < actions.formulaCount; index++)
-          IconButton(
-            tooltip: '测试删除公式 ${index + 1}',
-            onPressed: () => actions.removeFormula(index),
-            icon: const Icon(Icons.delete),
-          ),
-      ],
-    ),
-  ],
+) => SizedBox(
+  width: MediaQuery.sizeOf(context).width,
+  child: Stack(
+    children: [
+      defaultContent,
+      Positioned(
+        top: 0,
+        right: 0,
+        child: Wrap(
+          children: [
+            for (var index = 0; index < actions.formulaCount; index++)
+              IconButton(
+                tooltip: '测试删除公式 ${index + 1}',
+                onPressed: () => actions.removeFormula(index),
+                icon: const Icon(Icons.delete),
+              ),
+          ],
+        ),
+      ),
+    ],
+  ),
 );
 
 void main() {
@@ -2901,7 +2906,7 @@ void editorInteractionTests() {
         expect(
           tester
               .state<MathFormulaFieldState>(find.byType(MathFormulaField))
-              .ready,
+              .hasLoadedNativeEditor,
           isFalse,
         );
 
@@ -2971,7 +2976,7 @@ void editorInteractionTests() {
         await tester.pump(const Duration(seconds: 4));
         await tester.pump();
         expect(await read, isFalse);
-        expect(field.ready, isFalse);
+        expect(field.hasLoadedNativeEditor, isFalse);
         expect(editor.lastSourceImport, contains(', 1, true)'));
 
         field.resumeInputAfterOpen(owner);
@@ -2980,7 +2985,8 @@ void editorInteractionTests() {
         if (recoveryFailed) {
           await tester.pump(const Duration(seconds: 4));
           await tester.pumpAndSettle();
-          expect(failure, findsOneWidget);
+          expect(field.failed, isTrue);
+          expect(field.hasLoadedNativeEditor, isFalse);
         }
         actions.setFormulaExpression(0, 'x+200');
         editor.sourceImportGate = null;
@@ -2990,6 +2996,7 @@ void editorInteractionTests() {
         await tester.pumpAndSettle();
 
         expect(field.ready, isTrue);
+        expect(field.failed, isFalse);
         expect(failure, findsNothing);
         expect(editor.lastSourceImport, contains('"x+200", 2)'));
         expect(field.inputPausedForOpen, isFalse);
