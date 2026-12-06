@@ -20,10 +20,11 @@ const visualMathRoot = fileURLToPath(new URL(
 ));
 const assets = path.join(visualMathRoot, 'assets/vendor/mathlive');
 
-async function editor() {
+async function editor({clipboard, loadBridgeAfterMount = false} = {}) {
   const dom = new JSDOM('<div id="problem"></div>',
     {runScripts:'dangerously', url:'https://visual-math.test/editor.html', pretendToBeVisual:true});
   const w = dom.window;
+  if (clipboard) Object.defineProperty(w.navigator, 'clipboard', {value: clipboard});
   w.HTMLElement.prototype.attachInternals = () => ({setFormValue() {}, setValidity() {}, states:new Set()});
   const shadowQuery = w.ShadowRoot.prototype.querySelector;
   w.ShadowRoot.prototype.querySelector = function(selector) {
@@ -60,11 +61,279 @@ async function editor() {
   const field = w.document.createElement('math-field');
   field.id = 'formula';
   w.document.body.prepend(field);
+  if (loadBridgeAfterMount) await new Promise(resolve => w.setTimeout(resolve, 0));
   w.eval(fs.readFileSync(path.join(assets,'navigation.js'),'utf8'));
   w.eval(fs.readFileSync(path.join(assets,'editor.js'),'utf8'));
   await new Promise(resolve => w.setTimeout(resolve,20));
   return {w, dom, field:w.document.getElementById('formula'), bridge:w.stroomMath};
 }
+
+test('native blur sends the current editor snapshot', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    const messages = [];
+    w.flutter_inappwebview = {callHandler: (_, message) => messages.push(message)};
+    bridge.setSource('x', 2);
+    bridge.command('insert', '+1');
+    field.dispatchEvent(new w.FocusEvent('blur'));
+    const blurred = messages.find((message) => message.type === 'blur');
+    assert.equal(blurred?.revision, 2);
+    assert.equal(blurred?.latex, bridge.snapshot().latex);
+
+    field.hasFocus = () => true;
+    field.blur = () => {};
+    bridge.blur(true);
+    field.dispatchEvent(new w.FocusEvent('blur'));
+    const openBlur = messages.find((message) => message.type === 'open-blur');
+    assert.equal(openBlur?.revision, 2);
+    assert.equal(openBlur?.latex, bridge.snapshot().latex);
+  } finally { dom.window.close(); }
+});
+
+test('Open pauses input across the native snapshot and resumes with the draft', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('x', 2);
+    bridge.command('insert', '+1');
+
+    assert.equal(bridge.acceptOpenPause(2, true), true);
+    bridge.setOpenPaused(true);
+    assert.equal(bridge.hasOpenPause(2), true);
+    assert.equal(bridge.hasOpenPause(1), false);
+    const approved = bridge.snapshot().latex;
+    assert.equal(approved, 'x+1');
+    assert.equal(field.inert, true);
+    assert.equal(field.readOnly, true);
+    bridge.activate();
+    bridge.command('insert', '+2');
+    assert.equal(bridge.snapshot().latex, approved);
+
+    assert.equal(bridge.acceptOpenPause(1, false), false);
+    assert.equal(field.inert, true);
+    assert.equal(bridge.acceptOpenPause(2, false), true);
+    assert.equal(bridge.setOpenPaused(false), true);
+    assert.equal(bridge.hasOpenPause(2), false);
+    assert.equal(bridge.acceptOpenPause(2, true), false);
+    assert.equal(bridge.acceptOpenPause(2, false), true);
+    assert.equal(bridge.setOpenPaused(false), true);
+    assert.equal(field.inert, false);
+    assert.equal(field.readOnly, false);
+    assert.equal(bridge.command('insert', '+2').latex, 'x+1+2');
+  } finally { dom.window.close(); }
+});
+
+test('a resume cannot make MathLive editable before its first source import', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    assert.equal(bridge.snapshot().revision, -1);
+    assert.equal(field.inert, true);
+    bridge.setOpenPaused(true);
+    assert.equal(bridge.setOpenPaused(false), true);
+    assert.equal(field.readOnly, true);
+    assert.equal(bridge.command('insert', '+1').latex, '');
+
+    bridge.setSource('x', 0);
+    assert.equal(field.inert, false);
+    assert.equal(bridge.command('insert', '+1').latex, 'x+1');
+  } finally { dom.window.close(); }
+});
+
+for (const cancel of [false, true]) {
+  test(`native composition survives an Open pause request (cancel: ${cancel})`, async () => {
+    const {w, dom, field, bridge} = await editor();
+    try {
+      field.inlineShortcutTimeout = 30;
+      bridge.setSource('x', 0);
+      field.position = field.lastOffset;
+      const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+      sink.dispatchEvent(new w.CompositionEvent('compositionstart', {data: ''}));
+      sink.dispatchEvent(new w.CompositionEvent('compositionupdate', {data: '2'}));
+      bridge.blur(true);
+      assert.equal(bridge.acceptOpenPause(1, true), true);
+      bridge.setOpenPaused(true);
+      assert.equal(bridge.snapshot().pendingInput, true);
+      assert.equal(bridge.hasOpenPause(1), false);
+      assert.equal(field.readOnly, false);
+
+      if (cancel) {
+        assert.equal(bridge.acceptOpenPause(1, false), true);
+        assert.equal(bridge.setOpenPaused(false), true);
+      }
+      sink.dispatchEvent(new w.CompositionEvent('compositionend', {data: '2'}));
+      assert.equal(bridge.snapshot().latex, 'x 2');
+      await new Promise(resolve => w.setTimeout(resolve, 50));
+      assert.equal(bridge.snapshot().pendingInput, false);
+      assert.equal(bridge.hasOpenPause(1), !cancel);
+      assert.equal(bridge.snapshot().openPauseToken, cancel ? null : 1);
+    } finally { dom.window.close(); }
+  });
+}
+
+test('a paused snapshot compares the current selection with a queued cut', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('x+1', 0);
+    field.selection = {ranges:[[0,field.lastOffset]],direction:'forward'};
+    const cut = JSON.parse(bridge.cutSelection());
+    assert.equal(cut.latex, 'x+1');
+    field.position = field.lastOffset;
+    bridge.setOpenPaused(true);
+    const state = bridge.withCutSelection(bridge.snapshot());
+    assert.equal(state.cutSelection.latex, '');
+    assert.notEqual(state.cutSelection.selection, cut.selection);
+  } finally { dom.window.close(); }
+});
+
+for (const entry of ['menu', 'command', 'wrapped command']) {
+  test(`a MathLive ${entry} paste stays pending while Open pauses the editor`, async () => {
+    let finishRead;
+    const clipboard = {readText: () => new Promise(resolve => { finishRead = resolve; })};
+    const {w, dom, field, bridge} = await editor({clipboard});
+    try {
+      bridge.setSource('x', 2);
+      field.position = field.lastOffset;
+      if (entry === 'menu') field.menuItems.find(item => item.id === 'paste').onMenuSelect();
+      else bridge.command('command', entry === 'wrapped command'
+        ? 'performWithFeedback(pasteFromClipboard)'
+        : 'pasteFromClipboard');
+
+      bridge.setOpenPaused(true);
+      assert.equal(bridge.snapshot().pendingInput, true);
+      finishRead('+1');
+      await new Promise(resolve => w.setTimeout(resolve, 0));
+      assert.equal(bridge.snapshot().latex, 'x');
+      assert.equal(bridge.snapshot().pendingInput, true);
+
+      bridge.setOpenPaused(false);
+      await new Promise(resolve => w.setTimeout(resolve, 0));
+      assert.equal(bridge.snapshot().latex, 'x+1');
+      assert.equal(bridge.snapshot().pendingInput, false);
+    } finally { dom.window.close(); }
+  });
+}
+
+test('Open holds a native menu paste before MathLive dispatches it', async () => {
+  let finishRead;
+  let clipboardText = '+1';
+  const clipboard = {readText: () => {
+    const captured = clipboardText;
+    return new Promise(resolve => { finishRead = () => resolve(captured); });
+  }};
+  const {w, dom, field, bridge} = await editor({clipboard, loadBridgeAfterMount: true});
+  try {
+    bridge.setSource('x', 2);
+    const paste = field._mathfield.menu.children.find(item => item.menuItem.id === 'paste');
+    paste.select();
+
+    bridge.setOpenPaused(true);
+    assert.equal(bridge.snapshot().pendingInput, true);
+    await new Promise(resolve => w.setTimeout(resolve, 200));
+    assert.equal(typeof finishRead, 'function');
+    clipboardText = '+2';
+    finishRead();
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().latex, 'x');
+
+    bridge.setOpenPaused(false);
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().latex, 'x+1');
+    assert.equal(bridge.snapshot().pendingInput, false);
+  } finally { dom.window.close(); }
+});
+
+test('an empty native clipboard read settles while Open holds the field', async () => {
+  let finishRead;
+  const clipboard = {readText: () => new Promise(resolve => { finishRead = resolve; })};
+  const {w, dom, bridge} = await editor({clipboard});
+  try {
+    const messages = [];
+    w.flutter_inappwebview = {callHandler: (_, message) => messages.push(message)};
+    bridge.setSource('x', 2);
+    bridge.command('command', 'pasteFromClipboard');
+    bridge.setOpenPaused(true);
+    const before = bridge.snapshot();
+    assert.equal(before.pendingInput, true);
+    finishRead('');
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+
+    const settled = messages.find(({type}) => type === 'native-input-settled');
+    assert.equal(bridge.snapshot().pendingInput, false);
+    assert.equal(settled?.latex, 'x');
+    assert.equal(settled?.pendingInput, false);
+    assert.ok(settled?.inputVersion > before.inputVersion);
+  } finally { dom.window.close(); }
+});
+
+test('native pastes resumed after Open retain independent undo steps', async () => {
+  const pendingReads = [];
+  const clipboard = {readText: () => new Promise(resolve => pendingReads.push(resolve))};
+  const {w, dom, field, bridge} = await editor({clipboard});
+  try {
+    bridge.setSource('x', 2);
+    field.position = field.lastOffset;
+    bridge.command('insert', '+1');
+    bridge.command('command', 'pasteFromClipboard');
+    bridge.command('command', 'pasteFromClipboard');
+
+    bridge.setOpenPaused(true);
+    assert.equal(pendingReads.length, 2);
+    pendingReads[0]('+2');
+    pendingReads[1]('+3');
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().latex, 'x+1');
+
+    bridge.setOpenPaused(false);
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().latex, 'x+1+2+3');
+    assert.equal(bridge.command('command', 'undo').latex, 'x+1+2');
+    assert.equal(bridge.command('command', 'undo').latex, 'x+1');
+  } finally { dom.window.close(); }
+});
+
+test('a native paste for a replaced source does not block Open', async () => {
+  let finishRead;
+  const clipboard = {readText: () => new Promise(resolve => { finishRead = resolve; })};
+  const {w, dom, bridge} = await editor({clipboard});
+  try {
+    bridge.setSource('x', 2);
+    bridge.command('command', 'pasteFromClipboard');
+    bridge.setOpenPaused(true);
+    finishRead('+1');
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().pendingInput, true);
+
+    bridge.setSource('y', 3);
+    assert.equal(bridge.snapshot().pendingInput, false);
+    bridge.setOpenPaused(false);
+    await new Promise(resolve => w.setTimeout(resolve, 0));
+    assert.equal(bridge.snapshot().latex, 'y');
+  } finally { dom.window.close(); }
+});
+
+test('Open waits for a pending native scientific-notation conversion', async () => {
+  const {w, dom, field, bridge} = await editor({loadBridgeAfterMount: true});
+  try {
+    const messages = [];
+    w.flutter_inappwebview = {callHandler: (_, message) => messages.push(message)};
+    field.inlineShortcutTimeout = 40;
+    bridge.setSource('', 0);
+    field._mathfield.onInput('1');
+    field._mathfield.onInput('e');
+    field._mathfield.onInput('3');
+
+    bridge.setOpenPaused(true);
+    const before = bridge.snapshot();
+    assert.ok(before.formattingDelay > 0);
+    assert.equal(before.pendingInput, true);
+    assert.doesNotMatch(before.latex, /times/);
+    await new Promise(resolve => w.setTimeout(resolve, 65));
+    const after = bridge.snapshot();
+    assert.equal(after.formattingDelay, 0);
+    assert.equal(after.pendingInput, false);
+    assert.match(after.latex, /times/);
+    assert.equal(messages.find(({type}) => type === 'native-input-settled')?.latex, after.latex);
+  } finally { dom.window.close(); }
+});
 
 test('nested fraction editing, cursor selection, and undo keep rendered math', async () => {
   const {dom, field, bridge} = await editor();
@@ -92,6 +361,17 @@ test('nested fraction editing, cursor selection, and undo keep rendered math', a
   } finally { dom.window.close(); }
 });
 
+test('recovering a lost source reply preserves newer native edits', async () => {
+  const {dom, bridge} = await editor();
+  try {
+    bridge.setSource('x', 1);
+    bridge.command('insert', '+1');
+    assert.equal(bridge.setSource('x', 1, true).latex, 'x+1');
+    assert.equal(bridge.setSource('x', 0, true).latex, 'x+1');
+    assert.equal(bridge.setSource('y', 2, true).latex, 'y');
+  } finally { dom.window.close(); }
+});
+
 test('source import preserves unsupported source and plain function meanings', async () => {
   const {dom, field, bridge} = await editor();
   try {
@@ -102,8 +382,26 @@ test('source import preserves unsupported source and plain function meanings', a
     assert.match(bridge.snapshot().latex, /\\sin/);
     const unsupported = '\\unknowncommand{x}';
     assert.equal(bridge.setSource(unsupported,3).latex,unsupported);
+    assert.equal(bridge.snapshot().sourceReadOnly, true);
     assert.equal(field.readOnly,true);
     assert.equal(bridge.command('insert','2').latex,unsupported);
+  } finally { dom.window.close(); }
+});
+
+test('canceling Open preserves Undo for an unsupported edit', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('x', 0);
+    bridge.command('insert', '+1');
+    bridge.command('insert', '\\unknowncommand{x}');
+    assert.ok(field.errors.length > 0);
+    assert.equal(bridge.snapshot().sourceReadOnly, false);
+    assert.equal(field.readOnly, false);
+
+    bridge.setOpenPaused(true);
+    assert.equal(bridge.setOpenPaused(false), true);
+    assert.equal(field.readOnly, false);
+    assert.equal(bridge.command('command', 'undo').latex, 'x+1');
   } finally { dom.window.close(); }
 });
 
@@ -244,6 +542,19 @@ test('vertical navigation edits fraction, script, radical and matrix target slot
     bridge.command('navigate','out');
     assert.equal(bridge.snapshot().location,'公式');
     assert.equal(bridge.snapshot().edited,false);
+  } finally { dom.window.close(); }
+});
+
+test('limit operators label lower and upper scripts consistently', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    for (const operator of ['\\lim', '\\limsup', '\\liminf']) {
+      bridge.setSource(`${operator}_{x\\to0}^{n}`, 1);
+      field.position = offsetOf(field,'x');
+      assert.equal(bridge.snapshot().location,'下限', `${operator} subscript`);
+      field.position = offsetOf(field,'n');
+      assert.equal(bridge.snapshot().location,'上限', `${operator} superscript`);
+    }
   } finally { dom.window.close(); }
 });
 

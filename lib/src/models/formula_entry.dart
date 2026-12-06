@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'math_expression.dart';
+import 'math_3d_object.dart';
 
 /// A palette of distinct colors for auto-assigning to formulas.
 const List<Color> formulaPalette = [
@@ -18,6 +19,9 @@ const List<Color> formulaPalette = [
 
 /// A single formula entry with its parsed expression, color, and parameters.
 class FormulaEntry {
+  /// Stable identity for this row in saved documents.
+  final String id;
+
   /// Raw user input (e.g. "x^2", "sin(x)").
   final String rawExpression;
 
@@ -33,6 +37,15 @@ class FormulaEntry {
   /// Whether this formula row is currently included when plotting.
   final bool visible;
 
+  /// The previous 3D plot retained while this row is hidden.
+  final Object3D? hiddenPlot3D;
+
+  /// Optional lower/upper x-domain expressions, stored exactly as entered.
+  final String? domainStartExpression;
+  final String? domainEndExpression;
+  final bool includeDomainStart;
+  final bool includeDomainEnd;
+
   /// Current parameter values (only relevant if [parsed] has parameters).
   final Map<String, double> parameterValues;
 
@@ -46,11 +59,17 @@ class FormulaEntry {
   final String? identity;
 
   const FormulaEntry({
+    this.id = '',
     required this.rawExpression,
     this.parsed,
     this.color = Colors.blue,
     this.autoColor = true,
     this.visible = true,
+    this.hiddenPlot3D,
+    this.domainStartExpression,
+    this.domainEndExpression,
+    this.includeDomainStart = true,
+    this.includeDomainEnd = true,
     this.parameterValues = const {},
     this.domainMin,
     this.domainMax,
@@ -67,12 +86,21 @@ class FormulaEntry {
   /// clears the old parse so the two values cannot silently get out of sync.
   /// Set [clearParsed] to clear the parse without changing the raw expression.
   FormulaEntry copyWith({
+    String? id,
     String? rawExpression,
     MathExpression? parsed,
     bool clearParsed = false,
     Color? color,
     bool? autoColor,
     bool? visible,
+    Object3D? hiddenPlot3D,
+    bool clearHiddenPlot3D = false,
+    String? domainStartExpression,
+    bool clearDomainStartExpression = false,
+    String? domainEndExpression,
+    bool clearDomainEndExpression = false,
+    bool? includeDomainStart,
+    bool? includeDomainEnd,
     Map<String, double>? parameterValues,
     double? domainMin,
     double? domainMax,
@@ -85,6 +113,7 @@ class FormulaEntry {
     String? identity,
   }) {
     return FormulaEntry(
+      id: id ?? this.id,
       rawExpression: rawExpression ?? this.rawExpression,
       parsed: clearParsed
           ? null
@@ -95,6 +124,17 @@ class FormulaEntry {
       color: color ?? this.color,
       autoColor: autoColor ?? this.autoColor,
       visible: visible ?? this.visible,
+      hiddenPlot3D: clearHiddenPlot3D
+          ? null
+          : hiddenPlot3D ?? this.hiddenPlot3D,
+      domainStartExpression: clearDomainStartExpression
+          ? null
+          : domainStartExpression ?? this.domainStartExpression,
+      domainEndExpression: clearDomainEndExpression
+          ? null
+          : domainEndExpression ?? this.domainEndExpression,
+      includeDomainStart: includeDomainStart ?? this.includeDomainStart,
+      includeDomainEnd: includeDomainEnd ?? this.includeDomainEnd,
       parameterValues: parameterValues ?? this.parameterValues,
       domainMin: clearDomainMin ? null : domainMin ?? this.domainMin,
       domainMax: clearDomainMax ? null : domainMax ?? this.domainMax,
@@ -110,12 +150,22 @@ class FormulaEntry {
       rawExpression.isNotEmpty && parsed != null && parsed!.isValid;
 }
 
-/// Assign the next auto-color from the palette, skipping [usedColors].
-/// Cycles through the palette if all colors are used.
-Color nextFormulaColor(Set<Color> usedColors) {
+/// Assign the first unused palette color until [cycleStarted], then advance
+/// after [lastAutoColor].
+Color nextFormulaColor(
+  Set<Color> usedColors, {
+  Color? lastAutoColor,
+  bool cycleStarted = false,
+}) {
+  final lastIndex = lastAutoColor == null
+      ? -1
+      : formulaPalette.indexOf(lastAutoColor);
+  if (cycleStarted && lastIndex >= 0) {
+    return formulaPalette[(lastIndex + 1) % formulaPalette.length];
+  }
+
   for (final c in formulaPalette) {
     if (!usedColors.contains(c)) return c;
   }
-  // All colors used — cycle from start
-  return formulaPalette[usedColors.length % formulaPalette.length];
+  return formulaPalette.first;
 }

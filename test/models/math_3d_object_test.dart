@@ -33,6 +33,18 @@ void main() {
       expect(a.distanceTo(b), closeTo(3.741657, 1e-5));
     });
 
+    test('distanceTo handles extreme and subnormal distances', () {
+      expect(Point3D.origin.distanceTo(const Point3D(1e155, 0, 0)), 1e155);
+      expect(
+        Point3D.origin.distanceTo(const Point3D(double.minPositive, 0, 0)),
+        double.minPositive,
+      );
+      expect(
+        Point3D.origin.distanceTo(const Point3D(1.5e308, 1.5e308, 0)),
+        double.infinity,
+      );
+    });
+
     test('midpoint calculates correct center between two points', () {
       final a = Point3D(0, 0, 0);
       final b = Point3D(2, 4, 6);
@@ -40,6 +52,20 @@ void main() {
       expect(m.x, closeTo(1, 1e-10));
       expect(m.y, closeTo(2, 1e-10));
       expect(m.z, closeTo(3, 1e-10));
+    });
+
+    test('midpoint preserves finite extremes and subnormal coordinates', () {
+      const tiny = 5e-324;
+      const a = Point3D(1e308, -1e308, tiny);
+      const b = Point3D(1.1e308, -1.1e308, tiny);
+      final midpoint = a.midpoint(b);
+      expect(midpoint.x, closeTo(1.05e308, 1e293));
+      expect(midpoint.y, closeTo(-1.05e308, 1e293));
+      expect(midpoint.z, tiny);
+      expect(
+        const Point3D(1e308, 0, 0).midpoint(const Point3D(-1e308, 0, 0)).x,
+        0,
+      );
     });
 
     test('equality works by value', () {
@@ -54,6 +80,24 @@ void main() {
       expect(Vector3D(1, 2, 3).magnitude, closeTo(3.741657, 1e-5));
     });
 
+    test('magnitude avoids overflow for large finite vectors', () {
+      expect(
+        Vector3D(1e200, 1e200, 0).magnitude,
+        closeTo(1.4142135623730951e200, 1e185),
+      );
+    });
+
+    test('magnitude preserves the norm of subnormal finite vectors', () {
+      expect(
+        Vector3D(
+          double.minPositive,
+          double.minPositive,
+          double.minPositive,
+        ).magnitude,
+        double.minPositive * 2,
+      );
+    });
+
     test('normalized returns unit vector', () {
       final v = Vector3D(3, 0, 0);
       final n = v.normalized();
@@ -61,6 +105,33 @@ void main() {
       expect(n.y, closeTo(0, 1e-10));
       expect(n.z, closeTo(0, 1e-10));
       expect(n.magnitude, closeTo(1, 1e-10));
+    });
+
+    test('normalized preserves direction across finite scales', () {
+      for (final scale in [1e-16, 1e-300, 1e300]) {
+        final n = Vector3D(scale, -scale, 0).normalized();
+        expect(n.x, closeTo(0.7071067811865476, 1e-10));
+        expect(n.y, closeTo(-0.7071067811865476, 1e-10));
+        expect(n.z, 0);
+        expect(n.magnitude, closeTo(1, 1e-10));
+      }
+    });
+
+    test('normalized preserves direction when components are infinite', () {
+      final xDirection = Vector3D(double.infinity, 0, 0).normalized();
+      expect(xDirection.x, 1);
+      expect(xDirection.y, 0);
+      expect(xDirection.z, 0);
+
+      final diagonal = Vector3D(
+        double.infinity,
+        double.negativeInfinity,
+        5,
+      ).normalized();
+      expect(diagonal.x, closeTo(0.7071067811865476, 1e-10));
+      expect(diagonal.y, closeTo(-0.7071067811865476, 1e-10));
+      expect(diagonal.z, 0);
+      expect(diagonal.magnitude, closeTo(1, 1e-10));
     });
 
     test('normalized handles zero vector gracefully', () {
@@ -137,6 +208,28 @@ void main() {
       );
     });
 
+    test('rejects finite bounds whose span overflows before sampling', () {
+      for (final overflowX in [true, false]) {
+        var sampled = false;
+        expect(
+          () => SurfaceMesh.fromFunction(
+            xMin: overflowX ? -1e308 : -1,
+            xMax: overflowX ? 1e308 : 1,
+            yMin: overflowX ? -1 : -1e308,
+            yMax: overflowX ? 1 : 1e308,
+            gridX: 2,
+            gridY: 2,
+            f: (x, y) {
+              sampled = true;
+              return 0;
+            },
+          ),
+          throwsArgumentError,
+        );
+        expect(sampled, isFalse);
+      }
+    });
+
     test('creates grid mesh for z = f(x,y) function', () {
       final mesh = SurfaceMesh.fromFunction(
         xMin: -1,
@@ -172,6 +265,28 @@ void main() {
       }
     });
 
+    test(
+      'preserves normals when edge components have very different scales',
+      () {
+        final mesh = SurfaceMesh.fromFunction(
+          xMin: 0,
+          xMax: 1e-200,
+          yMin: 0,
+          yMax: 1e-200,
+          gridX: 1,
+          gridY: 1,
+          f: (x, y) => x == 0 && y == 0 ? 0 : 1e155,
+        );
+
+        final normal = mesh.normals.first;
+        expect(
+          normal.x.isFinite && normal.y.isFinite && normal.z.isFinite,
+          isTrue,
+        );
+        expect(normal.magnitude, closeTo(1, 1e-10));
+      },
+    );
+
     test('computes bounding box', () {
       final mesh = SurfaceMesh.fromFunction(
         xMin: -2,
@@ -186,6 +301,24 @@ void main() {
       expect(mesh.boundingBoxMax.x, closeTo(2, 1e-10));
       expect(mesh.boundingBoxMin.y, closeTo(-3, 1e-10));
       expect(mesh.boundingBoxMax.y, closeTo(3, 1e-10));
+    });
+
+    test('samples declared endpoints when a grid step underflows', () {
+      final endpoint = double.minPositive;
+      final mesh = SurfaceMesh.fromFunction(
+        xMin: 0,
+        xMax: endpoint,
+        yMin: 0,
+        yMax: endpoint,
+        gridX: 2,
+        gridY: 2,
+        f: (x, y) => 0,
+      );
+
+      expect(mesh.vertices.map((vertex) => vertex.x), contains(endpoint));
+      expect(mesh.vertices.map((vertex) => vertex.y), contains(endpoint));
+      expect(mesh.boundingBoxMax.x, endpoint);
+      expect(mesh.boundingBoxMax.y, endpoint);
     });
   });
 }

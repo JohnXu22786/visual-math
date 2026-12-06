@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
-import '../models/math_local_analysis.dart';
+import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
+import '../models/math_local_analysis.dart'
+    show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
 
 /// Callback types for canvas → parent communication.
@@ -116,8 +118,30 @@ class MathCanvasState extends State<MathCanvas> {
   Offset? _lastFocalPoint;
   double? _lastScale;
   bool _isReady = false;
+  bool _showZeros = false;
+  bool _showExtrema = false;
+
+  bool get showAxes => _showAxes;
+  bool get showGrid => _showGrid;
+  bool get showZeros => _showZeros;
+  bool get showExtrema => _showExtrema;
+
+  void setDisplaySettings({
+    required bool showAxes,
+    required bool showGrid,
+    required bool showZeros,
+    required bool showExtrema,
+  }) {
+    setState(() {
+      _showAxes = showAxes;
+      _showGrid = showGrid;
+      _showZeros = showZeros;
+      _showExtrema = showExtrema;
+    });
+  }
 
   // Widget size
+  bool _hasCanvasDimensions = false;
   double _canvasWidth = 1;
   double _canvasHeight = 1;
 
@@ -142,6 +166,9 @@ class MathCanvasState extends State<MathCanvas> {
           _formulaCurves.add(
             _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
           );
+          widget.onCoordinateUpdate?.call(curvePoints);
+        } else {
+          widget.onError?.call(expr.parseError ?? '表达式错误');
         }
       }
       if (!_isReady) {
@@ -166,9 +193,11 @@ class MathCanvasState extends State<MathCanvas> {
       _formulaCurves
         ..clear()
         ..addAll(
-          formulas.map(
-            (f) => _FormulaCurve(formula: f, polylines: _sampleCurve(f)),
-          ),
+          formulas
+              .where((formula) => formula.visible)
+              .map(
+                (f) => _FormulaCurve(formula: f, polylines: _sampleCurve(f)),
+              ),
         );
       _characteristicPoints = _findCharacteristicPoints();
     });
@@ -254,7 +283,7 @@ class MathCanvasState extends State<MathCanvas> {
       _characteristicPoints = _findCharacteristicPoints();
     });
     widget.onCoordinateUpdate?.call(curvePoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
+    _notifyViewportChange();
   }
 
   /// Fit the plotted formulas into the current canvas.
@@ -297,27 +326,64 @@ class MathCanvasState extends State<MathCanvas> {
 
     final aspectRatio = _canvasWidth / _canvasHeight;
     const padding = 1.1;
-    final xRange = dart_math
+    var xRange = dart_math
         .max(
           dart_math.max(xMax - xMin, (yMax - yMin) * aspectRatio) * padding,
           0.1,
         )
         .toDouble();
-    final yRange = xRange / aspectRatio;
-    final centerX = (xMin + xMax) / 2;
-    final centerY = (yMin + yMax) / 2;
+    double midpoint(double min, double max) => min.isNegative == max.isNegative
+        ? min + (max - min) / 2
+        : (min + max) / 2;
+
+    final centerX = midpoint(xMin, xMax);
+    final centerY = midpoint(yMin, yMax);
+    // The requested range can be too small to move either bound away from a
+    // large center after floating-point rounding.
+    const precisionMargin = 7.105427357601002e-15;
+    final precisionMarginX = centerX.abs() * precisionMargin;
+    final precisionMarginY = centerY.abs() * precisionMargin * aspectRatio;
+    if (precisionMarginX.isFinite && precisionMarginY.isFinite) {
+      xRange = dart_math.max(
+        xRange,
+        dart_math.max(precisionMarginX, precisionMarginY),
+      );
+    }
+    var fittedXMin = centerX - xRange / 2;
+    var fittedXMax = centerX + xRange / 2;
+    var fittedYRange = xRange / aspectRatio;
+    var fittedYMin = centerY - fittedYRange / 2;
+    var fittedYMax = centerY + fittedYRange / 2;
+    while (!fittedXMin.isFinite ||
+        !fittedXMax.isFinite ||
+        fittedXMax <= fittedXMin ||
+        !fittedYMin.isFinite ||
+        !fittedYMax.isFinite ||
+        fittedYMax <= fittedYMin) {
+      final expandedRange = xRange * 2;
+      if (!expandedRange.isFinite || expandedRange <= xRange) {
+        await resetView();
+        return;
+      }
+      xRange = expandedRange;
+      fittedXMin = centerX - xRange / 2;
+      fittedXMax = centerX + xRange / 2;
+      fittedYRange = xRange / aspectRatio;
+      fittedYMin = centerY - fittedYRange / 2;
+      fittedYMax = centerY + fittedYRange / 2;
+    }
     setState(() {
-      _xMin = centerX - xRange / 2;
-      _yMin = centerY - yRange / 2;
-      _xMax = centerX + xRange / 2;
-      _yMax = centerY + yRange / 2;
+      _xMin = fittedXMin;
+      _yMin = fittedYMin;
+      _xMax = fittedXMax;
+      _yMax = fittedYMax;
       _formulaCurves
         ..clear()
         ..addAll(fittedCurves);
       _resampleAll();
     });
     widget.onCoordinateUpdate?.call(curvePoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
+    _notifyViewportChange();
   }
 
   /// Zoom toward the canvas center by one toolbar step.
@@ -334,25 +400,75 @@ class MathCanvasState extends State<MathCanvas> {
       return;
     }
     final point = focalPoint ?? Offset(_canvasWidth / 2, _canvasHeight / 2);
-    final fx = _screenToMathX(point.dx);
-    final fy = _screenToMathY(point.dy);
-    final oldXRange = _xMax - _xMin;
-    final (oldYMin, oldYMax) = _effectiveYBounds();
-    final newXRange = oldXRange * factor;
-    final newYRange = (oldYMax - oldYMin) * factor;
-
-    setState(() {
-      _xMin = fx - (fx - _xMin) * factor;
-      _xMax = _xMin + newXRange;
-      _yMin = fy - (fy - oldYMin) * factor;
-      _yMax = _yMin + newYRange;
-      _resampleAll();
-    });
+    if (!_applyZoom(factor, point, point)) return;
+    setState(_resampleAll);
     widget.onCoordinateUpdate?.call(curvePoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
+    _notifyViewportChange();
   }
 
-  /// Set the viewport to specific bounds.
+  // Keep enough precision in both axes for later zoom-out operations to
+  // increase the range, even when the viewport is far from the origin.
+  bool _applyZoom(double factor, Offset previousPoint, Offset point) {
+    if (!factor.isFinite ||
+        factor <= 0 ||
+        _canvasWidth <= 0 ||
+        _canvasHeight <= 0) {
+      return false;
+    }
+    final fx = _screenToMathX(previousPoint.dx);
+    final fy = _screenToMathY(previousPoint.dy);
+    final oldRange = _xMax - _xMin;
+    final (oldYMin, oldYMax) = _effectiveYBounds();
+    final aspect = _canvasWidth / _canvasHeight;
+    const precisionMargin = 7.105427357601002e-15;
+    final minimumRange = dart_math.max(
+      double.minPositive * 32 * dart_math.max(1, aspect),
+      dart_math.max(
+        dart_math.max(_xMin.abs(), _xMax.abs()) * precisionMargin,
+        dart_math.max(oldYMin.abs(), oldYMax.abs()) * precisionMargin * aspect,
+      ),
+    );
+    var newRange = oldRange * factor;
+    if (factor < 1) {
+      newRange = dart_math.max(newRange, dart_math.min(oldRange, minimumRange));
+    } else if (factor > 1) {
+      newRange = dart_math.max(newRange, minimumRange);
+    }
+    final newYRange = newRange / aspect;
+    final xMin = fx - point.dx / _canvasWidth * newRange;
+    final xMax = xMin + newRange;
+    final yMin = fy - (1 - point.dy / _canvasHeight) * newYRange;
+    final yMax = yMin + newYRange;
+    if (!xMin.isFinite ||
+        !xMax.isFinite ||
+        !yMin.isFinite ||
+        !yMax.isFinite ||
+        xMax <= xMin ||
+        yMax <= yMin ||
+        !(xMax - xMin).isFinite ||
+        !(yMax - yMin).isFinite)
+      return false;
+    final (visibleMin, visibleMax) = _visibleYBounds(
+      xMin,
+      yMin,
+      xMax,
+      yMax,
+      _canvasWidth,
+      _canvasHeight,
+    );
+    if (visibleMax <= visibleMin) return false;
+    _xMin = xMin;
+    _xMax = xMax;
+    _yMin = yMin;
+    _yMax = yMax;
+    return true;
+  }
+
+  /// Set the horizontal bounds and vertical center of the viewport.
+  ///
+  /// The visible vertical range is adjusted to the canvas aspect ratio so
+  /// that both axes use the same scale. Before layout, the requested bounds
+  /// are reported until the canvas dimensions are known.
   Future<void> setViewport(
     double xMin,
     double yMin,
@@ -369,6 +485,32 @@ class MathCanvasState extends State<MathCanvas> {
         !(yMax - yMin).isFinite) {
       return;
     }
+    if (_hasCanvasDimensions && _canvasWidth > 0 && _canvasHeight > 0) {
+      final aspect = _canvasWidth / _canvasHeight;
+      final yCenter = yMin + (yMax - yMin) / 2;
+      final yRange = (xMax - xMin) / aspect;
+      if (yCenter - yRange / 2 >= yCenter + yRange / 2) {
+        // Expand the horizontal range when the requested vertical center
+        // cannot represent an aspect-corrected span at the requested scale.
+        final minimumRange = dart_math.max(
+          double.minPositive * 32 * dart_math.max(1, aspect),
+          dart_math.max(yMin.abs(), yMax.abs()) *
+              7.105427357601002e-15 *
+              aspect,
+        );
+        final xCenter = xMin + (xMax - xMin) / 2;
+        final adjustedMin = xCenter - minimumRange / 2;
+        final adjustedMax = xCenter + minimumRange / 2;
+        if (!adjustedMin.isFinite ||
+            !adjustedMax.isFinite ||
+            adjustedMax <= adjustedMin ||
+            !(adjustedMax - adjustedMin).isFinite) {
+          return;
+        }
+        xMin = adjustedMin;
+        xMax = adjustedMax;
+      }
+    }
     setState(() {
       _xMin = xMin;
       _yMin = yMin;
@@ -383,12 +525,22 @@ class MathCanvasState extends State<MathCanvas> {
       _characteristicPoints = _findCharacteristicPoints();
     });
     widget.onCoordinateUpdate?.call(curvePoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
+    _notifyViewportChange();
   }
 
-  /// Get the current viewport bounds.
-  (double xMin, double yMin, double xMax, double yMax) get viewport =>
-      (_xMin, _yMin, _xMax, _yMax);
+  /// Vertical center in math coordinates, independent of canvas dimensions.
+  double get viewportCenterY => _yMin + (_yMax - _yMin) / 2;
+
+  /// Get the visible viewport bounds in math coordinates.
+  (double xMin, double yMin, double xMax, double yMax) get viewport {
+    final (yMin, yMax) = _effectiveYBounds();
+    return (_xMin, yMin, _xMax, yMax);
+  }
+
+  void _notifyViewportChange() {
+    final (xMin, yMin, xMax, yMax) = viewport;
+    widget.onViewportChange?.call(xMin, yMin, xMax, yMax);
+  }
 
   /// Get visible graph bounds, including the aspect-ratio-adjusted y range.
   (double xMin, double yMin, double xMax, double yMax) get visibleBounds {
@@ -399,6 +551,625 @@ class MathCanvasState extends State<MathCanvas> {
   /// Get all current curve points (from all formulas).
   List<Map<String, double>> get curvePoints =>
       _formulaCurves.expand((fc) => fc.polylines.expand((pl) => pl)).toList();
+
+  /// Get the sampled line segments for each formula.
+  List<List<Map<String, double>>> get curveSegments => [
+    for (final formula in _formulaCurves)
+      for (final segment in formula.polylines) segment,
+  ];
+
+  // ==================================================================
+  // Build helpers for painter
+  // ==================================================================
+
+  /// Flatten all formula polylines into a list for the painter.
+  List<List<Map<String, double>>> _buildCurvesList() {
+    final result = <List<Map<String, double>>>[];
+    for (final fc in _formulaCurves) {
+      for (final poly in fc.polylines) {
+        if (poly.length >= 2) result.add(poly);
+      }
+    }
+    return result;
+  }
+
+  /// Build a parallel list of colors matching [_buildCurvesList].
+  List<Color> _buildColorsList() {
+    final result = <Color>[];
+    for (final fc in _formulaCurves) {
+      for (final poly in fc.polylines) {
+        if (poly.length >= 2) result.add(fc.formula.color);
+      }
+    }
+    return result;
+  }
+
+  List<(double, double, Color)> _buildCharacteristicPoints() {
+    if (!_showZeros && !_showExtrema) return const [];
+    final result = <(double, double, Color)>[];
+    for (final curve in _formulaCurves) {
+      if (curve.formula.parsed?.type != MathExpressionType.explicit) continue;
+      final expression = _expressionWithCurrentParameters(curve.formula);
+      final factors = MathExpressionParser.touchingRootFactors(
+        expression.normalizedExpression,
+        variables: {'x', ...expression.parameters},
+      );
+      final powerBases = <double Function(double)>[];
+      for (final factor in factors) {
+        final base = MathExpression.fromInput(factor)
+            .withParameters(expression.parameterValues);
+        if (base.isValid) powerBases.add(base.evaluator);
+      }
+      for (final points in curve.polylines) {
+        final touchingZeros = <double>[];
+        for (var i = 1; i < points.length; i++) {
+          final p0 = points[i - 1];
+          final p1 = points[i];
+          final x0 = p0['x']!;
+          final y0 = p0['y']!;
+          final x1 = p1['x']!;
+          final y1 = p1['y']!;
+          if (_showZeros && (y0 == 0 || y1 == 0 || y0.sign != y1.sign)) {
+            final t = y1 == y0 ? 0.0 : (-y0 / (y1 - y0)).clamp(0.0, 1.0);
+            result.add((x0 + (x1 - x0) * t, 0, curve.formula.color));
+          }
+          if (_showZeros && i + 1 < points.length) {
+            final p2 = points[i + 1];
+            final y2 = p2['y']!;
+            // A touching root is a local minimum of |f| with no sign change.
+            if (y0 != 0 &&
+                y1 != 0 &&
+                y2 != 0 &&
+                y0.sign == y1.sign &&
+                y1.sign == y2.sign &&
+                y1.abs() <= y0.abs() &&
+                y1.abs() <= y2.abs() &&
+                (y1.abs() < y0.abs() || y1.abs() < y2.abs())) {
+              try {
+                final evaluate = expression.evaluator;
+                var left = x0;
+                var right = p2['x']!;
+                for (var step = 0; step < 256; step++) {
+                  final a = left + (right - left) / 3;
+                  final b = right - (right - left) / 3;
+                  final ya = evaluate(a).abs();
+                  final yb = evaluate(b).abs();
+                  if (!ya.isFinite || !yb.isFinite) break;
+                  if (ya < yb) {
+                    right = b;
+                  } else {
+                    left = a;
+                  }
+                }
+                var x = x0 <= 0 && p2['x']! >= 0 && evaluate(0) == 0
+                    ? 0.0
+                    : (left + right) / 2;
+                final residual = evaluate(x).abs();
+                var baseCrosses = false;
+                if (residual.isFinite) {
+                  for (final powerBase in powerBases) {
+                    var lo = x0;
+                    var hi = p2['x']!;
+                    var a = powerBase(lo);
+                    final b = powerBase(hi);
+                    if (!a.isFinite ||
+                        !b.isFinite ||
+                        (a != 0 && b != 0 && a.sign == b.sign))
+                      continue;
+                    if (a == 0) {
+                      x = lo;
+                    } else if (b == 0) {
+                      x = hi;
+                    } else {
+                      for (var step = 0; step < 100; step++) {
+                        final mid = lo + (hi - lo) / 2;
+                        if (mid == lo || mid == hi) break;
+                        final value = powerBase(mid);
+                        if (!value.isFinite)
+                          throw const FormatException('Invalid root probe');
+                        if (value == 0) {
+                          lo = hi = mid;
+                          break;
+                        }
+                        if (value.sign == a.sign) {
+                          lo = mid;
+                          a = value;
+                        } else {
+                          hi = mid;
+                        }
+                      }
+                      x = lo + (hi - lo) / 2;
+                    }
+                    baseCrosses = true;
+                    if (touchingZeros.every(
+                      (previous) =>
+                          (x - previous).abs() > (x1 - x0).abs() * 1e-6,
+                    )) {
+                      result.add((x, 0, curve.formula.color));
+                      touchingZeros.add(x);
+                    }
+                  }
+                }
+                if (residual == 0 &&
+                    !baseCrosses &&
+                    touchingZeros.every(
+                      (previous) =>
+                          (x - previous).abs() > (x1 - x0).abs() * 1e-6,
+                    )) {
+                  result.add((x, 0, curve.formula.color));
+                  touchingZeros.add(x);
+                }
+              } catch (_) {
+                // An invalid probe leaves this extremum uncertain.
+              }
+            }
+          }
+          if (_showExtrema && i + 1 < points.length) {
+            final y2 = points[i + 1]['y']!;
+            if ((y0 < y1 && y1 > y2) || (y0 > y1 && y1 < y2)) {
+              result.add((x1, y1, curve.formula.color));
+            }
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  // ==================================================================
+  // Internal: expression handling
+  // ==================================================================
+
+  /// How much extra to sample beyond the visible viewport, as a fraction
+  /// of the viewport range on each side.
+  ///
+  /// A value of 1.0 means we sample 100% beyond each edge, so the total
+  /// sampled range is 3× the viewport width. This ensures that during
+  /// pan gestures the curves remain fully visible without requiring a
+  /// costly resample on every frame.
+  ///
+  /// Tuned to cover one full canvas-width of finger travel before the
+  /// edge of the sampled data is reached (pan is 1:1 with the finger),
+  /// which comfortably accommodates normal interaction.
+  static const double _renderMarginScale = 1.0;
+
+  double _adjacentFloat(double value, {required bool upward}) {
+    if (!value.isFinite) return value;
+    if (value == 0) return upward ? double.minPositive : -double.minPositive;
+    final data = ByteData(8)..setFloat64(0, value, Endian.big);
+    var bits = data.getUint64(0, Endian.big);
+    if ((value > 0) == upward) {
+      bits++;
+    } else {
+      bits--;
+    }
+    data.setUint64(0, bits, Endian.big);
+    return data.getFloat64(0, Endian.big);
+  }
+
+  double _floatSpacing(double value) {
+    final absolute = value.abs();
+    final next = _adjacentFloat(absolute, upward: true);
+    return next.isFinite
+        ? next - absolute
+        : absolute - _adjacentFloat(absolute, upward: false);
+  }
+
+  Map<String, double> _currentParameterValues(FormulaEntry formula) => {
+    ...formula.parsed!.parameterValues,
+    ...formula.parameterValues,
+  };
+
+  MathExpression _expressionWithCurrentParameters(FormulaEntry formula) {
+    var parsed = formula.parsed!;
+    final parameterValues = _currentParameterValues(formula);
+    if (parsed.parameters.any(
+      (name) => parameterValues[name] != parsed.parameterValues[name],
+    )) {
+      parsed = parsed.withParameters(parameterValues);
+    }
+    return parsed;
+  }
+
+  /// Sample a formula at the current viewport, optionally extending it by
+  /// [_renderMarginScale] on each side for smooth drag rendering.
+  ///
+  /// For explicit functions this returns a single polyline; for implicit
+  /// equations it returns many short contour segments (marching squares).
+  List<List<Map<String, double>>> _sampleCurve(
+    FormulaEntry formula, {
+    bool includePanMargin = true,
+  }) {
+    if (!formula.isValid) return [];
+    final parameterValues = _currentParameterValues(formula);
+    final parsed = _expressionWithCurrentParameters(formula);
+    final marginScale = includePanMargin ? _renderMarginScale : 0.0;
+    final marginX = (_xMax - _xMin) * marginScale;
+    final domainStartExpression =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.domainStartExpression
+        : (formula.domainMinExpression.isNotEmpty
+              ? formula.domainMinExpression
+              : null);
+    final domainEndExpression =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.domainEndExpression
+        : (formula.domainMaxExpression.isNotEmpty
+              ? formula.domainMaxExpression
+              : null);
+    final domainStart = domainStartExpression == null
+        ? formula.domainMin
+        : _resolveDomainValue(domainStartExpression, parameterValues);
+    final domainEnd = domainEndExpression == null
+        ? formula.domainMax
+        : _resolveDomainValue(domainEndExpression, parameterValues);
+    final includeDomainStart =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainStart
+        : formula.includeDomainMin;
+    final includeDomainEnd =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainEnd
+        : formula.includeDomainMax;
+    if ((domainStartExpression?.trim().isNotEmpty == true &&
+            domainStart == null) ||
+        (domainEndExpression?.trim().isNotEmpty == true && domainEnd == null)) {
+      return [];
+    }
+    var sampleMin = dart_math.max(
+      _xMin - marginX,
+      domainStart ?? double.negativeInfinity,
+    );
+    var sampleMax = dart_math.min(
+      _xMax + marginX,
+      domainEnd ?? double.infinity,
+    );
+    if (sampleMin >= sampleMax) return [];
+    if (parsed.type == MathExpressionType.implicit) {
+      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
+      final marginY = (effectiveYMax - effectiveYMin) * marginScale;
+      // Contour segments — each is a short line across one grid cell.
+      // Extend bounds and proportionally increase grid cells so that
+      // contour detail remains consistent across the visible area.
+      final scale = 1.0 + 2.0 * marginScale;
+      final contours = parsed.sampleContourSegments(
+        xMin: sampleMin,
+        xMax: sampleMax,
+        yMin: effectiveYMin - marginY,
+        yMax: effectiveYMax + marginY,
+        gridX: (80 * scale).round().clamp(80, 200),
+        gridY: (80 * scale).round().clamp(80, 200),
+      );
+      return [
+        for (final segment in contours)
+          if (_clipContourSegment(
+                segment,
+                domainStart: domainStart,
+                domainEnd: domainEnd,
+                includeStart: includeDomainStart,
+                includeEnd: includeDomainEnd,
+              )
+              case final clipped?)
+            clipped,
+      ];
+    }
+    if (!(sampleMax - sampleMin).isFinite) {
+      // The pan margin can make two individually finite endpoints whose
+      // difference overflows. Explicit sampling rejects that range, so use
+      // the visible viewport bounds in this case.
+      sampleMin = dart_math.max(_xMin, domainStart ?? double.negativeInfinity);
+      sampleMax = dart_math.min(_xMax, domainEnd ?? double.infinity);
+      if (sampleMin >= sampleMax) return [];
+    }
+    // Sample well beyond viewport bounds to ensure curves reach the
+    // canvas edges during pan/zoom without visible holes in the graph.
+    // With _renderMarginScale=1.0, this yields scalePoints=3.0 (3× points).
+    final scalePoints = 1.0 + 2.0 * marginScale;
+    final segments = parsed.samplePointSegments(
+      xMin: sampleMin,
+      xMax: sampleMax,
+      numPoints: (300 * scalePoints).round().clamp(300, 1200),
+    );
+    return [
+      for (final segment in segments)
+        [
+          for (final point in segment)
+            if ((domainStart == null ||
+                    point['x']! > domainStart ||
+                    (includeDomainStart && point['x'] == domainStart)) &&
+                (domainEnd == null ||
+                    point['x']! < domainEnd ||
+                    (includeDomainEnd && point['x'] == domainEnd)))
+              point,
+        ],
+    ];
+  }
+
+  List<Map<String, double>>? _clipContourSegment(
+    List<Map<String, double>> segment, {
+    required double? domainStart,
+    required double? domainEnd,
+    required bool includeStart,
+    required bool includeEnd,
+  }) {
+    if (segment.length < 2) return null;
+    final first = segment.first;
+    final last = segment.last;
+    final x0 = first['x']!;
+    final dx = last['x']! - x0;
+    if (dx == 0) {
+      if (domainStart != null &&
+          (x0 < domainStart || (!includeStart && x0 == domainStart))) {
+        return null;
+      }
+      if (domainEnd != null &&
+          (x0 > domainEnd || (!includeEnd && x0 == domainEnd))) {
+        return null;
+      }
+      return [first, last];
+    }
+
+    var startT = 0.0;
+    var endT = 1.0;
+    if (domainStart != null) {
+      final t = (domainStart - x0) / dx;
+      if (dx > 0) {
+        startT = dart_math.max(startT, t);
+        if (!includeStart && t >= 0 && t <= 1) {
+          startT = dart_math.max(startT, t + 1e-9);
+        }
+      } else {
+        endT = dart_math.min(endT, t);
+        if (!includeStart && t >= 0 && t <= 1) {
+          endT = dart_math.min(endT, t - 1e-9);
+        }
+      }
+    }
+    if (domainEnd != null) {
+      final t = (domainEnd - x0) / dx;
+      if (dx > 0) {
+        endT = dart_math.min(endT, t);
+        if (!includeEnd && t >= 0 && t <= 1) {
+          endT = dart_math.min(endT, t - 1e-9);
+        }
+      } else {
+        startT = dart_math.max(startT, t);
+        if (!includeEnd && t >= 0 && t <= 1) {
+          startT = dart_math.max(startT, t + 1e-9);
+        }
+      }
+    }
+    if (startT >= endT) return null;
+
+    Map<String, double> interpolate(double t) => {
+      'x': x0 + dx * t,
+      'y': first['y']! + (last['y']! - first['y']!) * t,
+    };
+    final clipped = [interpolate(startT), interpolate(endT)];
+    for (final point in clipped) {
+      final x = point['x']!;
+      double? strictBoundary;
+      if (!includeStart && domainStart != null && x <= domainStart) {
+        strictBoundary = _adjacentFloat(domainStart, upward: true);
+      } else if (!includeEnd && domainEnd != null && x >= domainEnd) {
+        strictBoundary = _adjacentFloat(domainEnd, upward: false);
+      }
+      if (strictBoundary != null) {
+        if (!strictBoundary.isFinite ||
+            (domainStart != null && strictBoundary <= domainStart) ||
+            (domainEnd != null && strictBoundary >= domainEnd)) {
+          return null;
+        }
+        final t = (strictBoundary - x0) / dx;
+        if (t < 0 || t > 1) return null;
+        point['x'] = strictBoundary;
+        point['y'] = first['y']! + (last['y']! - first['y']!) * t;
+      }
+    }
+    if ((dx > 0 && clipped.first['x']! >= clipped.last['x']!) ||
+        (dx < 0 && clipped.first['x']! <= clipped.last['x']!)) {
+      return null;
+    }
+    return clipped;
+  }
+
+  double? _resolveDomainValue(String? source, Map<String, double> parameters) {
+    return MathExpression.resolveDomainBound(source, parameters);
+  }
+
+  // ==================================================================
+  // Gesture handling (pan + zoom)
+  // ==================================================================
+
+  void _onScaleStart(ScaleStartDetails details) {
+    _lastFocalPoint = details.localFocalPoint;
+    _lastScale = 1.0;
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails details) {
+    final focalPoint = details.localFocalPoint;
+    final scale = details.scale;
+    var nextFocalPoint = focalPoint;
+
+    if (details.pointerCount == 1) {
+      // Pan 1:1 — the graph tracks the finger exactly.
+      //
+      // GraphPainter renders both axes with the same pixels-per-unit
+      // scale (canvasWidth / xRange; it re-derives the y range from the
+      // viewport and canvas aspect ratio to keep units isotropic), so the
+      // viewport must shift by that same math-per-pixel amount on both
+      // axes. A plain 0.5 damping factor used to halve the movement.
+      final dx = _lastFocalPoint == null
+          ? 0.0
+          : focalPoint.dx - _lastFocalPoint!.dx;
+      final dy = _lastFocalPoint == null
+          ? 0.0
+          : focalPoint.dy - _lastFocalPoint!.dy;
+      final perPixel = (_xMax - _xMin) / _canvasWidth;
+
+      var xMin = _xMin - dx * perPixel;
+      var xMax = _xMax - dx * perPixel;
+      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
+      var yMin = effectiveYMin + dy * perPixel;
+      var yMax = effectiveYMax + dy * perPixel;
+      if (!xMin.isFinite ||
+          !xMax.isFinite ||
+          xMax <= xMin ||
+          !(xMax - xMin).isFinite) {
+        xMin = _xMin;
+        xMax = _xMax;
+      }
+      final (unchangedYMin, unchangedYMax) = _visibleYBounds(
+        xMin,
+        effectiveYMin,
+        xMax,
+        effectiveYMax,
+        _canvasWidth,
+        _canvasHeight,
+      );
+      if (unchangedYMax <= unchangedYMin) {
+        xMin = _xMin;
+        xMax = _xMax;
+      }
+      final (visibleMin, visibleMax) = _visibleYBounds(
+        xMin,
+        yMin,
+        xMax,
+        yMax,
+        _canvasWidth,
+        _canvasHeight,
+      );
+      if (!yMin.isFinite ||
+          !yMax.isFinite ||
+          yMax <= yMin ||
+          !(yMax - yMin).isFinite ||
+          visibleMax <= visibleMin) {
+        yMin = effectiveYMin;
+        yMax = effectiveYMax;
+      }
+      // Keep sub-ULP or rejected movement until each axis can move.
+      final previous = _lastFocalPoint;
+      if (previous != null) {
+        nextFocalPoint = Offset(
+          xMin == _xMin && xMax == _xMax ? previous.dx : focalPoint.dx,
+          yMin == effectiveYMin && yMax == effectiveYMax
+              ? previous.dy
+              : focalPoint.dy,
+        );
+      }
+      setState(() {
+        _xMin = xMin;
+        _xMax = xMax;
+        _yMin = yMin;
+        _yMax = yMax;
+      });
+    } else if (_lastScale != null) {
+      // Keep the math point under the previous focal point under the new one.
+      final previousFocalPoint = _lastFocalPoint ?? focalPoint;
+      final scaleChange = scale / _lastScale!;
+      final oldXMin = _xMin;
+      final oldXMax = _xMax;
+      final (oldYMin, oldYMax) = _effectiveYBounds();
+      setState(() {
+        _applyZoom(1 / scaleChange, previousFocalPoint, focalPoint);
+      });
+      final (newYMin, newYMax) = _effectiveYBounds();
+      nextFocalPoint = Offset(
+        _xMin == oldXMin && _xMax == oldXMax
+            ? previousFocalPoint.dx
+            : focalPoint.dx,
+        newYMin == oldYMin && newYMax == oldYMax
+            ? previousFocalPoint.dy
+            : focalPoint.dy,
+      );
+    }
+
+    _lastFocalPoint = nextFocalPoint;
+    _lastScale = scale;
+  }
+
+  void _onScaleEnd(ScaleEndDetails details) {
+    _lastFocalPoint = null;
+    _lastScale = null;
+    // Resample all formulas after gesture ends for smooth result
+    setState(() {
+      _resampleAll();
+    });
+    final allPoints = curvePoints;
+    widget.onCoordinateUpdate?.call(allPoints);
+    _notifyViewportChange();
+  }
+
+  /// Resample all formulas at the current viewport (updates _formulaCurves).
+  void _resampleAll() {
+    for (int i = 0; i < _formulaCurves.length; i++) {
+      _formulaCurves[i] = _FormulaCurve(
+        formula: _formulaCurves[i].formula,
+        polylines: _sampleCurve(_formulaCurves[i].formula),
+      );
+    }
+    _characteristicPoints = _findCharacteristicPoints();
+  }
+
+  Future<void> _handleViewSetting(String value) async {
+    switch (value) {
+      case 'axes':
+        setState(() => _showAxes = !_showAxes);
+        return;
+      case 'grid':
+        setState(() => _showGrid = !_showGrid);
+        return;
+      case 'standardView':
+        await resetView();
+        return;
+      case 'characteristicPoints':
+        await _openCharacteristicSettings();
+        return;
+    }
+  }
+
+  // Mouse wheel zoom
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+
+    // Scroll up zooms in; scroll down zooms out.
+    final zoomFactor = 1.0 + event.scrollDelta.dy * 0.001;
+    final clampedFactor = zoomFactor.clamp(0.1, 10.0).toDouble();
+    _zoomByRangeFactor(clampedFactor, focalPoint: event.localPosition);
+  }
+
+  // ==================================================================
+  // Coordinate conversion
+  // ==================================================================
+
+  double _screenToMathX(double screenX) {
+    return screenX / _canvasWidth * (_xMax - _xMin) + _xMin;
+  }
+
+  double _screenToMathY(double screenY) {
+    final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
+    return (1.0 - screenY / _canvasHeight) * (effectiveYMax - effectiveYMin) +
+        effectiveYMin;
+  }
+
+  /// Match the aspect-corrected vertical bounds used by [GraphPainter].
+  (double, double) _effectiveYBounds() {
+    if (!_hasCanvasDimensions || _canvasWidth <= 0 || _canvasHeight <= 0) {
+      return (_yMin, _yMax);
+    }
+    return _visibleYBounds(
+      _xMin,
+      _yMin,
+      _xMax,
+      _yMax,
+      _canvasWidth,
+      _canvasHeight,
+    );
+  }
+
+  // ==================================================================
+  // Build
+  // ==================================================================
 
   /// Numeric markers currently displayed, exposed for focused widget tests.
   List<(double x, double y, String kind, Color color)>
@@ -1075,271 +1846,6 @@ class MathCanvasState extends State<MathCanvas> {
     }
   }
 
-  // ==================================================================
-  // Build helpers for painter
-  // ==================================================================
-
-  /// Flatten all formula polylines into a list for the painter.
-  List<List<Map<String, double>>> _buildCurvesList() {
-    final result = <List<Map<String, double>>>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(poly);
-      }
-    }
-    return result;
-  }
-
-  /// Build a parallel list of colors matching [_buildCurvesList].
-  List<Color> _buildColorsList() {
-    final result = <Color>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(fc.formula.color);
-      }
-    }
-    return result;
-  }
-
-  // ==================================================================
-  // Internal: expression handling
-  // ==================================================================
-
-  /// How much extra to sample beyond the visible viewport, as a fraction
-  /// of the viewport range on each side.
-  ///
-  /// A value of 1.0 means we sample 100% beyond each edge, so the total
-  /// sampled range is 3× the viewport width. This ensures that during
-  /// pan gestures the curves remain fully visible without requiring a
-  /// costly resample on every frame.
-  ///
-  /// Tuned to cover one full canvas-width of finger travel before the
-  /// edge of the sampled data is reached (pan is 1:1 with the finger),
-  /// which comfortably accommodates normal interaction.
-  static const double _renderMarginScale = 1.0;
-
-  double _adjacentFloat(double value, {required bool upward}) {
-    if (!value.isFinite) return value;
-    if (value == 0) return upward ? double.minPositive : -double.minPositive;
-    final data = ByteData(8)..setFloat64(0, value, Endian.big);
-    var bits = data.getUint64(0, Endian.big);
-    if ((value > 0) == upward) {
-      bits++;
-    } else {
-      bits--;
-    }
-    data.setUint64(0, bits, Endian.big);
-    return data.getFloat64(0, Endian.big);
-  }
-
-  double _floatSpacing(double value) {
-    final absolute = value.abs();
-    final next = _adjacentFloat(absolute, upward: true);
-    return next.isFinite
-        ? next - absolute
-        : absolute - _adjacentFloat(absolute, upward: false);
-  }
-
-  /// Sample a formula at the current viewport, optionally extending it by
-  /// [_renderMarginScale] on each side for smooth drag rendering.
-  ///
-  /// For explicit functions this returns a single polyline; for implicit
-  /// equations it returns many short contour segments (marching squares).
-  List<List<Map<String, double>>> _sampleCurve(
-    FormulaEntry formula, {
-    bool includePanMargin = true,
-  }) {
-    if (!formula.isValid) return [];
-    if ((formula.domainMinExpression.isNotEmpty && formula.domainMin == null) ||
-        (formula.domainMaxExpression.isNotEmpty && formula.domainMax == null)) {
-      return [];
-    }
-    final parsed = formula.parsed!;
-    final marginScale = includePanMargin ? _renderMarginScale : 0.0;
-    final marginX = (_xMax - _xMin) * marginScale;
-    final domainMin = formula.domainMin ?? double.negativeInfinity;
-    final domainMax = formula.domainMax ?? double.infinity;
-    if (domainMax <= domainMin) return [];
-    var sampleMin = dart_math.max(_xMin - marginX, domainMin).toDouble();
-    var sampleMax = dart_math.min(_xMax + marginX, domainMax).toDouble();
-    if (!formula.includeDomainMin && sampleMin == domainMin) {
-      sampleMin = _adjacentFloat(domainMin, upward: true);
-    }
-    if (!formula.includeDomainMax && sampleMax == domainMax) {
-      sampleMax = _adjacentFloat(domainMax, upward: false);
-    }
-    if (sampleMax <= sampleMin) return [];
-    if (parsed.type == MathExpressionType.implicit) {
-      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-      final marginY = (effectiveYMax - effectiveYMin) * marginScale;
-      // Contour segments — each is a short line across one grid cell.
-      // Extend bounds and proportionally increase grid cells so that
-      // contour detail remains consistent across the visible area.
-      final scale = 1.0 + 2.0 * marginScale;
-      return parsed.sampleContourSegments(
-        xMin: sampleMin,
-        xMax: sampleMax,
-        yMin: effectiveYMin - marginY,
-        yMax: effectiveYMax + marginY,
-        gridX: (80 * scale).round().clamp(80, 200),
-        gridY: (80 * scale).round().clamp(80, 200),
-      );
-    }
-    // Sample well beyond viewport bounds to ensure curves reach the
-    // canvas edges during pan/zoom without visible holes in the graph.
-    // With _renderMarginScale=1.0, this yields scalePoints=3.0 (3× points).
-    final scalePoints = 1.0 + 2.0 * marginScale;
-    return parsed.samplePointSegments(
-      xMin: sampleMin,
-      xMax: sampleMax,
-      numPoints: (300 * scalePoints).round().clamp(300, 1200),
-    );
-  }
-
-  // ==================================================================
-  // Gesture handling (pan + zoom)
-  // ==================================================================
-
-  void _onScaleStart(ScaleStartDetails details) {
-    _lastFocalPoint = details.localFocalPoint;
-    _lastScale = 1.0;
-  }
-
-  void _onScaleUpdate(ScaleUpdateDetails details) {
-    final focalPoint = details.localFocalPoint;
-    final scale = details.scale;
-
-    // Calculate focal point in math coordinates before zoom
-    final fx = _screenToMathX(focalPoint.dx);
-    final fy = _screenToMathY(focalPoint.dy);
-
-    // Determine if this is a pan or zoom
-    if (details.pointerCount == 1 ||
-        (scale == 1.0 && focalPoint != _lastFocalPoint)) {
-      // Pan 1:1 — the graph tracks the finger exactly.
-      //
-      // GraphPainter renders both axes with the same pixels-per-unit
-      // scale (canvasWidth / xRange; it re-derives the y range from the
-      // viewport and canvas aspect ratio to keep units isotropic), so the
-      // viewport must shift by that same math-per-pixel amount on both
-      // axes. A plain 0.5 damping factor used to halve the movement.
-      final dx = _lastFocalPoint == null
-          ? 0.0
-          : focalPoint.dx - _lastFocalPoint!.dx;
-      final dy = _lastFocalPoint == null
-          ? 0.0
-          : focalPoint.dy - _lastFocalPoint!.dy;
-      final perPixel = (_xMax - _xMin) / _canvasWidth;
-
-      setState(() {
-        _xMin -= dx * perPixel;
-        _xMax -= dx * perPixel;
-        _yMin += dy * perPixel;
-        _yMax += dy * perPixel;
-      });
-    } else if (scale != 1.0 && _lastScale != null) {
-      // Zoom: scale around focal point
-      final scaleChange = scale / _lastScale!;
-      final newXRange = (_xMax - _xMin) / scaleChange;
-      final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-      final newYRange = (effectiveYMax - effectiveYMin) / scaleChange;
-
-      setState(() {
-        _xMin = fx - (fx - _xMin) / scaleChange;
-        _xMax = _xMin + newXRange;
-        _yMin = fy - (fy - effectiveYMin) / scaleChange;
-        _yMax = _yMin + newYRange;
-      });
-    }
-
-    _lastFocalPoint = focalPoint;
-    _lastScale = scale;
-  }
-
-  void _onScaleEnd(ScaleEndDetails details) {
-    _lastFocalPoint = null;
-    _lastScale = null;
-    // Resample all formulas after gesture ends for smooth result
-    setState(() {
-      _resampleAll();
-    });
-    final allPoints = curvePoints;
-    widget.onCoordinateUpdate?.call(allPoints);
-    widget.onViewportChange?.call(_xMin, _yMin, _xMax, _yMax);
-  }
-
-  /// Resample all formulas at the current viewport (updates _formulaCurves).
-  void _resampleAll() {
-    for (int i = 0; i < _formulaCurves.length; i++) {
-      _formulaCurves[i] = _FormulaCurve(
-        formula: _formulaCurves[i].formula,
-        polylines: _sampleCurve(_formulaCurves[i].formula),
-      );
-    }
-    _characteristicPoints = _findCharacteristicPoints();
-  }
-
-  Future<void> _handleViewSetting(String value) async {
-    switch (value) {
-      case 'axes':
-        setState(() => _showAxes = !_showAxes);
-        return;
-      case 'grid':
-        setState(() => _showGrid = !_showGrid);
-        return;
-      case 'standardView':
-        await resetView();
-        return;
-      case 'characteristicPoints':
-        await _openCharacteristicSettings();
-        return;
-    }
-  }
-
-  // Mouse wheel zoom
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent) return;
-
-    // Scroll up zooms in; scroll down zooms out.
-    final zoomFactor = 1.0 + event.scrollDelta.dy * 0.001;
-    final clampedFactor = zoomFactor.clamp(0.1, 10.0).toDouble();
-    _zoomByRangeFactor(clampedFactor, focalPoint: event.localPosition);
-  }
-
-  // ==================================================================
-  // Coordinate conversion
-  // ==================================================================
-
-  double _screenToMathX(double screenX) {
-    return screenX / _canvasWidth * (_xMax - _xMin) + _xMin;
-  }
-
-  double _screenToMathY(double screenY) {
-    final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
-    return (1.0 - screenY / _canvasHeight) * (effectiveYMax - effectiveYMin) +
-        effectiveYMin;
-  }
-
-  /// Match the aspect-corrected vertical bounds used by [GraphPainter].
-  (double, double) _effectiveYBounds() {
-    if (_canvasWidth <= 0 || _canvasHeight <= 0) return (_yMin, _yMax);
-    final aspectRatio = _canvasWidth / _canvasHeight;
-    if (!aspectRatio.isFinite || aspectRatio <= 0) return (_yMin, _yMax);
-    final yRange = (_xMax - _xMin) / aspectRatio;
-    if (!yRange.isFinite) return (_yMin, _yMax);
-    final yCenter = _yMin + (_yMax - _yMin) / 2;
-    final effectiveYMin = yCenter - yRange / 2;
-    final effectiveYMax = yCenter + yRange / 2;
-    if (!effectiveYMin.isFinite || !effectiveYMax.isFinite) {
-      return (_yMin, _yMax);
-    }
-    return (effectiveYMin, effectiveYMax);
-  }
-
-  // ==================================================================
-  // Build
-  // ==================================================================
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -1348,12 +1854,47 @@ class MathCanvasState extends State<MathCanvas> {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
+        final previousViewport = viewport;
         final dimensionsChanged =
-            width != _canvasWidth || height != _canvasHeight;
+            !_hasCanvasDimensions ||
+            width != _canvasWidth ||
+            height != _canvasHeight;
         _canvasWidth = width;
         _canvasHeight = height;
+        _hasCanvasDimensions = true;
+        if (dimensionsChanged && width > 0 && height > 0) {
+          final aspect = width / height;
+          final yCenter = viewportCenterY;
+          final yRange = (_xMax - _xMin) / aspect;
+          if (yCenter - yRange / 2 >= yCenter + yRange / 2) {
+            final minimumRange = dart_math.max(
+              double.minPositive * 32 * dart_math.max(1, aspect),
+              dart_math.max(_yMin.abs(), _yMax.abs()) *
+                  7.105427357601002e-15 *
+                  aspect,
+            );
+            final xCenter = _xMin + (_xMax - _xMin) / 2;
+            final xMin = xCenter - minimumRange / 2;
+            final xMax = xCenter + minimumRange / 2;
+            if (xMin.isFinite &&
+                xMax.isFinite &&
+                xMax > xMin &&
+                (xMax - xMin).isFinite) {
+              _xMin = xMin;
+              _xMax = xMax;
+            }
+          }
+        }
+        if (dimensionsChanged && viewport != previousViewport) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _notifyViewportChange();
+          });
+        }
         if (dimensionsChanged && _formulaCurves.isNotEmpty) {
           _resampleAll();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onCoordinateUpdate?.call(curvePoints);
+          });
         }
 
         final supportedDevices =
@@ -1366,20 +1907,20 @@ class MathCanvasState extends State<MathCanvas> {
                 if (widget.allowMouseGestures) PointerDeviceKind.mouse,
                 if (widget.allowMouseGestures) PointerDeviceKind.trackpad,
               };
-        return Stack(
-          children: [
-            GestureDetector(
-              supportedDevices: supportedDevices,
-              onTapUp: (details) =>
-                  _inspectCharacteristicPoint(details.localPosition),
-              onScaleStart: _onScaleStart,
-              onScaleUpdate: _onScaleUpdate,
-              onScaleEnd: _onScaleEnd,
-              child: Listener(
-                onPointerSignal: widget.allowMouseGestures
-                    ? _onPointerSignal
-                    : null,
-                child: ClipRRect(
+        return GestureDetector(
+          supportedDevices: supportedDevices,
+          onTapUp: (details) =>
+              _inspectCharacteristicPoint(details.localPosition),
+          onScaleStart: _onScaleStart,
+          onScaleUpdate: _onScaleUpdate,
+          onScaleEnd: _onScaleEnd,
+          child: Listener(
+            onPointerSignal: widget.allowMouseGestures
+                ? _onPointerSignal
+                : null,
+            child: Stack(
+              children: [
+                ClipRRect(
                   borderRadius: BorderRadius.circular(
                     MathUiTokens.cornerRadius,
                   ),
@@ -1391,11 +1932,11 @@ class MathCanvasState extends State<MathCanvas> {
                       yMax: _yMax,
                       curves: _buildCurvesList(),
                       curveColors: _buildColorsList(),
-                      characteristicPoints: _characteristicPoints,
-                      localAnalysis: widget.localAnalysis,
-                      localAnalysisColor: widget.localAnalysisColor,
                       showAxes: _showAxes,
                       showGrid: _showGrid,
+                      characteristicPoints: _buildCharacteristicPoints(),
+                      localAnalysis: widget.localAnalysis,
+                      localAnalysisColor: widget.localAnalysisColor,
                       backgroundColor: cs.surface,
                       gridColor: cs.outlineVariant.withValues(alpha: 0.5),
                       axisColor: cs.onSurface,
@@ -1404,70 +1945,70 @@ class MathCanvasState extends State<MathCanvas> {
                     size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
-              ),
-            ),
-            Positioned(
-              right: 8,
-              top: 8,
-              child: Material(
-                color: cs.surface,
-                elevation: 2,
-                shape: const CircleBorder(),
-                child: PopupMenuButton<String>(
-                  tooltip: '视图设置',
-                  icon: const Icon(Icons.settings, size: 21),
-                  onSelected: _handleViewSetting,
-                  constraints: const BoxConstraints(minWidth: 232),
-                  color: cs.surfaceContainerHigh,
-                  surfaceTintColor: Colors.transparent,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                      color: cs.outlineVariant.withValues(alpha: 0.35),
-                      width: 0.5,
-                    ),
-                  ),
-                  itemBuilder: (_) => [
-                    _viewToggle(
-                      value: 'axes',
-                      icon: Icons.straighten,
-                      label: '坐标轴',
-                      selected: _showAxes,
-                    ),
-                    _viewToggle(
-                      value: 'grid',
-                      icon: Icons.grid_on,
-                      label: '网格',
-                      selected: _showGrid,
-                    ),
-                    const PopupMenuItem(
-                      value: 'characteristicPoints',
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(Icons.tune, size: 20),
-                        title: Text('特征点显示'),
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Material(
+                    color: cs.surface,
+                    elevation: 2,
+                    shape: const CircleBorder(),
+                    child: PopupMenuButton<String>(
+                      tooltip: '视图设置',
+                      icon: const Icon(Icons.settings, size: 21),
+                      onSelected: _handleViewSetting,
+                      constraints: const BoxConstraints(minWidth: 232),
+                      color: cs.surfaceContainerHigh,
+                      surfaceTintColor: Colors.transparent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: cs.outlineVariant.withValues(alpha: 0.35),
+                          width: 0.5,
+                        ),
+                      ),
+                      itemBuilder: (_) => [
+                        _viewToggle(
+                          value: 'axes',
+                          icon: Icons.straighten,
+                          label: '坐标轴',
+                          selected: _showAxes,
+                        ),
+                        _viewToggle(
+                          value: 'grid',
+                          icon: Icons.grid_on,
+                          label: '网格',
+                          selected: _showGrid,
+                        ),
+                        const PopupMenuItem(
+                          value: 'characteristicPoints',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.tune, size: 20),
+                            title: Text('特征点显示'),
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(
+                          value: 'standardView',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.home_outlined, size: 20),
+                            title: Text('标准视图'),
+                          ),
+                        ),
+                      ],
+                      style: IconButton.styleFrom(
+                        fixedSize: const Size(40, 40),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                     ),
-                    const PopupMenuDivider(),
-                    const PopupMenuItem(
-                      value: 'standardView',
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(Icons.home_outlined, size: 20),
-                        title: Text('标准视图'),
-                      ),
-                    ),
-                  ],
-                  style: IconButton.styleFrom(
-                    fixedSize: const Size(40, 40),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
@@ -1498,6 +2039,29 @@ enum ArrowDirection { up, right }
 // GraphPainter — CustomPainter that renders the math graph
 // ======================================================================
 
+(double, double) _visibleYBounds(
+  double xMin,
+  double yMin,
+  double xMax,
+  double yMax,
+  double width,
+  double height,
+) {
+  if (width <= 0 || height <= 0) return (yMin, yMax);
+  final aspectRatio = width / height;
+  final xRange = xMax - xMin;
+  if (!aspectRatio.isFinite || aspectRatio <= 0 || xRange <= 0) {
+    return (yMin, yMax);
+  }
+  final yRange = xRange / aspectRatio;
+  if (!yRange.isFinite) return (yMin, yMax);
+  final yCenter = yMin + (yMax - yMin) / 2;
+  final visibleMin = yCenter - yRange / 2;
+  final visibleMax = yCenter + yRange / 2;
+  if (!visibleMin.isFinite || !visibleMax.isFinite) return (yMin, yMax);
+  return (visibleMin, visibleMax);
+}
+
 /// A [CustomPainter] that renders a mathematical graph with:
 /// - Adaptive grid lines
 /// - Coordinate axes with arrows
@@ -1512,11 +2076,11 @@ class GraphPainter extends CustomPainter {
 
   /// Colors for each curve.
   final List<Color> curveColors;
-  final List<_GraphPoint> characteristicPoints;
-  final LocalDerivativeResult? localAnalysis;
-  final Color localAnalysisColor;
   final bool showAxes;
   final bool showGrid;
+  final List<(double, double, Color)> characteristicPoints;
+  final LocalDerivativeResult? localAnalysis;
+  final Color localAnalysisColor;
 
   final Color backgroundColor;
   final Color gridColor;
@@ -1530,61 +2094,32 @@ class GraphPainter extends CustomPainter {
     required this.yMax,
     this.curves = const [],
     this.curveColors = const [],
+    this.showAxes = true,
+    this.showGrid = true,
     this.characteristicPoints = const [],
     this.localAnalysis,
     this.localAnalysisColor = Colors.deepOrange,
-    this.showAxes = true,
-    this.showGrid = true,
     this.backgroundColor = Colors.white,
     this.gridColor = const Color(0x80CCCCCC),
     this.axisColor = Colors.black87,
     this.labelColor = Colors.grey,
   });
 
-  /// The effective yMin that maintains 1:1 pixel aspect ratio.
-  /// Computed from the canvas aspect ratio to avoid stretching.
-  double _effectiveYMin(double canvasWidth, double canvasHeight) {
-    if (canvasWidth <= 0 || canvasHeight <= 0) return yMin;
-    final aspectRatio = canvasWidth / canvasHeight;
-    final xRange = xMax - xMin;
-    if (xRange <= 0) return yMin;
-    final targetYRange = xRange / aspectRatio;
-    final yCenter = (yMin + yMax) / 2.0;
-    return yCenter - targetYRange / 2.0;
-  }
-
-  /// The effective yMax that maintains 1:1 pixel aspect ratio.
-  double _effectiveYMax(double canvasWidth, double canvasHeight) {
-    if (canvasWidth <= 0 || canvasHeight <= 0) return yMax;
-    final aspectRatio = canvasWidth / canvasHeight;
-    final xRange = xMax - xMin;
-    if (xRange <= 0) return yMax;
-    final targetYRange = xRange / aspectRatio;
-    final yCenter = (yMin + yMax) / 2.0;
-    return yCenter + targetYRange / 2.0;
-  }
-
   @override
   void paint(Canvas canvas, Size size) {
     _drawBackground(canvas, size);
-    final eYMin = _effectiveYMin(size.width, size.height);
-    final eYMax = _effectiveYMax(size.width, size.height);
+    final (eYMin, eYMax) = _visibleYBounds(
+      xMin,
+      yMin,
+      xMax,
+      yMax,
+      size.width,
+      size.height,
+    );
     if (showGrid) _drawGrid(canvas, size, eYMin, eYMax, showAxes: showAxes);
     if (showAxes) _drawAxes(canvas, size, eYMin, eYMax);
     _drawCurves(canvas, size, eYMin, eYMax);
-    for (final point in characteristicPoints) {
-      final center = _mathToScreen(point.x, point.y, size, eYMin, eYMax);
-      canvas.drawCircle(center, 7, Paint()..color = backgroundColor);
-      canvas.drawCircle(center, 5, Paint()..color = point.color);
-      canvas.drawCircle(
-        center,
-        5,
-        Paint()
-          ..color = Colors.white
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5,
-      );
-    }
+    _drawCharacteristicPoints(canvas, size, eYMin, eYMax);
     _drawLocalAnalysis(canvas, size, eYMin, eYMax);
   }
 
@@ -1600,12 +2135,380 @@ class GraphPainter extends CustomPainter {
         oldDelegate.axisColor != axisColor ||
         oldDelegate.labelColor != labelColor ||
         oldDelegate.curveColors != curveColors ||
+        oldDelegate.showAxes != showAxes ||
+        oldDelegate.showGrid != showGrid ||
         oldDelegate.characteristicPoints != characteristicPoints ||
         oldDelegate.localAnalysis != localAnalysis ||
-        oldDelegate.localAnalysisColor != localAnalysisColor ||
-        oldDelegate.showAxes != showAxes ||
-        oldDelegate.showGrid != showGrid;
+        oldDelegate.localAnalysisColor != localAnalysisColor;
   }
+
+  // ==================================================================
+  // Coordinate conversion
+  // ==================================================================
+
+  double _mathToScreenX(double mathX, double width) {
+    return (mathX - xMin) / (xMax - xMin) * width;
+  }
+
+  double _mathToScreenY(
+    double mathY,
+    double height,
+    double eYMin,
+    double eYMax,
+  ) {
+    return (1.0 - (mathY - eYMin) / (eYMax - eYMin)) * height;
+  }
+
+  Offset _mathToScreen(
+    double mathX,
+    double mathY,
+    Size size,
+    double eYMin,
+    double eYMax,
+  ) {
+    return Offset(
+      _mathToScreenX(mathX, size.width),
+      _mathToScreenY(mathY, size.height, eYMin, eYMax),
+    );
+  }
+
+  // ==================================================================
+  // Background
+  // ==================================================================
+
+  void _drawBackground(Canvas canvas, Size size) {
+    final paint = Paint()..color = backgroundColor;
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
+  }
+
+  // ==================================================================
+  // Adaptive grid
+  // ==================================================================
+
+  /// Calculate a "nice" grid spacing based on the viewport range.
+  /// Returns values like 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50...
+  static double _niceStep(double range, int targetTicks) {
+    if (range <= 0) return 1.0;
+    final roughStep = range / targetTicks;
+    if (!roughStep.isFinite) return double.maxFinite;
+    if (roughStep <= 0) return double.minPositive;
+    final magnitude = dart_math.pow(
+      10,
+      (dart_math.log(roughStep) / dart_math.ln10).floor(),
+    );
+    final residual = roughStep / magnitude;
+
+    double niceStep;
+    if (residual <= 1.5) {
+      niceStep = 1;
+    } else if (residual <= 3.5) {
+      niceStep = 2;
+    } else if (residual <= 7.5) {
+      niceStep = 5;
+    } else {
+      niceStep = 10;
+    }
+
+    final step = niceStep * magnitude;
+    return step > 0 && step.isFinite ? step : double.minPositive;
+  }
+
+  double _firstGridTick(double minimum, double step) {
+    final quotient = minimum / step;
+    if (!quotient.isFinite) return minimum;
+    final tick = quotient.ceil() * step;
+    return tick.isFinite ? tick : minimum;
+  }
+
+  void _drawGrid(
+    Canvas canvas,
+    Size size,
+    double eYMin,
+    double eYMax, {
+    required bool showAxes,
+  }) {
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 0.5;
+
+    // Use the same step for both axes so they have the same number of cells.
+    final step = _niceStep((xMax - xMin) / 2 + (eYMax - eYMin) / 2, 8);
+
+    // Vertical grid lines (the axis replaces the zero line when shown).
+    double gx = _firstGridTick(xMin, step);
+    while (gx <= xMax) {
+      if (!showAxes || gx.abs() > 1e-10) {
+        final screenX = _mathToScreenX(gx, size.width);
+        canvas.drawLine(
+          Offset(screenX, 0),
+          Offset(screenX, size.height),
+          gridPaint,
+        );
+      }
+      final next = gx + step;
+      if (!next.isFinite || next <= gx) break;
+      gx = next;
+    }
+
+    // Horizontal grid lines use effective y bounds for a 1:1 aspect ratio.
+    double gy = _firstGridTick(eYMin, step);
+    while (gy <= eYMax) {
+      if (!showAxes || gy.abs() > 1e-10) {
+        final screenY = _mathToScreenY(gy, size.height, eYMin, eYMax);
+        canvas.drawLine(
+          Offset(0, screenY),
+          Offset(size.width, screenY),
+          gridPaint,
+        );
+      }
+      final next = gy + step;
+      if (!next.isFinite || next <= gy) break;
+      gy = next;
+    }
+  }
+
+  // ==================================================================
+  // Axes
+  // ==================================================================
+
+  void _drawAxes(Canvas canvas, Size size, double eYMin, double eYMax) {
+    final axisPaint = Paint()
+      ..color = axisColor
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+
+    final arrowPaint = Paint()
+      ..color = axisColor
+      ..style = PaintingStyle.fill;
+
+    final labelTextStyle = TextStyle(
+      color: labelColor,
+      fontSize: 10,
+      fontWeight: FontWeight.w400,
+    );
+
+    // X-axis (y = 0)
+    if (eYMin <= 0 && eYMax >= 0) {
+      final y0 = _mathToScreenY(0, size.height, eYMin, eYMax);
+      canvas.drawLine(Offset(0, y0), Offset(size.width, y0), axisPaint);
+
+      // X-axis arrow
+      _drawArrow(
+        canvas,
+        Offset(size.width, y0),
+        arrowPaint,
+        direction: ArrowDirection.right,
+      );
+
+      // X-axis label
+      final textPainter = TextPainter(
+        text: TextSpan(text: 'x', style: labelTextStyle),
+        textDirection: TextDirection.ltr,
+      );
+      textPainter.layout();
+      textPainter.paint(
+        canvas,
+        Offset(size.width - textPainter.width - 4, y0 - 16),
+      );
+    }
+
+    // Y-axis (x = 0)
+    if (xMin <= 0 && xMax >= 0) {
+      final x0 = _mathToScreenX(0, size.width);
+      canvas.drawLine(Offset(x0, 0), Offset(x0, size.height), axisPaint);
+
+      // Y-axis arrow
+      _drawArrow(
+        canvas,
+        Offset(x0, 0),
+        arrowPaint,
+        direction: ArrowDirection.up,
+      );
+
+      // Y-axis label
+      final textPainter = TextPainter(
+        text: TextSpan(text: 'y', style: labelTextStyle),
+        textDirection: TextDirection.ltr,
+      );
+      textPainter.layout();
+      textPainter.paint(canvas, Offset(x0 + 6, 4));
+    }
+
+    // Tick labels
+    _drawTickLabels(canvas, size, labelTextStyle, eYMin, eYMax);
+  }
+
+  void _drawTickLabels(
+    Canvas canvas,
+    Size size,
+    TextStyle style,
+    double eYMin,
+    double eYMax,
+  ) {
+    // Use the same step for both axes so they have the same number of cells.
+    final step = _niceStep((xMax - xMin) / 2 + (eYMax - eYMin) / 2, 8);
+
+    // X-axis tick labels
+    final xAxisVisible = eYMin <= 0 && eYMax >= 0;
+    final y0 = xAxisVisible
+        ? _mathToScreenY(0, size.height, eYMin, eYMax)
+        : size.height - 3;
+
+    final labelBounds = <Rect>[];
+    final fallbackLabels = <(TextPainter, Offset)>[];
+    void placeLabel(TextPainter painter, Offset offset, bool axisVisible) {
+      if (axisVisible) {
+        painter.paint(canvas, offset);
+        labelBounds.add(offset & painter.size);
+      } else if (painter.width <= size.width && painter.height <= size.height) {
+        fallbackLabels.add((painter, offset));
+      }
+    }
+
+    double tx = _firstGridTick(xMin, step);
+    while (tx <= xMax) {
+      if (tx.abs() > step * 1e-10) {
+        final screenX = _mathToScreenX(tx, size.width);
+        final label = _formatNumber(tx, step);
+        final textPainter = TextPainter(
+          text: TextSpan(text: label, style: style),
+          textDirection: TextDirection.ltr,
+        );
+        textPainter.layout();
+        final offset = Offset(
+          xAxisVisible
+              ? screenX - textPainter.width / 2
+              : (screenX - textPainter.width / 2).clamp(
+                  0.0,
+                  dart_math.max(0.0, size.width - textPainter.width),
+                ),
+          xAxisVisible
+              ? y0 + 4
+              : dart_math.max(0.0, size.height - textPainter.height - 8),
+        );
+        placeLabel(textPainter, offset, xAxisVisible);
+
+        // Small tick mark
+        if (xAxisVisible)
+          canvas.drawLine(
+            Offset(screenX, y0 - 3),
+            Offset(screenX, y0 + 3),
+            Paint()
+              ..color = axisColor
+              ..strokeWidth = 1,
+          );
+      }
+      final next = tx + step;
+      if (!next.isFinite || next <= tx) break;
+      tx = next;
+    }
+
+    // Y-axis tick labels
+    final yAxisVisible = xMin <= 0 && xMax >= 0;
+    final x0 = yAxisVisible ? _mathToScreenX(0, size.width) : 3;
+
+    double ty = _firstGridTick(eYMin, step);
+    while (ty <= eYMax) {
+      if (ty.abs() > step * 1e-10) {
+        final screenY = _mathToScreenY(ty, size.height, eYMin, eYMax);
+        final label = _formatNumber(ty, step);
+        final textPainter = TextPainter(
+          text: TextSpan(text: label, style: style),
+          textDirection: TextDirection.ltr,
+        );
+        textPainter.layout();
+        final offset = Offset(
+          yAxisVisible
+              ? x0 - textPainter.width - 6
+              : dart_math.min(
+                  8.0,
+                  dart_math.max(0.0, size.width - textPainter.width),
+                ),
+          yAxisVisible
+              ? screenY - textPainter.height / 2
+              : (screenY - textPainter.height / 2).clamp(
+                  0.0,
+                  dart_math.max(0.0, size.height - textPainter.height),
+                ),
+        );
+        placeLabel(textPainter, offset, yAxisVisible);
+
+        // Small tick mark
+        if (yAxisVisible)
+          canvas.drawLine(
+            Offset(x0 - 3, screenY),
+            Offset(x0 + 3, screenY),
+            Paint()
+              ..color = axisColor
+              ..strokeWidth = 1,
+          );
+      }
+      final next = ty + step;
+      if (!next.isFinite || next <= ty) break;
+      ty = next;
+    }
+
+    for (final (painter, offset) in fallbackLabels) {
+      final bounds = offset & painter.size;
+      if (!labelBounds.any((rect) => rect.overlaps(bounds))) {
+        painter.paint(canvas, offset);
+        labelBounds.add(bounds);
+      }
+    }
+
+    // Origin label
+    if (xMin <= 0 && xMax >= 0 && eYMin <= 0 && eYMax >= 0) {
+      final x0v = _mathToScreenX(0, size.width);
+      final y0v = _mathToScreenY(0, size.height, eYMin, eYMax);
+      final textPainter = TextPainter(
+        text: TextSpan(text: '0', style: style),
+        textDirection: TextDirection.ltr,
+      );
+      textPainter.layout();
+      final offset = Offset(
+        (x0v + 4).clamp(
+          0.0,
+          dart_math.max(0.0, size.width - textPainter.width),
+        ),
+        (y0v + 4).clamp(
+          0.0,
+          dart_math.max(0.0, size.height - textPainter.height),
+        ),
+      );
+      textPainter.paint(canvas, offset);
+    }
+  }
+
+  // ==================================================================
+  // Arrow helper
+  // ==================================================================
+
+  void _drawArrow(
+    Canvas canvas,
+    Offset tip,
+    Paint paint, {
+    required ArrowDirection direction,
+  }) {
+    final arrowSize = 8.0;
+    final path = Path();
+
+    if (direction == ArrowDirection.right) {
+      path.moveTo(tip.dx, tip.dy);
+      path.lineTo(tip.dx - arrowSize, tip.dy - arrowSize / 2);
+      path.lineTo(tip.dx - arrowSize, tip.dy + arrowSize / 2);
+    } else {
+      path.moveTo(tip.dx, tip.dy);
+      path.lineTo(tip.dx - arrowSize / 2, tip.dy + arrowSize);
+      path.lineTo(tip.dx + arrowSize / 2, tip.dy + arrowSize);
+    }
+
+    path.close();
+    canvas.drawPath(path, paint);
+  }
+
+  // ==================================================================
+  // Curves
+  // ==================================================================
 
   void _drawLocalAnalysis(
     Canvas canvas,
@@ -1747,320 +2650,30 @@ class GraphPainter extends CustomPainter {
     );
   }
 
-  // ==================================================================
-  // Coordinate conversion
-  // ==================================================================
-
-  double _mathToScreenX(double mathX, double width) {
-    return (mathX - xMin) / (xMax - xMin) * width;
-  }
-
-  double _mathToScreenY(
-    double mathY,
-    double height,
-    double eYMin,
-    double eYMax,
-  ) {
-    return (1.0 - (mathY - eYMin) / (eYMax - eYMin)) * height;
-  }
-
-  Offset _mathToScreen(
-    double mathX,
-    double mathY,
+  void _drawCharacteristicPoints(
+    Canvas canvas,
     Size size,
     double eYMin,
     double eYMax,
   ) {
-    return Offset(
-      _mathToScreenX(mathX, size.width),
-      _mathToScreenY(mathY, size.height, eYMin, eYMax),
-    );
-  }
-
-  // ==================================================================
-  // Background
-  // ==================================================================
-
-  void _drawBackground(Canvas canvas, Size size) {
-    final paint = Paint()..color = backgroundColor;
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
-  }
-
-  // ==================================================================
-  // Adaptive grid
-  // ==================================================================
-
-  /// Calculate a "nice" grid spacing based on the viewport range.
-  /// Returns values like 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50...
-  static double _niceStep(double range, int targetTicks) {
-    if (range <= 0) return 1.0;
-    final roughStep = range / targetTicks;
-    final magnitude = dart_math.pow(
-      10,
-      (dart_math.log(roughStep) / dart_math.ln10).floor(),
-    );
-    final residual = roughStep / magnitude;
-
-    double niceStep;
-    if (residual <= 1.5) {
-      niceStep = 1;
-    } else if (residual <= 3.5) {
-      niceStep = 2;
-    } else if (residual <= 7.5) {
-      niceStep = 5;
-    } else {
-      niceStep = 10;
-    }
-
-    return niceStep * magnitude;
-  }
-
-  double _firstGridTick(double minimum, double step) {
-    final quotient = minimum / step;
-    if (!quotient.isFinite) return minimum;
-    final tick = quotient.ceil() * step;
-    return tick.isFinite ? tick : minimum;
-  }
-
-  void _drawGrid(
-    Canvas canvas,
-    Size size,
-    double eYMin,
-    double eYMax, {
-    required bool showAxes,
-  }) {
-    final gridPaint = Paint()
-      ..color = gridColor
-      ..strokeWidth = 0.5;
-
-    // Use the same step for both axes so they have the same number of cells.
-    final step = _niceStep((xMax - xMin) / 2 + (eYMax - eYMin) / 2, 8);
-
-    // Vertical grid lines
-    double gx = _firstGridTick(xMin, step);
-    while (gx <= xMax) {
-      if (!showAxes || gx.abs() > 1e-10) {
-        // Skip axis line (drawn separately)
-        final screenX = _mathToScreenX(gx, size.width);
-        canvas.drawLine(
-          Offset(screenX, 0),
-          Offset(screenX, size.height),
-          gridPaint,
-        );
-      }
-      final next = gx + step;
-      if (!next.isFinite || next <= gx) break;
-      gx = next;
-    }
-
-    // Horizontal grid lines (using effective y bounds for 1:1 aspect ratio)
-    double gy = _firstGridTick(eYMin, step);
-    while (gy <= eYMax) {
-      if (!showAxes || gy.abs() > 1e-10) {
-        // Skip axis line
-        final screenY = _mathToScreenY(gy, size.height, eYMin, eYMax);
-        canvas.drawLine(
-          Offset(0, screenY),
-          Offset(size.width, screenY),
-          gridPaint,
-        );
-      }
-      final next = gy + step;
-      if (!next.isFinite || next <= gy) break;
-      gy = next;
-    }
-  }
-
-  // ==================================================================
-  // Axes
-  // ==================================================================
-
-  void _drawAxes(Canvas canvas, Size size, double eYMin, double eYMax) {
-    final axisPaint = Paint()
-      ..color = axisColor
-      ..strokeWidth = 1.5
-      ..style = PaintingStyle.stroke;
-
-    final arrowPaint = Paint()
-      ..color = axisColor
-      ..style = PaintingStyle.fill;
-
-    final labelTextStyle = TextStyle(
-      color: labelColor,
-      fontSize: 10,
-      fontWeight: FontWeight.w400,
-    );
-
-    // X-axis (y = 0)
-    if (eYMin <= 0 && eYMax >= 0) {
-      final y0 = _mathToScreenY(0, size.height, eYMin, eYMax);
-      canvas.drawLine(Offset(0, y0), Offset(size.width, y0), axisPaint);
-
-      // X-axis arrow
-      _drawArrow(
-        canvas,
-        Offset(size.width, y0),
-        arrowPaint,
-        direction: ArrowDirection.right,
-      );
-
-      // X-axis label
-      final textPainter = TextPainter(
-        text: TextSpan(text: 'x', style: labelTextStyle),
-        textDirection: TextDirection.ltr,
-      );
-      textPainter.layout();
-      textPainter.paint(
-        canvas,
-        Offset(size.width - textPainter.width - 4, y0 - 16),
+    for (final point in characteristicPoints) {
+      final screen = _mathToScreen(point.$1, point.$2, size, eYMin, eYMax);
+      if (screen.dx < 0 ||
+          screen.dx > size.width ||
+          screen.dy < 0 ||
+          screen.dy > size.height)
+        continue;
+      canvas.drawCircle(screen, 4, Paint()..color = point.$3);
+      canvas.drawCircle(
+        screen,
+        4,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.25,
       );
     }
-
-    // Y-axis (x = 0)
-    if (xMin <= 0 && xMax >= 0) {
-      final x0 = _mathToScreenX(0, size.width);
-      canvas.drawLine(Offset(x0, 0), Offset(x0, size.height), axisPaint);
-
-      // Y-axis arrow
-      _drawArrow(
-        canvas,
-        Offset(x0, 0),
-        arrowPaint,
-        direction: ArrowDirection.up,
-      );
-
-      // Y-axis label
-      final textPainter = TextPainter(
-        text: TextSpan(text: 'y', style: labelTextStyle),
-        textDirection: TextDirection.ltr,
-      );
-      textPainter.layout();
-      textPainter.paint(canvas, Offset(x0 + 6, 4));
-    }
-
-    // Tick labels
-    _drawTickLabels(canvas, size, labelTextStyle, eYMin, eYMax);
   }
-
-  void _drawTickLabels(
-    Canvas canvas,
-    Size size,
-    TextStyle style,
-    double eYMin,
-    double eYMax,
-  ) {
-    // Use the same step for both axes so they have the same number of cells.
-    final step = _niceStep((xMax - xMin) / 2 + (eYMax - eYMin) / 2, 8);
-
-    // X-axis tick labels
-    final y0 = (eYMin <= 0 && eYMax >= 0)
-        ? _mathToScreenY(0, size.height, eYMin, eYMax)
-        : size.height - 8;
-
-    double tx = _firstGridTick(xMin, step);
-    while (tx <= xMax) {
-      if (tx.abs() > 1e-10) {
-        final screenX = _mathToScreenX(tx, size.width);
-        final label = _formatNumber(tx);
-        final textPainter = TextPainter(
-          text: TextSpan(text: label, style: style),
-          textDirection: TextDirection.ltr,
-        );
-        textPainter.layout();
-        textPainter.paint(
-          canvas,
-          Offset(screenX - textPainter.width / 2, y0 + 4),
-        );
-
-        // Small tick mark
-        canvas.drawLine(
-          Offset(screenX, y0 - 3),
-          Offset(screenX, y0 + 3),
-          Paint()
-            ..color = axisColor
-            ..strokeWidth = 1,
-        );
-      }
-      final next = tx + step;
-      if (!next.isFinite || next <= tx) break;
-      tx = next;
-    }
-
-    // Y-axis tick labels
-    final x0 = (xMin <= 0 && xMax >= 0) ? _mathToScreenX(0, size.width) : 8;
-
-    double ty = _firstGridTick(eYMin, step);
-    while (ty <= eYMax) {
-      if (ty.abs() > 1e-10) {
-        final screenY = _mathToScreenY(ty, size.height, eYMin, eYMax);
-        final label = _formatNumber(ty);
-        final textPainter = TextPainter(
-          text: TextSpan(text: label, style: style),
-          textDirection: TextDirection.ltr,
-        );
-        textPainter.layout();
-        textPainter.paint(
-          canvas,
-          Offset(x0 - textPainter.width - 6, screenY - textPainter.height / 2),
-        );
-
-        // Small tick mark
-        canvas.drawLine(
-          Offset(x0 - 3, screenY),
-          Offset(x0 + 3, screenY),
-          Paint()
-            ..color = axisColor
-            ..strokeWidth = 1,
-        );
-      }
-      final next = ty + step;
-      if (!next.isFinite || next <= ty) break;
-      ty = next;
-    }
-
-    // Origin label
-    if (xMin <= 0 && xMax >= 0 && eYMin <= 0 && eYMax >= 0) {
-      final x0v = _mathToScreenX(0, size.width);
-      final y0v = _mathToScreenY(0, size.height, eYMin, eYMax);
-      final textPainter = TextPainter(
-        text: TextSpan(text: '0', style: style),
-        textDirection: TextDirection.ltr,
-      );
-      textPainter.layout();
-      textPainter.paint(canvas, Offset(x0v + 4, y0v + 4));
-    }
-  }
-
-  // ==================================================================
-  // Arrow helper
-  // ==================================================================
-
-  void _drawArrow(
-    Canvas canvas,
-    Offset tip,
-    Paint paint, {
-    required ArrowDirection direction,
-  }) {
-    final arrowSize = 8.0;
-    final path = Path();
-
-    if (direction == ArrowDirection.right) {
-      path.moveTo(tip.dx, tip.dy);
-      path.lineTo(tip.dx - arrowSize, tip.dy - arrowSize / 2);
-      path.lineTo(tip.dx - arrowSize, tip.dy + arrowSize / 2);
-    } else {
-      path.moveTo(tip.dx, tip.dy);
-      path.lineTo(tip.dx - arrowSize / 2, tip.dy + arrowSize);
-      path.lineTo(tip.dx + arrowSize / 2, tip.dy + arrowSize);
-    }
-
-    path.close();
-    canvas.drawPath(path, paint);
-  }
-
-  // ==================================================================
-  // Curves
-  // ==================================================================
 
   void _drawCurves(Canvas canvas, Size size, double eYMin, double eYMax) {
     // Clip to canvas bounds so lines at the very edge are cleanly clipped
@@ -2121,19 +2734,38 @@ class GraphPainter extends CustomPainter {
   // Number formatting
   // ==================================================================
 
-  static String _formatNumber(double value) {
-    if (value.abs() < 1e-10) return '0';
+  static String _formatNumber(double value, double step) {
+    if (value == 0) return '0';
     if (value == value.roundToDouble()) {
-      return value.toInt().toString();
+      return value.toStringAsFixed(0);
     }
-    // Show up to 2 significant decimal digits
-    final abs = value.abs();
-    if (abs >= 1) {
-      return value.toStringAsFixed(1);
-    } else if (abs >= 0.1) {
-      return value.toStringAsFixed(2);
-    } else {
-      return value.toStringAsExponential(1);
+
+    final decimalPlaces = (-dart_math.log(step) / dart_math.ln10).ceil();
+    if (decimalPlaces > 20) {
+      final significantDigits =
+          ((dart_math.log(value.abs()) - dart_math.log(step)) / dart_math.ln10)
+              .ceil()
+              .clamp(1, 20) +
+          1;
+      final preciseLabel = value.toStringAsPrecision(significantDigits);
+      final exponentIndex = preciseLabel.indexOf('e');
+      final mantissa = exponentIndex < 0
+          ? preciseLabel
+          : preciseLabel.substring(0, exponentIndex);
+      final conciseMantissa = mantissa.contains('.')
+          ? mantissa
+                .replaceFirst(RegExp(r'0+$'), '')
+                .replaceFirst(RegExp(r'\.$'), '')
+          : mantissa;
+      return exponentIndex < 0
+          ? conciseMantissa
+          : '$conciseMantissa${preciseLabel.substring(exponentIndex)}';
     }
+
+    final label = value.toStringAsFixed(decimalPlaces);
+    if (!label.contains('.')) return label;
+    return label
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
   }
 }

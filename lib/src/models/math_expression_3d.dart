@@ -1,5 +1,14 @@
+import 'dart:math' as math;
+
+import 'math_expression.dart';
+import 'math_input_catalog.dart';
 import 'math_expression_parser.dart';
 import 'math_3d_object.dart';
+
+typedef _CurveComponent = ({
+  double Function(double) evaluate,
+  bool Function(double, double) hasContinuousRange,
+});
 
 /// The type of a 3D expression.
 enum Expression3DType {
@@ -18,6 +27,9 @@ enum Expression3DType {
 ///
 /// Uses the same native expression parser as the 2D [MathExpression] class.
 class Expression3D {
+  // Bound adaptive work to 9,504 midpoint evaluations for the default sample.
+  static const _maxCurveIntervalProbes = 96;
+
   final String rawExpression;
   final String normalizedExpression;
   final Expression3DType type;
@@ -27,9 +39,9 @@ class Expression3D {
   final double Function(double x, double y)? _surfaceEvaluator;
 
   // Parametric curve: (x(t), y(t), z(t))
-  final double Function(double t)? _curveX;
-  final double Function(double t)? _curveY;
-  final double Function(double t)? _curveZ;
+  final _CurveComponent? _curveX;
+  final _CurveComponent? _curveY;
+  final _CurveComponent? _curveZ;
   final double tMin;
   final double tMax;
 
@@ -53,9 +65,9 @@ class Expression3D {
     required this.type,
     required this.parameters,
     double Function(double, double)? surfaceEvaluator,
-    double Function(double t)? curveX,
-    double Function(double t)? curveY,
-    double Function(double t)? curveZ,
+    _CurveComponent? curveX,
+    _CurveComponent? curveY,
+    _CurveComponent? curveZ,
     double Function(double u, double v)? surfX,
     double Function(double u, double v)? surfY,
     double Function(double u, double v)? surfZ,
@@ -108,13 +120,14 @@ class Expression3D {
     }
 
     // Normalize
-    final normalized = _normalizeExpression(body);
+    var normalized = '';
 
     // Create evaluator
     String? error;
     double Function(double, double)? evalFn;
 
     try {
+      normalized = _normalizeExpression(body);
       evalFn = _createSurfaceEvaluator(normalized, parameterValues);
     } catch (e) {
       error = e.toString();
@@ -202,10 +215,27 @@ class Expression3D {
       );
     }
 
+    if (!tMin.isFinite || !tMax.isFinite) {
+      return Expression3D._(
+        rawExpression: trimmed,
+        normalizedExpression: trimmed,
+        type: Expression3DType.parametricCurve,
+        parameters: {},
+        tMin: tMin,
+        tMax: tMax,
+        parseError: '参数曲线范围必须是有限值',
+      );
+    }
+
     String? error;
-    double Function(double)? curveX, curveY, curveZ;
+    _CurveComponent? curveX, curveY, curveZ;
+    var params = <String>{};
 
     try {
+      params = _extractParameters(
+        components.map(_normalizeExpression).join(' '),
+        independentVariables: const {'t'},
+      );
       final varNames = ['t'];
       for (final key in parameterValues.keys) {
         if (!varNames.contains(key)) varNames.add(key);
@@ -230,11 +260,6 @@ class Expression3D {
       error = e.toString();
     }
 
-    final params = _extractParameters(
-      components.map(_normalizeExpression).join(' '),
-      independentVariables: const {'t'},
-    );
-
     return Expression3D._(
       rawExpression: trimmed,
       normalizedExpression: trimmed,
@@ -254,7 +279,11 @@ class Expression3D {
     if (_curveX == null || _curveY == null || _curveZ == null) {
       throw _parseError ?? '无效的参数曲线';
     }
-    return Point3D(_curveX(t), _curveY(t), _curveZ(t));
+    return Point3D(
+      _curveX.evaluate(t),
+      _curveY.evaluate(t),
+      _curveZ.evaluate(t),
+    );
   }
 
   /// Sample the curve at [numSamples] points, omitting non-finite results.
@@ -266,12 +295,14 @@ class Expression3D {
           .toList();
 
   /// Sample the curve into finite, contiguous paths separated at invalid values.
+  ///
+  /// Intermediate points are checked between samples so poles between finite
+  /// samples do not connect otherwise separate branches.
   List<List<Point3D>> sampleCurveSegments({int numSamples = 100}) {
     if (!isValid || _curveX == null || numSamples < 2) return [];
 
     final segments = <List<Point3D>>[];
     var current = <Point3D>[];
-    final step = (tMax - tMin) / (numSamples - 1);
 
     void endSegment() {
       if (current.isNotEmpty) segments.add(current);
@@ -279,20 +310,316 @@ class Expression3D {
     }
 
     for (int i = 0; i < numSamples; i++) {
-      final t = tMin + i * step;
+      final t = _interpolateCurveParameter(i, numSamples);
+      late final Point3D point;
       try {
-        final point = evaluateCurve(t);
-        if (point.x.isFinite && point.y.isFinite && point.z.isFinite) {
-          current.add(point);
-        } else {
-          endSegment();
-        }
+        point = evaluateCurve(t);
       } catch (_) {
         endSegment();
+        continue;
       }
+
+      if (!point.x.isFinite || !point.y.isFinite || !point.z.isFinite) {
+        endSegment();
+        continue;
+      }
+
+      if (current.isNotEmpty && i > 0) {
+        final previousT = _interpolateCurveParameter(i - 1, numSamples);
+        // Use the original interval and require evidence for every
+        // coordinate. A spurious signal in one coordinate may be the only
+        // probe that keeps a real pole in another from being connected.
+        late final continuousInterval = [_curveX, _curveY!, _curveZ!].every(
+          (component) => component.hasContinuousRange(
+            math.min(previousT, t),
+            math.max(previousT, t),
+          ),
+        );
+        try {
+          if (_isCurveIntervalDiscontinuous(
+            previousT,
+            current.last,
+            t,
+            point,
+            probeBudget: [_maxCurveIntervalProbes],
+            canRuleOutPole: () => continuousInterval,
+          )) {
+            endSegment();
+          }
+        } catch (_) {
+          // A failed probe leaves the interval uncertain, but both endpoint
+          // samples are still valid and should be retained separately.
+          endSegment();
+        }
+      }
+      current.add(point);
     }
     endSegment();
     return segments;
+  }
+
+  double _interpolateCurveParameter(int index, int numSamples) {
+    if (index <= 0) return tMin;
+    if (index >= numSamples - 1) return tMax;
+
+    final fraction = index / (numSamples - 1);
+    if (tMin.isNegative == tMax.isNegative) {
+      return tMin + (tMax - tMin) * fraction;
+    }
+    return tMin * (1 - fraction) + tMax * fraction;
+  }
+
+  bool _hasSignificantMidpointDeviation(
+    double start,
+    double midpoint,
+    double end,
+  ) {
+    final variation = [
+      (midpoint - start).abs(),
+      (end - midpoint).abs(),
+      (end - start).abs(),
+    ].reduce((a, b) => a > b ? a : b);
+    final deviation = (midpoint - _safeMidpoint(start, end)).abs();
+    return variation > 0 && deviation > variation * 0.05;
+  }
+
+  double _safeMidpoint(double start, double end) {
+    return start.isNegative == end.isNegative
+        ? start / 2 + end / 2
+        : (start + end) / 2;
+  }
+
+  double _coordinateVariation(double start, double midpoint, double end) {
+    return [
+      (midpoint - start).abs(),
+      (end - midpoint).abs(),
+      (end - start).abs(),
+    ].reduce((a, b) => a > b ? a : b);
+  }
+
+  bool _isCurveIntervalDiscontinuous(
+    double startT,
+    Point3D start,
+    double endT,
+    Point3D end, {
+    required List<int> probeBudget,
+    required bool Function() canRuleOutPole,
+    int depth = 0,
+    Point3D? anchor,
+    Point3D? referenceScale,
+    Point3D? previousSlope,
+    int increasingX = 0,
+    int increasingY = 0,
+    int increasingZ = 0,
+  }) {
+    if (probeBudget[0] == 0) return false;
+    probeBudget[0]--;
+    final midpointT = _safeMidpoint(startT, endT);
+    final midpoint = evaluateCurve(midpointT);
+    if (!midpoint.x.isFinite || !midpoint.y.isFinite || !midpoint.z.isFinite) {
+      return true;
+    }
+
+    if (_hasPoleLikeSignChange(
+          startT,
+          start.x,
+          endT,
+          end.x,
+          midpoint.x,
+          probeBudget,
+          (point) => point.x,
+          canRuleOutPole,
+        ) ||
+        _hasPoleLikeSignChange(
+          startT,
+          start.y,
+          endT,
+          end.y,
+          midpoint.y,
+          probeBudget,
+          (point) => point.y,
+          canRuleOutPole,
+        ) ||
+        _hasPoleLikeSignChange(
+          startT,
+          start.z,
+          endT,
+          end.z,
+          midpoint.z,
+          probeBudget,
+          (point) => point.z,
+          canRuleOutPole,
+        )) {
+      return true;
+    }
+
+    anchor ??= midpoint;
+    referenceScale ??= Point3D(
+      _coordinateVariation(start.x, midpoint.x, end.x),
+      _coordinateVariation(start.y, midpoint.y, end.y),
+      _coordinateVariation(start.z, midpoint.z, end.z),
+    );
+    final duration = (endT - startT).abs();
+    final slope = Point3D(
+      (end.x - start.x).abs() / duration,
+      (end.y - start.y).abs() / duration,
+      (end.z - start.z).abs() / duration,
+    );
+    final nextIncreasingX =
+        previousSlope != null && slope.x > previousSlope.x * 1.5
+        ? increasingX + 1
+        : 0;
+    final nextIncreasingY =
+        previousSlope != null && slope.y > previousSlope.y * 1.5
+        ? increasingY + 1
+        : 0;
+    final nextIncreasingZ =
+        previousSlope != null && slope.z > previousSlope.z * 1.5
+        ? increasingZ + 1
+        : 0;
+    if (depth >= 8) {
+      final isDiverging =
+          (nextIncreasingX >= 3 &&
+              _maxDeviation(start.x, midpoint.x, end.x, anchor.x) >
+                  referenceScale.x * 5) ||
+          (nextIncreasingY >= 3 &&
+              _maxDeviation(start.y, midpoint.y, end.y, anchor.y) >
+                  referenceScale.y * 5) ||
+          (nextIncreasingZ >= 3 &&
+              _maxDeviation(start.z, midpoint.z, end.z, anchor.z) >
+                  referenceScale.z * 5);
+      if (isDiverging && !canRuleOutPole()) return true;
+      if (depth >= 24) return false;
+
+      // A steep continuous coordinate can still guide probes to a pole
+      // in another coordinate whose sampled values appear nearly linear.
+      final growth = [nextIncreasingX, nextIncreasingY, nextIncreasingZ];
+      final axis = growth.indexOf(growth.reduce((a, b) => a > b ? a : b));
+      if (growth[axis] < 3) return false;
+      final startPoint = axis == 0
+          ? start.x
+          : axis == 1
+          ? start.y
+          : start.z;
+      final midpointPoint = axis == 0
+          ? midpoint.x
+          : axis == 1
+          ? midpoint.y
+          : midpoint.z;
+      final endPoint = axis == 0
+          ? end.x
+          : axis == 1
+          ? end.y
+          : end.z;
+      final leftSlope = (midpointPoint - startPoint).abs() / (duration / 2);
+      final rightSlope = (endPoint - midpointPoint).abs() / (duration / 2);
+      final continueLeft = leftSlope >= rightSlope;
+      return _isCurveIntervalDiscontinuous(
+        continueLeft ? startT : midpointT,
+        continueLeft ? start : midpoint,
+        continueLeft ? midpointT : endT,
+        continueLeft ? midpoint : end,
+        probeBudget: probeBudget,
+        canRuleOutPole: canRuleOutPole,
+        depth: depth + 1,
+        anchor: anchor,
+        referenceScale: referenceScale,
+        previousSlope: slope,
+        increasingX: nextIncreasingX,
+        increasingY: nextIncreasingY,
+        increasingZ: nextIncreasingZ,
+      );
+    }
+
+    final hasSignificantDeviation =
+        _hasSignificantMidpointDeviation(start.x, midpoint.x, end.x) ||
+        _hasSignificantMidpointDeviation(start.y, midpoint.y, end.y) ||
+        _hasSignificantMidpointDeviation(start.z, midpoint.z, end.z);
+    if (!hasSignificantDeviation) return false;
+
+    return _isCurveIntervalDiscontinuous(
+          startT,
+          start,
+          midpointT,
+          midpoint,
+          probeBudget: probeBudget,
+          canRuleOutPole: canRuleOutPole,
+          depth: depth + 1,
+          anchor: anchor,
+          referenceScale: referenceScale,
+          previousSlope: slope,
+          increasingX: nextIncreasingX,
+          increasingY: nextIncreasingY,
+          increasingZ: nextIncreasingZ,
+        ) ||
+        _isCurveIntervalDiscontinuous(
+          midpointT,
+          midpoint,
+          endT,
+          end,
+          probeBudget: probeBudget,
+          canRuleOutPole: canRuleOutPole,
+          depth: depth + 1,
+          anchor: anchor,
+          referenceScale: referenceScale,
+          previousSlope: slope,
+          increasingX: nextIncreasingX,
+          increasingY: nextIncreasingY,
+          increasingZ: nextIncreasingZ,
+        );
+  }
+
+  bool _hasPoleLikeSignChange(
+    double startT,
+    double start,
+    double endT,
+    double end,
+    double midpoint,
+    List<int> probeBudget,
+    double Function(Point3D) coordinate,
+    bool Function() canRuleOutPole,
+  ) {
+    final crossesZero = (start < 0 && end > 0) || (start > 0 && end < 0);
+    final largestEndpoint = start.abs() > end.abs() ? start.abs() : end.abs();
+    final smallestEndpoint = start.abs() < end.abs() ? start.abs() : end.abs();
+    if (!crossesZero ||
+        largestEndpoint <= smallestEndpoint * 1000 ||
+        largestEndpoint <= midpoint.abs() * 1000) {
+      return false;
+    }
+
+    if (probeBudget[0] == 0) return false;
+    probeBudget[0]--;
+    final probeT = start.abs() > end.abs()
+        ? startT + (endT - startT) * 0.1
+        : startT + (endT - startT) * 0.9;
+    final probe = evaluateCurve(probeT);
+    if (!probe.x.isFinite || !probe.y.isFinite || !probe.z.isFinite) {
+      return true;
+    }
+    // A pole near the extreme endpoint has not crossed at the 10% probe, and
+    // its value grows sharply between that probe and the sampled endpoint.
+    final smallerEndpoint = start.abs() < end.abs() ? start : end;
+    final probeValue = coordinate(probe);
+    return probeValue * smallerEndpoint > 0 &&
+        probeValue.abs() > smallerEndpoint.abs() * 1.5 &&
+        largestEndpoint > probeValue.abs() * 1000 &&
+        (midpoint - _safeMidpoint(start, end)).abs() >
+            (end - start).abs() * 0.4 &&
+        !canRuleOutPole();
+  }
+
+  double _maxDeviation(
+    double start,
+    double midpoint,
+    double end,
+    double anchor,
+  ) {
+    return [
+      (start - anchor).abs(),
+      (midpoint - anchor).abs(),
+      (end - anchor).abs(),
+    ].reduce((a, b) => a > b ? a : b);
   }
 
   // ==================================================================
@@ -343,8 +670,13 @@ class Expression3D {
 
     String? error;
     double Function(double, double)? surfX, surfY, surfZ;
+    var params = <String>{};
 
     try {
+      params = _extractParameters(
+        components.map(_normalizeExpression).join(' '),
+        independentVariables: const {'u', 'v'},
+      );
       final varNames = ['u', 'v'];
       for (final key in parameterValues.keys) {
         if (!varNames.contains(key)) varNames.add(key);
@@ -368,11 +700,6 @@ class Expression3D {
     } catch (e) {
       error = e.toString();
     }
-
-    final params = _extractParameters(
-      components.map(_normalizeExpression).join(' '),
-      independentVariables: const {'u', 'v'},
-    );
 
     return Expression3D._(
       rawExpression: trimmed,
@@ -456,10 +783,10 @@ class Expression3D {
   ///
   /// Returns null if the format is invalid.
   static List<String>? _parseParametricComponents(String expr) {
-    final trimmed = expr
-        .replaceAll(RegExp(r'\\left\b'), '')
-        .replaceAll(RegExp(r'\\right\b'), '')
-        .trim();
+    var trimmed = expr.trim();
+    if (trimmed.startsWith(r'\left(') && trimmed.endsWith(r'\right)')) {
+      trimmed = trimmed.substring(5, trimmed.length - 7) + ')';
+    }
     // Must be wrapped in parentheses
     if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) return null;
 
@@ -472,9 +799,9 @@ class Expression3D {
     var start = 0;
 
     for (int i = 0; i < inner.length; i++) {
-      if (inner[i] == '(') depth++;
-      if (inner[i] == ')') depth--;
-      if (inner[i] == ',' && depth == 0) {
+      if ('({['.contains(inner[i])) depth++;
+      if (')}]'.contains(inner[i])) depth--;
+      if (inner[i] == ',' && depth == 0 && (i == 0 || inner[i - 1] != r'\')) {
         components.add(inner.substring(start, i).trim());
         start = i + 1;
       }
@@ -492,8 +819,9 @@ class Expression3D {
     if (result.isEmpty) return '';
 
     // Replace LaTeX commands
-    result = _convertLatex(result);
+    result = MathExpression.convertLatexForParser(result);
     result = result.replaceAll('{', '(').replaceAll('}', ')');
+    result = result.replaceAll(RegExp(r'(?<=\w)\s+(?=\w)'), '*');
     result = result.replaceAll(RegExp(r'\s+'), '');
     if (result.isEmpty) return '';
 
@@ -531,7 +859,7 @@ class Expression3D {
   }
 
   /// Create a single-variable evaluator for parametric curve components.
-  static double Function(double) _createParametricEvaluator(
+  static _CurveComponent _createParametricEvaluator(
     String expr,
     List<String> variableNames,
     Map<String, double> parameterValues,
@@ -549,11 +877,17 @@ class Expression3D {
     }
 
     final evaluate = MathExpressionParser.parse(normalized, variables: allVars);
-    return (double t) {
-      final args = Map<String, num>.from(mergedParams);
-      args['t'] = t;
-      return evaluate(args);
-    };
+    mergedParams.remove('t');
+    return (
+      evaluate: (double t) => evaluate({...mergedParams, 't': t}),
+      hasContinuousRange: (double start, double end) =>
+          MathExpressionParser.hasContinuousRange(
+            normalized,
+            variables: allVars,
+            substitutions: mergedParams,
+            intervals: {'t': (start, end)},
+          ),
+    );
   }
 
   /// Create a two-variable evaluator for parametric surface components.
@@ -594,35 +928,17 @@ class Expression3D {
       'sqrt1_2',
       'sqrt2',
     };
-    const knownFunctions = {
-      'sin',
-      'cos',
-      'tan',
-      'sqrt',
-      'abs',
-      'ln',
-      'log',
-      'exp',
-      'asin',
-      'acos',
-      'atan',
-      'sinh',
-      'cosh',
-      'tanh',
-      'sec',
-      'csc',
-      'cot',
-      'pow',
-      'nrt',
-    };
 
     final result = <String>[...knownVars];
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
       if (!result.contains(name) &&
-          !knownFunctions.contains(name.toLowerCase()) &&
-          !builtinConstants.contains(name)) {
+          !(MathExpressionParser.isSupportedFunction(name) &&
+              expr.startsWith('(', m.end)) &&
+          !builtinConstants.contains(name) &&
+          !(name == name.toUpperCase() &&
+              builtinConstants.contains(name.toLowerCase()))) {
         result.add(name);
       }
     }
@@ -635,27 +951,6 @@ class Expression3D {
     Set<String> independentVariables = const {'x', 'y'},
   }) {
     if (expr.isEmpty) return {};
-    const knownFunctions = {
-      'sin',
-      'cos',
-      'tan',
-      'sqrt',
-      'abs',
-      'ln',
-      'log',
-      'exp',
-      'asin',
-      'acos',
-      'atan',
-      'sinh',
-      'cosh',
-      'tanh',
-      'sec',
-      'csc',
-      'cot',
-      'pow',
-      'nrt',
-    };
     const builtinConstants = {
       'e',
       'pi',
@@ -668,143 +963,67 @@ class Expression3D {
     };
 
     final params = <String>{};
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
-      final normalizedName = name.toLowerCase();
-      if (independentVariables.contains(normalizedName) ||
-          builtinConstants.contains(normalizedName)) {
+      if (independentVariables.contains(name) ||
+          builtinConstants.contains(name) ||
+          (name == name.toUpperCase() &&
+              builtinConstants.contains(name.toLowerCase()))) {
         continue;
       }
-      if (knownFunctions.contains(normalizedName)) continue;
+      if (MathExpressionParser.isSupportedFunction(name) &&
+          expr.startsWith('(', m.end)) {
+        continue;
+      }
       params.add(name);
     }
     return params;
   }
 
-  // ==================================================================
-  // LaTeX conversion (reused from MathExpression)
-  // ==================================================================
-
-  static String _convertLatex(String expr) {
-    var result = expr;
-
-    // \frac
-    result = _replaceFrac(result);
-    result = result.replaceAll(RegExp(r'\\left\b'), '');
-    result = result.replaceAll(RegExp(r'\\right\b'), '');
-    result = result.replaceAll(RegExp(r'\\times\b'), '*');
-    result = result.replaceAll(RegExp(r'\\cdot\b'), '*');
-    result = result.replaceAll(RegExp(r'\\div\b'), '/');
-
-    // Functions
-    result = result.replaceAll(RegExp(r'\\sin\b'), 'sin');
-    result = result.replaceAll(RegExp(r'\\cos\b'), 'cos');
-    result = result.replaceAll(RegExp(r'\\tan\b'), 'tan');
-    result = result.replaceAll(RegExp(r'\\cot\b'), 'cot');
-    result = result.replaceAll(RegExp(r'\\sec\b'), 'sec');
-    result = result.replaceAll(RegExp(r'\\csc\b'), 'csc');
-    result = result.replaceAll(RegExp(r'\\sqrt\b'), 'sqrt');
-    result = result.replaceAll(RegExp(r'\\ln\b'), 'ln');
-    result = result.replaceAll(RegExp(r'\\log\b'), 'log');
-    result = result.replaceAll(RegExp(r'\\exp\b'), 'exp');
-    result = result.replaceAll(RegExp(r'\\sinh\b'), 'sinh');
-    result = result.replaceAll(RegExp(r'\\cosh\b'), 'cosh');
-    result = result.replaceAll(RegExp(r'\\tanh\b'), 'tanh');
-    result = result.replaceAll(RegExp(r'\\arcsin\b'), 'asin');
-    result = result.replaceAll(RegExp(r'\\arccos\b'), 'acos');
-    result = result.replaceAll(RegExp(r'\\arctan\b'), 'atan');
-    result = result.replaceAll(RegExp(r'\\abs\b'), 'abs');
-
-    // Constants
-    result = result.replaceAll(RegExp(r'\\pi\b'), 'pi');
-    result = result.replaceAll(RegExp(r'\\infty\b'), 'Infinity');
-
-    // Greek
-    result = result.replaceAll(RegExp(r'\\alpha\b'), 'alpha');
-    result = result.replaceAll(RegExp(r'\\beta\b'), 'beta');
-    result = result.replaceAll(RegExp(r'\\gamma\b'), 'gamma');
-    result = result.replaceAll(RegExp(r'\\delta\b'), 'delta');
-
-    // Strip any remaining backslash commands
-    result = result.replaceAllMapped(RegExp(r'\\([a-zA-Z]+)'), (m) => m[1]!);
-
-    return result;
-  }
-
-  static String _replaceFrac(String expr) {
-    final fracRegex = RegExp(r'\\frac\b');
-    var result = expr;
-    int pos;
-
-    while ((pos = result.indexOf(fracRegex, 0)) != -1) {
-      final start1 = pos + 5;
-      var idx = start1;
-      while (idx < result.length && result[idx] == ' ') {
-        idx++;
-      }
-      if (idx >= result.length || result[idx] != '{') break;
-
-      int depth = 1;
-      idx++;
-      final contentStart1 = idx;
-      while (idx < result.length && depth > 0) {
-        if (result[idx] == '{') {
-          depth++;
-        } else if (result[idx] == '}') {
-          depth--;
-        }
-        if (depth > 0) idx++;
-      }
-      if (depth != 0) break;
-      final content1 = result.substring(contentStart1, idx);
-      idx++;
-      while (idx < result.length && result[idx] == ' ') {
-        idx++;
-      }
-      if (idx >= result.length || result[idx] != '{') break;
-
-      depth = 1;
-      idx++;
-      final contentStart2 = idx;
-      while (idx < result.length && depth > 0) {
-        if (result[idx] == '{') {
-          depth++;
-        } else if (result[idx] == '}') {
-          depth--;
-        }
-        if (depth > 0) idx++;
-      }
-      if (depth != 0) break;
-      final content2 = result.substring(contentStart2, idx);
-      final braceEnd2 = idx;
-
-      final before = result.substring(0, pos);
-      final after = result.substring(braceEnd2 + 1);
-      result = '$before($content1)/($content2)$after';
-    }
-
-    return result;
-  }
-
   static String _addImplicitMultiplication(String expr) {
-    var result = expr;
+    final tokens =
+        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*|[^\s]')
+            .allMatches(expr)
+            .expand((match) {
+              final token = match[0]!;
+              if (RegExp(r'^[xyzuvt]{2,}$').hasMatch(token)) {
+                return token.split('');
+              }
+              return [token];
+            })
+            .toList();
+    final withProducts = StringBuffer();
+    for (var i = 0; i < tokens.length; i++) {
+      if (i > 0 &&
+          ((double.tryParse(tokens[i - 1]) != null &&
+                  RegExp(r'^(?:[a-zA-Z_]\w*|\()$').hasMatch(tokens[i])) ||
+              (RegExp(r'^[xyzuvt]$').hasMatch(tokens[i - 1]) &&
+                  RegExp(r'^[xyzuvt]$').hasMatch(tokens[i])))) {
+        withProducts.write('*');
+      }
+      withProducts.write(tokens[i]);
+    }
+    var result = withProducts.toString();
     result = result.replaceAllMapped(
-      RegExp(r'(?<![a-zA-Z])([xyzuvt]{2,})(?![a-zA-Z])'),
-      (match) => match[1]!.split('').join('*'),
-    );
-    result = result.replaceAllMapped(
-      RegExp(r'(\d)([a-zA-Z(])'),
-      (m) => '${m[1]!}*${m[2]!}',
-    );
-    result = result.replaceAllMapped(
-      RegExp(r'(\))\s*([a-zA-Z(])'),
+      RegExp(r'(\))\s*([a-zA-Z_0-9.(])'),
       (m) => '${m[1]!}*${m[2]!}',
     );
     result = result.replaceAllMapped(
       RegExp(r'(?<![a-zA-Z])([a-zA-Z])(?![a-zA-Z])\('),
       (match) => '${match[1]}*(',
     );
+    result = result.replaceAllMapped(RegExp(r'\b([a-zA-Z_]\w*)\('), (match) {
+      final name = match[1]!;
+      if (mathGreekNames.contains(name) ||
+          mathConstantInputs.any(
+            (input) => input.name == name || input.name.toUpperCase() == name,
+          ) ||
+          name.contains('_')) {
+        return '$name*(';
+      }
+      return match[0]!;
+    });
     return result;
   }
 }

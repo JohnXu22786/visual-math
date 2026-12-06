@@ -424,7 +424,12 @@ class _FilesDestination extends StatelessWidget {
 }
 
 class ExampleMenu extends StatelessWidget {
-  const ExampleMenu({super.key});
+  const ExampleMenu({
+    super.key,
+    this.documentStorage = const MathDrawingStorage(),
+  });
+
+  final MathDrawingStorage documentStorage;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -432,6 +437,11 @@ class ExampleMenu extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _ExampleLink(
+          title: 'Files',
+          subtitle: 'Open a saved drawing.',
+          page: FilesPage(documentStorage: documentStorage),
+        ),
         _ExampleLink(
           title: 'Standalone 2D canvas',
           subtitle: 'A graph without the formula editor or 3D workspace.',
@@ -445,10 +455,131 @@ class ExampleMenu extends StatelessWidget {
         _ExampleLink(
           title: 'Customized workspace',
           subtitle: 'Host branding, labels, controller, and preferences.',
-          page: const CustomizedWorkspaceExample(),
+          page: CustomizedWorkspaceExample(documentStorage: documentStorage),
         ),
         const _CapabilitiesCard(),
       ],
+    ),
+  );
+}
+
+class FilesPage extends StatefulWidget {
+  const FilesPage({super.key, required this.documentStorage});
+
+  final MathDrawingStorage documentStorage;
+
+  @override
+  State<FilesPage> createState() => _FilesPageState();
+}
+
+class _FilesPageState extends State<FilesPage> {
+  late Future<List<String>> _names;
+  bool _opening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  void _refresh() => _names = widget.documentStorage.listNames();
+
+  Future<void> _open(String name) async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      final document = await widget.documentStorage.load(name);
+      if (!mounted) return;
+      if (document == null) {
+        _showOpenError('找不到此绘图文件。请选择其他绘图。');
+        return;
+      }
+      final controller = MathDrawingController();
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => MathDrawingPage(
+            controller: controller,
+            initialDocument: document,
+            documentStorage: widget.documentStorage,
+          ),
+        ),
+      );
+      if (mounted) setState(_refresh);
+    } catch (error) {
+      if (!mounted) return;
+      // The decoder also uses these compatibility errors for invalid metadata.
+      final message = switch (error) {
+        FormatException(:final message)
+            when message.startsWith('Unsupported .vm document version:') =>
+          '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
+        FormatException(:final message)
+            when message.startsWith(
+              'This document requires unsupported features.',
+            ) =>
+          '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
+        FormatException() => '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
+        _ => '无法打开绘图。请重试，或选择其他绘图。',
+      };
+      _showOpenError(message);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  void _showOpenError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _startDrawing() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            MathDrawingPage(documentStorage: widget.documentStorage),
+      ),
+    );
+    if (mounted) setState(_refresh);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Files')),
+    body: FutureBuilder<List<String>>(
+      future: _names,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return const Center(child: Text('无法读取绘图列表。请返回后重试。'));
+        }
+        final names = snapshot.data!;
+        if (names.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('没有已保存的绘图'),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: _startDrawing,
+                  icon: const Icon(Icons.draw_outlined),
+                  label: const Text('前往绘图'),
+                ),
+              ],
+            ),
+          );
+        }
+        return ListView(
+          children: [
+            for (final name in names)
+              ListTile(
+                title: Text(name),
+                onTap: _opening ? null : () => _open(name),
+              ),
+          ],
+        );
+      },
     ),
   );
 }
@@ -498,7 +629,12 @@ class Standalone3DExample extends StatelessWidget {
 }
 
 class CustomizedWorkspaceExample extends StatefulWidget {
-  const CustomizedWorkspaceExample({super.key});
+  const CustomizedWorkspaceExample({
+    super.key,
+    this.documentStorage = const MathDrawingStorage(),
+  });
+
+  final MathDrawingStorage documentStorage;
 
   @override
   State<CustomizedWorkspaceExample> createState() =>
@@ -524,6 +660,7 @@ class _CustomizedWorkspaceExampleState
   Widget build(BuildContext context) => MathDrawingPage(
     initialExpression: 'x^2',
     controller: _controller,
+    documentStorage: widget.documentStorage,
     options: MathWorkspaceOptions(
       persistence: const MathWorkspacePersistence(
         namespace: 'integration_demo',
@@ -555,21 +692,6 @@ class _CustomizedWorkspaceExampleState
         ),
         density: MathWorkspaceDensity.compact,
         responsiveBreakpoint: 720,
-      ),
-      appBarBuilder: (context, defaultAppBar) => AppBar(
-        title: const Text('Acme • Studio Math'),
-        actions: [
-          IconButton(
-            tooltip: 'Zoom in',
-            onPressed: _controller.zoomIn,
-            icon: const Icon(Icons.zoom_in),
-          ),
-          IconButton(
-            tooltip: 'Reset view',
-            onPressed: _controller.resetView,
-            icon: const Icon(Icons.restart_alt),
-          ),
-        ],
       ),
       canvas2DOverlayBuilder: (context, defaultOverlay, actions) => Stack(
         children: [

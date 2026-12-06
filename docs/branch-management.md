@@ -6,22 +6,18 @@ This guide describes the branch conventions for Visual Math contributors and mai
 
 External contributors should usually fork the repository, create a short-lived working branch from the intended pull request base in their fork, and submit a pull request to this repository. Do not push directly to shared branches.
 
-Use a lowercase type prefix and a short topic, with words separated by hyphens. The prefix should match the change type and, where possible, the type used in the commit message. If Visual Math configures pull request template categories, these suggested categories can guide the mapping:
+Follow the branch naming convention in [`BRANCHING.md`](../BRANCHING.md), which is the authoritative guide for short-lived contributor branches. Use `<type>/<task-id>--<short-kebab-description>` with one of its canonical types. The table below maps those types to their suggested use and pull request category; it does not define alternate branch patterns. Older branches may use legacy names such as `feat` or `bugfix`; leave them intact, and use `feature` or `fix` for new branches.
 
-| Branch pattern | Suggested use | Suggested pull request category |
+| Canonical type | Suggested use | Suggested pull request category |
 | --- | --- | --- |
-| `feat/<topic>` | New features or user-visible capabilities | Feature |
-| `fix/<topic>` | Bug fixes, including urgent fixes | Bug fix |
-| `docs/<topic>` | Documentation changes | Documentation |
-| `style/<topic>` | Formatting or style changes that do not affect behavior | Chore |
-| `refactor/<topic>` | Code restructuring that does not change external behavior | Refactor |
-| `perf/<topic>` | Performance improvements | Performance |
-| `test/<topic>` | Adding or maintaining tests | Test |
-| `ci/<topic>` | Continuous integration configuration | CI/build |
-| `cd/<topic>` | Continuous delivery or release automation | CI/build |
-| `build/<topic>` | Build system or build dependency changes | CI/build |
-| `chore/<topic>` | Other maintenance work | Chore |
-| `revert/<topic>` | Reverting an existing change | Category of the reverted change |
+| `feature` | New features or user-visible capabilities | Feature |
+| `fix` | Bug fixes, including urgent fixes | Bug fix |
+| `docs` | Documentation changes | Documentation |
+| `test` | Adding or maintaining tests | Test |
+| `refactor` | Code restructuring that does not change external behavior | Refactor |
+| `ci` | Continuous integration, delivery, or build configuration | CI/build |
+| `chore` | Other maintenance work | Chore |
+| `release` | Release preparation work on a short-lived task branch | Release |
 
 Create each working branch from the actual pull request base. The default base is `main`; use a version branch only when an issue or maintainer specifies it. State the target branch, version line, and purpose in each pull request, and meet that base branch's review and CI requirements.
 

@@ -1,7 +1,39 @@
+import 'dart:ui' show Paragraph;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
+
+class _CountingCanvas extends Fake implements Canvas {
+  int lines = 0;
+  int circles = 0;
+  int paths = 0;
+  int paragraphs = 0;
+
+  @override
+  void drawPath(Path path, Paint paint) => paths++;
+
+  @override
+  void drawParagraph(Paragraph paragraph, Offset offset) => paragraphs++;
+
+  @override
+  void drawCircle(Offset center, double radius, Paint paint) {
+    circles++;
+  }
+
+  final segments = <(Offset, Offset)>[];
+
+  @override
+  void drawRect(Rect rect, Paint paint) {}
+
+  @override
+  void drawLine(Offset p1, Offset p2, Paint paint) {
+    lines++;
+    segments.add((p1, p2));
+    if (lines > 202) throw StateError('Grid has too many lines');
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -80,6 +112,69 @@ void main() {
       await tester.pump();
       // Camera should be back to initial
       expect(state.camera.distance, closeTo(initialCamera.distance, 1e-10));
+    });
+
+    testWidgets('fitToView keeps camera finite for extreme finite points', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final state = key.currentState!;
+      state.setObjects([
+        Object3D.point(const Point3D(1e308, 0, 0)),
+        Object3D.point(const Point3D(1.1e308, 0, 0)),
+      ]);
+      state.fitToView();
+
+      expect(state.camera.target.x, closeTo(1.05e308, 1e293));
+      expect(state.camera.target.x.isFinite, isTrue);
+      expect(state.camera.target.y.isFinite, isTrue);
+      expect(state.camera.target.z.isFinite, isTrue);
+      expect(state.camera.distance.isFinite, isTrue);
+      expect(state.camera.position.x.isFinite, isTrue);
+      expect(state.camera.position.y.isFinite, isTrue);
+      expect(state.camera.position.z.isFinite, isTrue);
+
+      final fittedCamera = state.camera;
+      state.setObjects([
+        Object3D.point(const Point3D(1e308, 1e308, 1e308)),
+        Object3D.point(const Point3D(1.0000000000000002e308, 1e308, 1e308)),
+      ]);
+      state.fitToView();
+
+      expect(state.camera.target, fittedCamera.target);
+      expect(state.camera.distance, fittedCamera.distance);
+
+      state.setProjectionType(ProjectionType.perspective);
+      state.setObjects([
+        Object3D.point(const Point3D(1.6e308, 0, 0)),
+        Object3D.point(const Point3D(1.79e308, 0, 0)),
+      ]);
+      state.fitToView();
+
+      expect(state.camera.target, fittedCamera.target);
+      expect(state.camera.distance, fittedCamera.distance);
+
+      state.setObjects([
+        Object3D.point(const Point3D(-double.maxFinite, 0, 0)),
+        Object3D.point(const Point3D(double.maxFinite, 0, 0)),
+      ]);
+      state.fitToView();
+
+      expect(state.camera.target, fittedCamera.target);
+      expect(state.camera.distance, fittedCamera.distance);
     });
   });
 
@@ -405,6 +500,229 @@ void main() {
   });
 
   group('MathCanvas3DPainter', () {
+    test('reference geometry behind the camera is hidden in perspective', () {
+      _CountingCanvas paint(ProjectionType projection) {
+        final canvas = _CountingCanvas();
+        MathCanvas3DPainter(
+          cameraDistance: 1,
+          cameraTheta: 0,
+          cameraPhi: -1.5,
+          cameraTarget: const Point3D(0, 0, 20),
+          projectionType: projection,
+          showPlane: true,
+          showGrid: true,
+          showAxes: true,
+        ).paint(canvas, const Size(400, 400));
+        return canvas;
+      }
+
+      final perspective = paint(ProjectionType.perspective);
+      expect(perspective.paths, 0);
+      expect(perspective.lines, 0);
+      expect(perspective.circles, 0);
+      expect(perspective.paragraphs, 0);
+
+      final parallel = paint(ProjectionType.parallel);
+      expect(parallel.paths, greaterThan(0));
+      expect(parallel.lines, greaterThan(0));
+      expect(parallel.circles, 1);
+      expect(parallel.paragraphs, greaterThan(0));
+    });
+
+    test('perspective points respect the near plane', () {
+      int paintPoint(double y, ProjectionType projectionType) {
+        final canvas = _CountingCanvas();
+        MathCanvas3DPainter(
+          cameraTheta: 0,
+          cameraPhi: 0,
+          projectionType: projectionType,
+          showAxes: false,
+          showPlane: false,
+          showGrid: false,
+          showLabels: false,
+          objects: [Object3D.point(Point3D(0, y, 0))],
+        ).paint(canvas, const Size(400, 400));
+        return canvas.circles;
+      }
+
+      expect(paintPoint(9.95, ProjectionType.perspective), 0);
+      expect(paintPoint(9.8, ProjectionType.perspective), 1);
+      expect(paintPoint(9.95, ProjectionType.parallel), 1);
+    });
+
+    test('clipped selected points do not draw guides', () {
+      final canvas = _CountingCanvas();
+      const point = Object3D.point(Point3D(0, 9.95, 0));
+      MathCanvas3DPainter(
+        cameraTheta: 0,
+        cameraPhi: 0,
+        projectionType: ProjectionType.perspective,
+        showAxes: false,
+        showPlane: false,
+        showGrid: false,
+        showLabels: false,
+        objects: const [point],
+        selectedPoint: point,
+      ).paint(canvas, const Size(400, 400));
+      expect(canvas.circles, 0);
+      expect(canvas.lines, 0);
+    });
+
+    test('selected point ground guides clip at the near depth plane', () {
+      const point = Object3D.point(Point3D(0, 20, 20));
+      const target = Point3D.origin;
+      const cameraDistance = 10.0;
+      const cameraTheta = 0.0;
+      const cameraPhi = -0.8;
+      final canvas = _CountingCanvas();
+      const size = Size(400, 400);
+      MathCanvas3DPainter(
+        cameraDistance: cameraDistance,
+        cameraTheta: cameraTheta,
+        cameraPhi: cameraPhi,
+        cameraTarget: target,
+        projectionType: ProjectionType.perspective,
+        showAxes: false,
+        showPlane: false,
+        showGrid: false,
+        showLabels: false,
+        objects: const [point],
+        selectedPoint: point,
+      ).paint(canvas, size);
+
+      final camera = Camera3D(
+        target: target,
+        distance: cameraDistance,
+        theta: cameraTheta,
+        phi: cameraPhi,
+      );
+      final projection = Projection3D.perspective(
+        width: size.width,
+        height: size.height,
+      );
+      final pointScreen = worldToScreen(point.point, camera, projection);
+      final ground = Point3D(point.point.x, point.point.y, 0);
+      final pointDepth = pointScreen.z;
+      final groundDepth = worldToScreen(ground, camera, projection).z;
+      expect(pointDepth, greaterThan(projection.near));
+      expect(groundDepth, lessThan(projection.near));
+
+      final clippedFraction =
+          (projection.near - pointDepth) / (groundDepth - pointDepth);
+      final clippedGround =
+          point.point + (ground - point.point) * clippedFraction;
+      final clippedScreen = worldToScreen(clippedGround, camera, projection);
+      final selectedCenter = Offset(pointScreen.x, pointScreen.y);
+      final expectedGuideEnd = Offset(clippedScreen.x, clippedScreen.y);
+      expect(
+        canvas.segments.any(
+          (segment) =>
+              (segment.$1 - selectedCenter).distance < 1e-6 &&
+              (segment.$2 - expectedGuideEnd).distance < 1e-5,
+        ),
+        isTrue,
+      );
+      expect(
+        canvas.segments.every(
+          (segment) =>
+              segment.$1.dx.isFinite &&
+              segment.$1.dy.isFinite &&
+              segment.$2.dx.isFinite &&
+              segment.$2.dy.isFinite,
+        ),
+        isTrue,
+      );
+    });
+
+    test('grid lines stay on world coordinates after fractional pans', () {
+      for (final distance in [10.0, 10.2, 100.0]) {
+        for (final target in [
+          Point3D.origin,
+          const Point3D(0.3, -0.7, 0),
+          const Point3D(-2.3, 1.7, 0),
+        ]) {
+          final canvas = _CountingCanvas();
+          MathCanvas3DPainter(
+            cameraDistance: distance,
+            cameraTarget: target,
+            projectionType: ProjectionType.perspective,
+            showGrid: true,
+            showPlane: false,
+            showAxes: false,
+          ).paint(canvas, const Size(400, 400));
+          final camera = Camera3D(target: target, distance: distance);
+          final projection = Projection3D.perspective(width: 400, height: 400);
+          final range = distance * 1.5;
+          final step = distance == 100 ? 3.0 : 1.0;
+          for (final coordinates in [
+            (0.0, 0.0),
+            (step, step),
+            (
+              ((target.y + range) / step).floor() * step,
+              ((target.x + range) / step).floor() * step,
+            ),
+          ]) {
+            for (final endpoints in [
+              (
+                Point3D(target.x - range, coordinates.$1, 0),
+                Point3D(target.x + range, coordinates.$1, 0),
+              ),
+              (
+                Point3D(coordinates.$2, target.y - range, 0),
+                Point3D(coordinates.$2, target.y + range, 0),
+              ),
+            ]) {
+              var start = endpoints.$1;
+              var end = endpoints.$2;
+              final startDepth = worldToScreen(start, camera, projection).z;
+              final endDepth = worldToScreen(end, camera, projection).z;
+              if (startDepth < projection.near && endDepth < projection.near) {
+                continue;
+              }
+              final delta = end - start;
+              if (startDepth < projection.near) {
+                start =
+                    start +
+                    delta *
+                        ((projection.near - startDepth) /
+                            (endDepth - startDepth));
+              } else if (endDepth < projection.near) {
+                end =
+                    start +
+                    delta *
+                        ((projection.near - startDepth) /
+                            (endDepth - startDepth));
+              }
+              final a = worldToScreen(start, camera, projection);
+              final b = worldToScreen(end, camera, projection);
+              expect(
+                canvas.segments.any(
+                  (line) =>
+                      (line.$1 - Offset(a.x, a.y)).distance < 1e-6 &&
+                      (line.$2 - Offset(b.x, b.y)).distance < 1e-6,
+                ),
+                isTrue,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('grid rendering remains bounded at large camera distances', () {
+      for (final distance in [10.0, 10000.0, 1e20, double.maxFinite]) {
+        final canvas = _CountingCanvas();
+        MathCanvas3DPainter(
+          cameraDistance: distance,
+          cameraTarget: const Point3D(1e20, 1e20, 0),
+          showGrid: true,
+          showPlane: false,
+          showAxes: false,
+        ).paint(canvas, const Size(400, 400));
+        expect(canvas.lines, inInclusiveRange(1, 202));
+      }
+    });
+
     test('painter shouldRepaint returns true when camera changes', () {
       const painter1 = MathCanvas3DPainter(
         cameraDistance: 10,
@@ -433,18 +751,29 @@ void main() {
       expect(painter1.shouldRepaint(painter2), isFalse);
     });
 
-    test('painter shouldRepaint returns true when objects change', () {
+    test('painter shouldRepaint returns true when objects are replaced', () {
       const painter1 = MathCanvas3DPainter(
+        objects: [Object3D.point(Point3D(1, 2, 3))],
+      );
+      const painter2 = MathCanvas3DPainter();
+      expect(painter1.shouldRepaint(painter2), isTrue);
+    });
+
+    test('painter shouldRepaint detects in-place object changes', () {
+      final objects = <Object3D>[];
+      final painter1 = MathCanvas3DPainter(
         cameraDistance: 10,
         cameraTheta: 0,
         cameraPhi: 0.785,
-        objects: [Object3D.point(Point3D(1, 2, 3))],
+        objects: objects,
         objectsVersion: 1,
       );
-      const painter2 = MathCanvas3DPainter(
+      objects.add(const Object3D.point(Point3D(1, 2, 3)));
+      final painter2 = MathCanvas3DPainter(
         cameraDistance: 10,
         cameraTheta: 0,
         cameraPhi: 0.785,
+        objects: objects,
         objectsVersion: 0,
       );
       expect(painter1.shouldRepaint(painter2), isTrue);

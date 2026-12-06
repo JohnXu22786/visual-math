@@ -2,6 +2,7 @@ name: CI Checks
 
 on:
   pull_request:
+    branches: [main, v0.2, 'release/*.*']
   workflow_dispatch:
 
 concurrency:

@@ -6,6 +6,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math/visual_math.dart' as vm;
 
+Future<void> _plotFormula(WidgetTester tester) async {
+  final apply = find.byTooltip('绘制');
+  if (apply.evaluate().isEmpty) {
+    await tester.tap(find.byTooltip('公式操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开数学键盘'));
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(apply.first);
+  await tester.tap(apply.first);
+  await tester.pumpAndSettle();
+  final hide = find.byTooltip('收起数学键盘');
+  if (hide.evaluate().isNotEmpty) {
+    await tester.tap(hide);
+    await tester.pumpAndSettle();
+  }
+  final menu = find.byTooltip('公式操作').first;
+  await tester.ensureVisible(menu);
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+  final sourceMode = find.text('切换到 LaTeX 输入');
+  if (sourceMode.evaluate().isNotEmpty) {
+    await tester.tap(sourceMode);
+    await tester.pumpAndSettle();
+  }
+}
+
 Widget _app(MathWorkspaceOptions options) => MaterialApp(
   home: MathDrawingPage(
     options: options,
@@ -119,6 +146,38 @@ void main() {
     expect(find.byType(MathCanvas3D), findsOneWidget);
     expect(find.byType(MathCanvas), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('custom formula editor receives the configured active label', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialMathematicalMode: true,
+          initialShowWebView: false,
+          options: MathWorkspaceOptions(
+            presentation: const MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(formulaLabel: 'Equation {index}'),
+            ),
+            formulaEditorBuilder: (_, _, actions) => Column(
+              children: [
+                Text(actions.activeFormulaLabel ?? ''),
+                TextButton(
+                  onPressed: () => actions.activateFormula(0),
+                  child: const Text('Activate formula'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Activate formula'));
+    await tester.pump();
+
+    expect(find.text('Equation 1'), findsOneWidget);
   });
 
   testWidgets('namespaced editor preference does not overwrite legacy key', (
@@ -534,6 +593,46 @@ void main() {
     expect(find.byTooltip('Localized 放大'), findsOneWidget);
   });
 
+  testWidgets('custom polygon side counts stay within supported bounds', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          options: MathWorkspaceOptions(
+            show2D: false,
+            initialView: ViewMode.mode3D,
+            persistence: const MathWorkspacePersistence(enabled: false),
+            threeDToolsBuilder: (context, content, regionActions) {
+              actions = regionActions;
+              return content;
+            },
+          ),
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    for (final entry in {2: 3, 13: 12, 7: 7}.entries) {
+      actions.setPolygonSides(entry.key);
+      actions.select3DTool(ConstructionTool.regularPolygon);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot!.polygonSides3D, entry.value);
+      expect(
+        tester
+            .widget<DropdownButton<int>>(find.byType(DropdownButton<int>))
+            .value,
+        entry.value,
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('custom 3D tool selection updates the workspace controller', (
     tester,
   ) async {
@@ -636,6 +735,97 @@ void main() {
 
     expect(controller.formulas.single.rawExpression, 'y');
     expect(formulaEdits, ['y']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reverting a formula publishes its committed expression', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    final edits = <String>[];
+    final snapshotsAtEdit = <String>[];
+    controller.onFormulaEdited = (_, expression) {
+      edits.add(expression);
+      snapshotsAtEdit.add(controller.formulas.single.rawExpression);
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialExpression: 'x',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          options: const MathWorkspaceOptions(show3D: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _plotFormula(tester);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'x+1');
+    await tester.pumpAndSettle();
+    expect(controller.formulas.single.rawExpression, 'x+1');
+
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+
+    expect(controller.formulas.single.rawExpression, 'x');
+    expect(edits, ['x+1', 'x']);
+    expect(snapshotsAtEdit, ['x+1', 'x']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reverting an empty formula draft restores its committed text', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialExpression: 'x',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          options: const MathWorkspaceOptions(show3D: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _plotFormula(tester);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.undo), findsOneWidget);
+    expect(controller.formulas.single.rawExpression, isEmpty);
+
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+
+    expect(controller.formulas.single.rawExpression, 'x');
+    expect(find.byType(TextField), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'x',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('2D overlay default content can be wrapped', (tester) async {
+    await tester.pumpWidget(
+      _app(
+        MathWorkspaceOptions(
+          show3D: false,
+          canvas2DOverlayBuilder: (context, defaultOverlay, actions) =>
+              Padding(padding: const EdgeInsets.all(8), child: defaultOverlay),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byTooltip('放大'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

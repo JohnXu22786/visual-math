@@ -36,6 +36,9 @@ class MathExpression {
   /// Set of parameter names extracted from the expression (e.g. {"a", "b"}).
   final Set<String> parameters;
 
+  /// Values bound to parameters when this expression was compiled.
+  final Map<String, double> parameterValues;
+
   /// For explicit functions: evaluates at a given x value.
   /// For implicit equations: evaluates f(x, y) at a given x (y defaults to 0).
   final double Function(double) evaluator;
@@ -58,6 +61,7 @@ class MathExpression {
     required this.type,
     required this.latexDisplay,
     required this.parameters,
+    this.parameterValues = const {},
     required this.evaluator,
     this.implicitEvaluator,
     String? parseError,
@@ -146,6 +150,9 @@ class MathExpression {
           : MathExpressionType.explicit,
       latexDisplay: _toLatexDisplay(trimmed),
       parameters: params,
+      parameterValues: Map.unmodifiable({
+        for (final name in params) name: parameterValues[name] ?? 1.0,
+      }),
       evaluator:
           evalFn ??
           ((double x) {
@@ -154,6 +161,30 @@ class MathExpression {
       implicitEvaluator: implicitFn,
       parseError: error,
     );
+  }
+
+  /// Evaluate a scalar domain bound without treating coordinates as constants.
+  static double? resolveDomainBound(
+    String? source,
+    Map<String, double> parameterValues,
+  ) {
+    if (source == null || source.trim().isEmpty || source.contains('=')) {
+      return null;
+    }
+    final expression = MathExpression.fromInput(
+      source,
+      parameterValues: parameterValues,
+    );
+    if (!expression.isValid ||
+        RegExp(r'\b[xy]\b').hasMatch(expression.normalizedExpression)) {
+      return null;
+    }
+    try {
+      final value = expression.evaluator(0);
+      return value.isFinite ? value : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Create an updated evaluator with new parameter values.
@@ -187,6 +218,9 @@ class MathExpression {
       type: type,
       latexDisplay: latexDisplay,
       parameters: parameters,
+      parameterValues: Map.unmodifiable({
+        for (final name in parameters) name: parameterValues[name] ?? 1.0,
+      }),
       evaluator:
           evalFn ??
           ((double x) {
@@ -204,6 +238,7 @@ class MathExpression {
     type: type,
     latexDisplay: latexDisplay,
     parameters: Set.unmodifiable(parameters),
+    parameterValues: Map.unmodifiable(parameterValues),
     evaluator: evaluator,
     implicitEvaluator: implicitEvaluator,
     parseError: parseError,
@@ -241,6 +276,9 @@ class MathExpression {
     }
 
     final step = (xMax - xMin) / (numPoints - 1);
+    double midpoint(double a, double b) =>
+        a.isNegative == b.isNegative ? a + (b - a) / 2 : (a + b) / 2;
+
     final segments = <List<Map<String, double>>>[];
     var currentSegment = <Map<String, double>>[];
 
@@ -259,8 +297,8 @@ class MathExpression {
             final previousX = previous['x']!;
             final previousY = previous['y']!;
             try {
-              final midpointY = evaluator((previousX + x) / 2);
-              final expectedMidpointY = (previousY + y) / 2;
+              final midpointY = evaluator(midpoint(previousX, x));
+              final expectedMidpointY = midpoint(previousY, y);
               final scale = [
                 1.0,
                 previousY.abs(),
@@ -303,6 +341,27 @@ class MathExpression {
     double yMax = 10,
     int gridX = 80,
     int gridY = 80,
+  }) => _sampleContourSegments(
+    xMin: xMin,
+    xMax: xMax,
+    yMin: yMin,
+    yMax: yMax,
+    gridX: gridX,
+    gridY: gridY,
+    refinements: 3,
+  );
+
+  // Finite sampling cannot prove continuity; limit local refinement near a
+  // suspected discontinuity and leave a gap if it cannot resolve the cell.
+  List<List<Map<String, double>>> _sampleContourSegments({
+    required double xMin,
+    required double xMax,
+    required double yMin,
+    required double yMax,
+    required int gridX,
+    required int gridY,
+    required int refinements,
+    bool inheritedNonFiniteEndpoint = false,
   }) {
     final result = <List<Map<String, double>>>[];
     if (!isValid ||
@@ -318,11 +377,37 @@ class MathExpression {
     }
     if (type == MathExpressionType.explicit) return result;
 
+    if (!(xMax - xMin).isFinite && gridX == 1) gridX = 2;
+    if (!(yMax - yMin).isFinite && gridY == 1) gridY = 2;
+
     final evaluator2D = implicitEvaluator;
     if (evaluator2D == null) return result;
+    final equationParts = normalizedExpression.split('=');
+    if (equationParts.length != 2) return result;
+    final zeroResidual = '(${equationParts[0]})-(${equationParts[1]})';
+    final expressionVariables = ['x', 'y', ...parameters];
+    var rejectedUnderflowZero = false;
+    var touchingSawNonFiniteEndpoint = false;
 
-    final stepX = (xMax - xMin) / gridX;
-    final stepY = (yMax - yMin) / gridY;
+    double step(double min, double max, int count) {
+      final span = max - min;
+      return span.isFinite ? span / count : max / count - min / count;
+    }
+
+    double interpolate(double min, double max, double t) =>
+        _interpolateCoordinate(min, max, t);
+    double coordinate(double min, double max, int index, int count) {
+      final span = max - min;
+      return span.isFinite
+          ? min + index * (span / count)
+          : interpolate(min, max, index / count);
+    }
+
+    final stepX = step(xMin, xMax, gridX);
+    final stepY = step(yMin, yMax, gridY);
+    if (!stepX.isFinite || !stepY.isFinite || stepX <= 0 || stepY <= 0) {
+      return result;
+    }
 
     // Evaluate f at each grid point
     final grid = <List<double>>[];
@@ -330,9 +415,9 @@ class MathExpression {
       grid.add(List<double>.filled(gridY + 1, double.nan));
     }
     for (int ix = 0; ix <= gridX; ix++) {
-      final x = xMin + ix * stepX;
+      final x = coordinate(xMin, xMax, ix, gridX);
       for (int iy = 0; iy <= gridY; iy++) {
-        final y = yMin + iy * stepY;
+        final y = coordinate(yMin, yMax, iy, gridY);
         try {
           grid[ix][iy] = evaluator2D(x, y);
         } catch (_) {
@@ -341,6 +426,235 @@ class MathExpression {
       }
     }
 
+    // A sign change alone also occurs at poles. Refine the bracket and only
+    // accept it when the residual approaches zero relative to its endpoints.
+    double? crossing(
+      double x1,
+      double y1,
+      double x2,
+      double y2,
+      double a,
+      double b,
+    ) {
+      if (a == 0) return 0;
+      if (b == 0) return 1;
+      if (a.isFinite && b.isFinite) {
+        final scale = a.abs() > b.abs() ? a.abs() : b.abs();
+        final ratioA = a.abs() / scale;
+        final ratioB = b.abs() / scale;
+        final estimate = ratioA / (ratioA + ratioB);
+        try {
+          if (evaluator2D(
+                _interpolateCoordinate(x1, x2, estimate),
+                _interpolateCoordinate(y1, y2, estimate),
+              ) ==
+              0) {
+            return estimate;
+          }
+        } catch (_) {
+          // Continue with bracket refinement if interpolation is undefined.
+        }
+      }
+      var lo = 0.0;
+      var hi = 1.0;
+      var left = a;
+      var right = b;
+      var infiniteBracketScale = 0.0;
+      if (!a.isFinite && !b.isFinite) {
+        for (final position in [1 / 3, 2 / 3]) {
+          try {
+            final value = evaluator2D(
+              _interpolateCoordinate(x1, x2, position),
+              _interpolateCoordinate(y1, y2, position),
+            ).abs();
+            if (value.isFinite && value > infiniteBracketScale) {
+              infiniteBracketScale = value;
+            }
+          } catch (_) {
+            // Keep the finite scale from any other successful probe.
+          }
+        }
+      }
+      final threshold = a.isFinite && b.isFinite
+          ? () {
+              final smaller = a.abs() < b.abs() ? a.abs() : b.abs();
+              final larger = a.abs() > b.abs() ? a.abs() : b.abs();
+              // Floating-point evaluation can leave a small residual at a real root.
+              final roundingAllowance = larger * 1e-14;
+              return roundingAllowance < smaller
+                  ? smaller * 0.001 + roundingAllowance
+                  : smaller;
+            }()
+          : a.isFinite || b.isFinite
+          ? (a.isFinite ? a.abs() : b.abs()) * 1e-14
+          : infiniteBracketScale * 1e-12;
+      for (var i = 0; i < 1100; i++) {
+        final t = (lo + hi) / 2;
+        if (t == lo || t == hi) break;
+        double value;
+        try {
+          value = evaluator2D(
+            _interpolateCoordinate(x1, x2, t),
+            _interpolateCoordinate(y1, y2, t),
+          );
+        } catch (_) {
+          return null;
+        }
+        if (value.isNaN) return null;
+        if (value == 0) {
+          if (!a.isFinite || !b.isFinite) {
+            double probe(double position) {
+              try {
+                return evaluator2D(
+                  _interpolateCoordinate(x1, x2, position),
+                  _interpolateCoordinate(y1, y2, position),
+                );
+              } catch (_) {
+                return double.nan;
+              }
+            }
+
+            var bracketsFiniteRoot = false;
+            for (var divisor = 4; divisor <= 1024; divisor *= 2) {
+              final offset = (hi - lo) / divisor;
+              final before = probe(t - offset);
+              final after = probe(t + offset);
+              if (before.isFinite &&
+                  after.isFinite &&
+                  before != 0 &&
+                  after != 0 &&
+                  (before < 0) != (after < 0)) {
+                bracketsFiniteRoot = true;
+                break;
+              }
+            }
+            if (!bracketsFiniteRoot) {
+              rejectedUnderflowZero = true;
+              return null;
+            }
+          }
+          return t;
+        }
+        if ((value < 0) == (left < 0)) {
+          lo = t;
+          left = value;
+        } else {
+          hi = t;
+          right = value;
+        }
+      }
+      if (lo > 0 && left.abs() <= threshold) return lo;
+      if (hi < 1 && right.abs() <= threshold) return hi;
+      return null;
+    }
+
+    bool isStructurallyZeroAt(double x, double y) =>
+        MathExpressionParser.isIdenticallyZeroAfterSubstitution(
+          zeroResidual,
+          variables: expressionVariables,
+          substitutions: {...parameterValues, 'x': x, 'y': y},
+          intervals: const {},
+        );
+
+    // Look for an interior minimum of |f| on an edge whose endpoints have
+    // the same sign. This detects some tangential roots; finite samples cannot
+    // distinguish every root from an arbitrarily small positive minimum.
+    double? touching(
+      double x1,
+      double y1,
+      double x2,
+      double y2,
+      double a,
+      double b,
+    ) {
+      if (a.isNaN || b.isNaN) return null;
+      if (!a.isFinite || !b.isFinite) {
+        touchingSawNonFiniteEndpoint = true;
+        return null;
+      }
+      if (a == 0 || b == 0 || (a < 0) != (b < 0)) return null;
+      double signedValue(double t) {
+        try {
+          return evaluator2D(
+            _interpolateCoordinate(x1, x2, t),
+            _interpolateCoordinate(y1, y2, t),
+          );
+        } catch (_) {
+          return double.nan;
+        }
+      }
+
+      double value(double t) => signedValue(t).abs();
+
+      final middle = value(0.5);
+      if (!middle.isFinite) return null;
+      final scale = a.abs() > b.abs() ? a.abs() : b.abs();
+      // A quadratic estimate identifies a possible interior minimum even when
+      // it is closer to an endpoint than to the middle of the edge.
+      final curvature = a.abs() - 2 * middle + b.abs();
+      final vertex = curvature > scale * 1e-12
+          ? 0.5 + (a.abs() - b.abs()) / (4 * curvature)
+          : double.nan;
+      var lo = 0.0;
+      var hi = 1.0;
+      if (!vertex.isFinite || vertex <= 0 || vertex >= 1) {
+        final samples = [a.abs(), value(0.25), middle, value(0.75), b.abs()];
+        var minimum = -1;
+        for (var i = 1; i < 4; i++) {
+          if (samples[i].isFinite &&
+              samples[i] < samples[i - 1] &&
+              samples[i] < samples[i + 1]) {
+            minimum = i;
+            break;
+          }
+        }
+        if (minimum < 0) return null;
+        lo = (minimum - 1) / 4;
+        hi = (minimum + 1) / 4;
+      }
+      const fraction = 0.3819660112501051;
+      var left = lo + (hi - lo) * fraction;
+      var right = hi - (hi - lo) * fraction;
+      var leftValue = value(left);
+      var rightValue = value(right);
+      for (var i = 0; i < 80; i++) {
+        if (!leftValue.isFinite || !rightValue.isFinite) return null;
+        if (leftValue < rightValue) {
+          hi = right;
+          right = left;
+          rightValue = leftValue;
+          left = lo + (hi - lo) * fraction;
+          leftValue = value(left);
+        } else {
+          lo = left;
+          left = right;
+          leftValue = rightValue;
+          right = hi - (hi - lo) * fraction;
+          rightValue = value(right);
+        }
+      }
+      final t = leftValue < rightValue ? left : right;
+      final residual = leftValue < rightValue ? leftValue : rightValue;
+      final zeroIsProven =
+          !inheritedNonFiniteEndpoint ||
+          residual != 0 ||
+          isStructurallyZeroAt(
+            _interpolateCoordinate(x1, x2, t),
+            _interpolateCoordinate(y1, y2, t),
+          );
+      return scale.isFinite && residual <= scale * 1e-14 && zeroIsProven
+          ? t
+          : null;
+    }
+
+    bool crossingsHaveSameSign(double a, double b, double c, double d) {
+      final values = [a, b, c, d].where((v) => v != 0);
+      return values.isNotEmpty &&
+          values.every((v) => (v < 0) == (values.first < 0));
+    }
+
+    final tangentCache = <(int, int, bool), double?>{};
+
     // Marching squares: for each cell, find zero-crossing edge pairs.
     for (int ix = 0; ix < gridX; ix++) {
       for (int iy = 0; iy < gridY; iy++) {
@@ -348,42 +662,145 @@ class MathExpression {
         final v10 = grid[ix + 1][iy];
         final v01 = grid[ix][iy + 1];
         final v11 = grid[ix + 1][iy + 1];
+        rejectedUnderflowZero = false;
+        touchingSawNonFiniteEndpoint = false;
 
-        if (!v00.isFinite || !v10.isFinite || !v01.isFinite || !v11.isFinite) {
-          continue;
+        final x = coordinate(xMin, xMax, ix, gridX);
+        final xNext = (xMax - xMin).isFinite
+            ? x + stepX
+            : coordinate(xMin, xMax, ix + 1, gridX);
+        final y = coordinate(yMin, yMax, iy, gridY);
+        final yNext = (yMax - yMin).isFinite
+            ? y + stepY
+            : coordinate(yMin, yMax, iy + 1, gridY);
+
+        final zeroEdges = <List<Map<String, double>>>[];
+        var hasFalseZeroEdge = false;
+        final rejectedZeroEdgeCorners = <(double, double)>{};
+        void rejectZeroEdge(double x1, double y1, double x2, double y2) {
+          hasFalseZeroEdge = true;
+          rejectedZeroEdgeCorners.add((x1, y1));
+          rejectedZeroEdgeCorners.add((x2, y2));
         }
 
-        final x = xMin + ix * stepX;
-        final y = yMin + iy * stepY;
-
         void addZeroEdge(double x1, double y1, double x2, double y2) {
-          result.add([
+          bool isFiniteAt(double t) {
+            try {
+              return evaluator2D(
+                _interpolateCoordinate(x1, x2, t),
+                _interpolateCoordinate(y1, y2, t),
+              ).isFinite;
+            } catch (_) {
+              return false;
+            }
+          }
+
+          // A grid-aligned zero branch can end at a singular grid point even
+          // though it is valid arbitrarily close on either side. Trim that
+          // endpoint to the nearest finite point so each side remains a
+          // separate segment and the undefined point is never connected.
+          var lo = 0.0;
+          var hi = 1.0;
+          var loFinite = isFiniteAt(lo);
+          var hiFinite = isFiniteAt(hi);
+          if (!loFinite || !hiFinite) {
+            if (!loFinite && !hiFinite) {
+              rejectZeroEdge(x1, y1, x2, y2);
+              return;
+            }
+            for (var i = 0; i < 64; i++) {
+              final middle = (lo + hi) / 2;
+              if (middle == lo || middle == hi) break;
+              if (isFiniteAt(middle) == loFinite) {
+                lo = middle;
+              } else {
+                hi = middle;
+              }
+            }
+            final finiteT = loFinite ? lo : hi;
+            final finiteX = _interpolateCoordinate(x1, x2, finiteT);
+            final finiteY = _interpolateCoordinate(y1, y2, finiteT);
+            if (loFinite) {
+              x2 = finiteX;
+              y2 = finiteY;
+            } else {
+              x1 = finiteX;
+              y1 = finiteY;
+            }
+          }
+
+          final horizontal = y1 == y2;
+          final fixedCoordinate = horizontal ? {'y': y1} : {'x': x1};
+          if (!MathExpressionParser.isIdenticallyZeroAfterSubstitution(
+            zeroResidual,
+            variables: expressionVariables,
+            substitutions: {...parameterValues, ...fixedCoordinate},
+            intervals: horizontal
+                ? {'x': (x1 < x2 ? x1 : x2, x1 < x2 ? x2 : x1)}
+                : {'y': (y1 < y2 ? y1 : y2, y1 < y2 ? y2 : y1)},
+          )) {
+            rejectZeroEdge(x1, y1, x2, y2);
+            return;
+          }
+
+          const maxZeroEdgeProbeDepth = 4;
+          bool edgeProbesAreZero(double lo, double hi, int depth) {
+            final t = (lo + hi) / 2;
+            try {
+              final value = evaluator2D(
+                _interpolateCoordinate(x1, x2, t),
+                _interpolateCoordinate(y1, y2, t),
+              );
+              if (!value.isFinite || value != 0.0) return false;
+            } catch (_) {
+              return false;
+            }
+            return depth == 0 ||
+                (edgeProbesAreZero(lo, t, depth - 1) &&
+                    edgeProbesAreZero(t, hi, depth - 1));
+          }
+
+          // Exact zeros make edge acceptance independent of expression scale.
+          // This bounded sampling catches ordinary between-root variation, but
+          // finite probes cannot prove an arbitrary expression is zero there.
+          if (!edgeProbesAreZero(0, 1, maxZeroEdgeProbeDepth)) {
+            rejectZeroEdge(x1, y1, x2, y2);
+            return;
+          }
+          zeroEdges.add([
             {'x': x1, 'y': y1},
             {'x': x2, 'y': y2},
           ]);
         }
 
+        bool mayBeZeroEdge(double a, double b) =>
+            (a == 0.0 && b == 0.0) ||
+            (a == 0.0 && !b.isFinite) ||
+            (!a.isFinite && b == 0.0);
+
         // Preserve grid-aligned zero sets such as x^2 = 0. Assign interior
         // edges to their left/bottom cell so a zero edge is emitted once.
-        if (v00 == 0.0 && v10 == 0.0 && (v01 != 0.0 || v11 != 0.0)) {
-          addZeroEdge(x, y, x + stepX, y);
+        if (mayBeZeroEdge(v00, v10) && (v01 != 0.0 || v11 != 0.0)) {
+          addZeroEdge(x, y, xNext, y);
         }
         if (iy == gridY - 1 &&
-            v01 == 0.0 &&
-            v11 == 0.0 &&
+            mayBeZeroEdge(v01, v11) &&
             (v00 != 0.0 || v10 != 0.0)) {
-          addZeroEdge(x, y + stepY, x + stepX, y + stepY);
+          addZeroEdge(x, yNext, xNext, yNext);
         }
-        if (v00 == 0.0 && v01 == 0.0 && (v10 != 0.0 || v11 != 0.0)) {
-          addZeroEdge(x, y, x, y + stepY);
+        if (mayBeZeroEdge(v00, v01) && (v10 != 0.0 || v11 != 0.0)) {
+          addZeroEdge(x, y, x, yNext);
         }
         if (ix == gridX - 1 &&
-            v10 == 0.0 &&
-            v11 == 0.0 &&
+            mayBeZeroEdge(v10, v11) &&
             (v00 != 0.0 || v01 != 0.0)) {
-          addZeroEdge(x + stepX, y, x + stepX, y + stepY);
+          addZeroEdge(xNext, y, xNext, yNext);
         }
 
+        if (v00.isNaN || v10.isNaN || v01.isNaN || v11.isNaN) {
+          result.addAll(zeroEdges);
+          continue;
+        }
         // Collect crossing info for each edge.
         // Use a small epsilon to handle exact-zero values at grid points.
         // When f(x,y) == 0 at a grid point (e.g. at the origin for y²=4x,
@@ -401,19 +818,434 @@ class MathExpression {
 
         // Bottom edge (v00-v10)
         if ((s00 < 0) != (s10 < 0)) {
-          bottomT = _zeroCrossingT(v00, v10);
+          bottomT = crossing(x, y, xNext, y, v00, v10);
         }
         // Top edge (v01-v11)
         if ((s01 < 0) != (s11 < 0)) {
-          topT = _zeroCrossingT(v01, v11);
+          topT = crossing(x, yNext, xNext, yNext, v01, v11);
         }
         // Left edge (v00-v01)
         if ((s00 < 0) != (s01 < 0)) {
-          leftT = _zeroCrossingT(v00, v01);
+          leftT = crossing(x, y, x, yNext, v00, v01);
         }
         // Right edge (v10-v11)
         if ((s10 < 0) != (s11 < 0)) {
-          rightT = _zeroCrossingT(v10, v11);
+          rightT = crossing(xNext, y, xNext, yNext, v10, v11);
+        }
+
+        if (rejectedUnderflowZero &&
+            (!v00.isFinite ||
+                !v10.isFinite ||
+                !v01.isFinite ||
+                !v11.isFinite) &&
+            bottomT == null &&
+            topT == null &&
+            leftT == null &&
+            rightT == null) {
+          result.addAll(zeroEdges);
+          continue;
+        }
+
+        double? edgeTouch(
+          double x1,
+          double y1,
+          double x2,
+          double y2,
+          double a,
+          double b,
+        ) {
+          if (zeroEdges.isNotEmpty && (a == 0) != (b == 0)) {
+            const inset = 0.001;
+            final lo = a == 0 ? inset : 0.0;
+            final hi = b == 0 ? 1 - inset : 1.0;
+            try {
+              final xa = _interpolateCoordinate(x1, x2, lo);
+              final ya = _interpolateCoordinate(y1, y2, lo);
+              final xb = _interpolateCoordinate(x1, x2, hi);
+              final yb = _interpolateCoordinate(y1, y2, hi);
+              final t = touching(
+                xa,
+                ya,
+                xb,
+                yb,
+                evaluator2D(xa, ya),
+                evaluator2D(xb, yb),
+              );
+              return t == null ? null : lo + (hi - lo) * t;
+            } catch (_) {
+              return null;
+            }
+          }
+          return touching(x1, y1, x2, y2, a, b);
+        }
+
+        double? cachedTouch(
+          int column,
+          int row,
+          bool horizontal,
+          double x1,
+          double y1,
+          double x2,
+          double y2,
+          double a,
+          double b,
+        ) {
+          // Zero endpoint handling depends on the current cell's zero edges.
+          if (a == 0 || b == 0) return edgeTouch(x1, y1, x2, y2, a, b);
+          final key = (column, row, horizontal);
+          if (tangentCache.containsKey(key)) return tangentCache[key];
+          return tangentCache[key] = edgeTouch(x1, y1, x2, y2, a, b);
+        }
+
+        // Adjacent cells share each grid edge.
+        final tangentBottom = cachedTouch(
+          ix,
+          iy,
+          true,
+          x,
+          y,
+          xNext,
+          y,
+          v00,
+          v10,
+        );
+        final tangentTop = cachedTouch(
+          ix,
+          iy + 1,
+          true,
+          x,
+          yNext,
+          xNext,
+          yNext,
+          v01,
+          v11,
+        );
+        final tangentLeft = cachedTouch(
+          ix,
+          iy,
+          false,
+          x,
+          y,
+          x,
+          yNext,
+          v00,
+          v01,
+        );
+        final tangentRight = cachedTouch(
+          ix + 1,
+          iy,
+          false,
+          xNext,
+          y,
+          xNext,
+          yNext,
+          v10,
+          v11,
+        );
+
+        bool zeroEdgeHasUndefinedInterior(List<Map<String, double>> edge) {
+          for (final t in [0.25, 0.5, 0.75]) {
+            try {
+              final a = edge[0];
+              final b = edge[1];
+              if (!evaluator2D(
+                a['x']! + (b['x']! - a['x']!) * t,
+                a['y']! + (b['y']! - a['y']!) * t,
+              ).isFinite) {
+                return true;
+              }
+            } catch (_) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        // Probe just off a touching segment: on the zero set itself a pole can
+        // be hidden by a zero numerator. A sharp, unbounded-looking peak in
+        // the nearby values makes the segment uncertain, so refine the cell.
+        bool tangentHasSuspectedPole(List<Map<String, double>> edge) {
+          final dx = edge[1]['x']! - edge[0]['x']!;
+          final dy = edge[1]['y']! - edge[0]['y']!;
+          var side = 1.0;
+          double probe(double t) {
+            try {
+              return evaluator2D(
+                edge[0]['x']! + dx * t - dy * 0.001 * side,
+                edge[0]['y']! + dy * t + dx * 0.001 * side,
+              ).abs();
+            } catch (_) {
+              return double.infinity;
+            }
+          }
+
+          const divisions = 8;
+          var values = [
+            for (var i = 0; i <= divisions; i++) probe(i / divisions),
+          ];
+          if (values.any((v) => !v.isFinite)) {
+            side = -1;
+            values = [
+              for (var i = 0; i <= divisions; i++) probe(i / divisions),
+            ];
+          }
+          if (values.any((v) => !v.isFinite)) return true;
+          bool sharpPeak(double lo, double hi, double baseline) {
+            for (var j = 0; j < 50; j++) {
+              final left = lo + (hi - lo) / 3;
+              final right = hi - (hi - lo) / 3;
+              final a = probe(left);
+              final b = probe(right);
+              if (!a.isFinite ||
+                  !b.isFinite ||
+                  a > baseline * 1e6 ||
+                  b > baseline * 1e6)
+                return true;
+              if (a < b) {
+                lo = left;
+              } else {
+                hi = right;
+              }
+            }
+            return false;
+          }
+
+          if (values[0] > values[1] && sharpPeak(0, 1 / divisions, values[0]))
+            return true;
+          if (values[divisions] > values[divisions - 1] &&
+              sharpPeak((divisions - 1) / divisions, 1, values[divisions]))
+            return true;
+          for (var i = 1; i < divisions; i++) {
+            if (values[i] <= values[i - 1] || values[i] <= values[i + 1])
+              continue;
+            if (values[i] > values[i - 1] * 100 &&
+                values[i] > values[i + 1] * 100)
+              return true;
+            if (sharpPeak((i - 1) / divisions, (i + 1) / divisions, values[i]))
+              return true;
+          }
+          return false;
+        }
+
+        void refineCell() {
+          if (refinements > 0) {
+            result.addAll(
+              _sampleContourSegments(
+                xMin: x,
+                xMax: xNext,
+                yMin: y,
+                yMax: yNext,
+                gridX: 4,
+                gridY: 4,
+                refinements: refinements - 1,
+                inheritedNonFiniteEndpoint:
+                    inheritedNonFiniteEndpoint || touchingSawNonFiniteEndpoint,
+              ),
+            );
+          }
+        }
+
+        if (touchingSawNonFiniteEndpoint && refinements > 0) {
+          refineCell();
+          continue;
+        }
+
+        if (hasFalseZeroEdge && refinements > 0) {
+          refineCell();
+          continue;
+        }
+
+        bool hasMultipleMinima(double x1, double y1, double x2, double y2) {
+          try {
+            final values = [
+              for (var i = 0; i <= 8; i++)
+                evaluator2D(
+                  _interpolateCoordinate(x1, x2, i / 8),
+                  _interpolateCoordinate(y1, y2, i / 8),
+                ).abs(),
+            ];
+            var minima = 0;
+            for (var i = 1; i < 8; i++) {
+              if (values[i] < values[i - 1] && values[i] < values[i + 1])
+                minima++;
+            }
+            return minima > 1;
+          } catch (_) {
+            return false;
+          }
+        }
+
+        if (refinements > 0 &&
+            ((tangentBottom != null && hasMultipleMinima(x, y, xNext, y)) ||
+                (tangentTop != null &&
+                    hasMultipleMinima(x, yNext, xNext, yNext)) ||
+                (tangentLeft != null && hasMultipleMinima(x, y, x, yNext)) ||
+                (tangentRight != null &&
+                    hasMultipleMinima(xNext, y, xNext, yNext)))) {
+          refineCell();
+          continue;
+        }
+
+        // A rejected edge may separate two otherwise valid crossings.
+        if (((s00 < 0) != (s10 < 0) && bottomT == null) ||
+            ((s01 < 0) != (s11 < 0) && topT == null) ||
+            ((s00 < 0) != (s01 < 0) && leftT == null) ||
+            ((s10 < 0) != (s11 < 0) && rightT == null) ||
+            zeroEdges.any(zeroEdgeHasUndefinedInterior)) {
+          refineCell();
+          continue;
+        }
+
+        final cellSegments = <List<Map<String, double>>>[...zeroEdges];
+        final tangentPoints = <Map<String, double>>[
+          if (tangentBottom != null)
+            {'x': _interpolateCoordinate(x, xNext, tangentBottom), 'y': y},
+          if (tangentTop != null)
+            {'x': _interpolateCoordinate(x, xNext, tangentTop), 'y': yNext},
+          if (tangentLeft != null)
+            {'x': x, 'y': _interpolateCoordinate(y, yNext, tangentLeft)},
+          if (tangentRight != null)
+            {'x': xNext, 'y': _interpolateCoordinate(y, yNext, tangentRight)},
+        ];
+        if (zeroEdges.isEmpty && crossingsHaveSameSign(v00, v10, v01, v11)) {
+          if (v00 == 0 &&
+              !rejectedZeroEdgeCorners.contains((x, y)) &&
+              (!inheritedNonFiniteEndpoint || isStructurallyZeroAt(x, y))) {
+            tangentPoints.add({'x': x, 'y': y});
+          }
+          if (v10 == 0 &&
+              !rejectedZeroEdgeCorners.contains((xNext, y)) &&
+              (!inheritedNonFiniteEndpoint || isStructurallyZeroAt(xNext, y))) {
+            tangentPoints.add({'x': xNext, 'y': y});
+          }
+          if (v01 == 0 &&
+              !rejectedZeroEdgeCorners.contains((x, yNext)) &&
+              (!inheritedNonFiniteEndpoint || isStructurallyZeroAt(x, yNext))) {
+            tangentPoints.add({'x': x, 'y': yNext});
+          }
+          if (v11 == 0 &&
+              !rejectedZeroEdgeCorners.contains((xNext, yNext)) &&
+              (!inheritedNonFiniteEndpoint ||
+                  isStructurallyZeroAt(xNext, yNext))) {
+            tangentPoints.add({'x': xNext, 'y': yNext});
+          }
+        }
+        // One bounded subdivision improves separation when nearby touching
+        // roots occupy the same sampled valley on a coarse grid edge.
+        if (refinements == 3 && tangentPoints.length >= 2) {
+          refineCell();
+          continue;
+        }
+        final zeroCorners = [v00, v10, v01, v11].where((v) => v == 0).length;
+        if (refinements > 0 &&
+            zeroEdges.isEmpty &&
+            ((tangentPoints.length == 1 &&
+                    (bottomT != null ||
+                        topT != null ||
+                        leftT != null ||
+                        rightT != null)) ||
+                (zeroCorners >= 2 &&
+                    !crossingsHaveSameSign(v00, v10, v01, v11)))) {
+          refineCell();
+          continue;
+        }
+        if (tangentPoints.length > 2 && refinements > 0) {
+          refineCell();
+          continue;
+        }
+        if (tangentPoints.length == 1 && zeroEdges.length == 1) {
+          // Estimate the branch at the zero edge from two nearby parallel
+          // sections; otherwise retain the conservative refinement path.
+          final edge = zeroEdges.single;
+          final horizontal = edge[0]['y'] == edge[1]['y'];
+          final direction = horizontal
+              ? (edge[0]['y'] == y ? stepY : -stepY)
+              : (edge[0]['x'] == x ? stepX : -stepX);
+          double? section(double fraction) {
+            try {
+              final x1 =
+                  edge[0]['x']! + (horizontal ? 0 : direction * fraction);
+              final y1 =
+                  edge[0]['y']! + (horizontal ? direction * fraction : 0);
+              final x2 =
+                  edge[1]['x']! + (horizontal ? 0 : direction * fraction);
+              final y2 =
+                  edge[1]['y']! + (horizontal ? direction * fraction : 0);
+              return touching(
+                x1,
+                y1,
+                x2,
+                y2,
+                evaluator2D(x1, y1),
+                evaluator2D(x2, y2),
+              );
+            } catch (_) {
+              return null;
+            }
+          }
+
+          final a = section(0.001);
+          final b = section(0.002);
+          if (a != null && b != null) {
+            final t = 2 * a - b;
+            if (t >= 0 && t <= 1) {
+              tangentPoints.add({
+                'x': edge[0]['x']! + (edge[1]['x']! - edge[0]['x']!) * t,
+                'y': edge[0]['y']! + (edge[1]['y']! - edge[0]['y']!) * t,
+              });
+            }
+          }
+          if (tangentPoints.length == 1 && refinements > 0) {
+            refineCell();
+            continue;
+          }
+        }
+        if (tangentPoints.length == 2) {
+          final a = tangentPoints[0];
+          final b = tangentPoints[1];
+          final scale = [
+            v00.abs(),
+            v10.abs(),
+            v01.abs(),
+            v11.abs(),
+          ].reduce((a, b) => a > b ? a : b);
+          var uncertain = !scale.isFinite;
+          for (final t in [0.25, 0.5, 0.75]) {
+            if (uncertain) break;
+            try {
+              final residual = evaluator2D(
+                a['x']! + (b['x']! - a['x']!) * t,
+                a['y']! + (b['y']! - a['y']!) * t,
+              ).abs();
+              if (!residual.isFinite ||
+                  residual > scale * (zeroCorners >= 2 ? 1e-8 : 0.01)) {
+                uncertain = true;
+                break;
+              }
+            } catch (_) {
+              uncertain = true;
+              break;
+            }
+          }
+          if (uncertain) {
+            if (refinements > 0) {
+              refineCell();
+            } else {
+              result.addAll(zeroEdges);
+            }
+            continue;
+          }
+        }
+        if (tangentPoints.length == 2) {
+          if (tangentHasSuspectedPole(tangentPoints)) {
+            if (refinements > 0) {
+              refineCell();
+            } else {
+              result.addAll(zeroEdges);
+            }
+            continue;
+          }
+          cellSegments.add(tangentPoints);
         }
 
         // Count crossings and connect pairs
@@ -426,7 +1258,7 @@ class MathExpression {
 
         // With 2 crossings, connect them as a segment
         // With 4 crossings, use the asymptotic decider to choose adjacent
-        // edge pairs. Connecting opposite edges would draw a false crossing.
+        // edge pairs, unless the bilinear saddle lies on the contour.
         if (crossings.length == 2) {
           final p1 = _crossingPoint(
             crossings[0],
@@ -436,8 +1268,8 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           final p2 = _crossingPoint(
             crossings[1],
@@ -447,11 +1279,11 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           if (p1 != null && p2 != null) {
-            result.add([p1, p2]);
+            cellSegments.add([p1, p2]);
           }
         } else if (crossings.length == 4) {
           final pBottom = _crossingPoint(
@@ -462,8 +1294,8 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           final pTop = _crossingPoint(
             'top',
@@ -473,8 +1305,8 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           final pLeft = _crossingPoint(
             'left',
@@ -484,8 +1316,8 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           final pRight = _crossingPoint(
             'right',
@@ -495,8 +1327,8 @@ class MathExpression {
             rightT,
             x,
             y,
-            stepX,
-            stepY,
+            xNext,
+            yNext,
           );
           final scale = [
             v00.abs(),
@@ -506,17 +1338,170 @@ class MathExpression {
           ].reduce((a, b) => a > b ? a : b);
           final determinant =
               (v00 / scale) * (v11 / scale) - (v10 / scale) * (v01 / scale);
-          if (determinant >= 0) {
-            if (pBottom != null && pRight != null) {
-              result.add([pBottom, pRight]);
+          void addPairedCrossings() {
+            if (determinant >= 0) {
+              if (pBottom != null && pRight != null)
+                cellSegments.add([pBottom, pRight]);
+              if (pTop != null && pLeft != null)
+                cellSegments.add([pTop, pLeft]);
+            } else {
+              if (pBottom != null && pLeft != null)
+                cellSegments.add([pBottom, pLeft]);
+              if (pTop != null && pRight != null)
+                cellSegments.add([pTop, pRight]);
             }
-            if (pTop != null && pLeft != null) result.add([pTop, pLeft]);
-          } else {
-            if (pBottom != null && pLeft != null) {
-              result.add([pBottom, pLeft]);
-            }
-            if (pTop != null && pRight != null) result.add([pTop, pRight]);
           }
+
+          void refineOrPair() {
+            if (refinements > 0) {
+              refineCell();
+            } else {
+              addPairedCrossings();
+              if (!cellSegments.any(zeroEdgeHasUndefinedInterior)) {
+                result.addAll(cellSegments);
+              }
+            }
+          }
+
+          if (pBottom != null &&
+              pTop != null &&
+              pLeft != null &&
+              pRight != null) {
+            final ax = pTop['x']! - pBottom['x']!;
+            final ay = pTop['y']! - pBottom['y']!;
+            final bx = pRight['x']! - pLeft['x']!;
+            final by = pRight['y']! - pLeft['y']!;
+            final denominator = ax * by - ay * bx;
+            if (denominator == 0 || !denominator.isFinite) {
+              refineOrPair();
+              continue;
+            }
+            final t =
+                ((pLeft['x']! - pBottom['x']!) * by -
+                    (pLeft['y']! - pBottom['y']!) * bx) /
+                denominator;
+            final saddle = {
+              'x': pBottom['x']! + t * ax,
+              'y': pBottom['y']! + t * ay,
+            };
+            // The intersection of edge chords is only an approximation for
+            // curved branches. Estimate each coordinate from roots on two
+            // nearby parallel sections, progressively shrinking their spacing.
+            if (determinant.abs() > 1e-14) {
+              double? section(bool vertical, double coordinate) {
+                final x1 = vertical ? coordinate : x;
+                final y1 = vertical ? y : coordinate;
+                final x2 = vertical ? coordinate : xNext;
+                final y2 = vertical ? yNext : coordinate;
+                try {
+                  final a = evaluator2D(x1, y1);
+                  final b = evaluator2D(x2, y2);
+                  if (!a.isFinite || !b.isFinite || (a < 0) == (b < 0)) {
+                    return null;
+                  }
+                  final root = crossing(x1, y1, x2, y2, a, b);
+                  if (root == null) return null;
+                  return vertical
+                      ? _interpolateCoordinate(y1, y2, root)
+                      : _interpolateCoordinate(x1, x2, root);
+                } catch (_) {
+                  return null;
+                }
+              }
+
+              for (final fraction in [0.01, 0.0001, 0.000001]) {
+                final dx = stepX * fraction;
+                final dy = stepY * fraction;
+                if (saddle['x']! - dx <= x ||
+                    saddle['x']! + dx >= xNext ||
+                    saddle['y']! - dy <= y ||
+                    saddle['y']! + dy >= yNext) {
+                  break;
+                }
+                final below = section(false, saddle['y']! - dy);
+                final above = section(false, saddle['y']! + dy);
+                final left = section(true, saddle['x']! - dx);
+                final right = section(true, saddle['x']! + dx);
+                if (below == null ||
+                    above == null ||
+                    left == null ||
+                    right == null)
+                  break;
+                saddle['x'] = (below + above) / 2;
+                saddle['y'] = (left + right) / 2;
+              }
+            }
+            double saddleValue;
+            try {
+              saddleValue = evaluator2D(saddle['x']!, saddle['y']!);
+            } catch (_) {
+              saddleValue = double.nan;
+            }
+            // Corner values alone cannot establish a crossing for a nonlinear
+            // function; subdivide when the candidate is not on the contour.
+            if (!saddleValue.isFinite || saddleValue != 0) {
+              if (determinant.abs() <= 1e-14) {
+                refineOrPair();
+                continue;
+              }
+              addPairedCrossings();
+              if (!cellSegments.any(zeroEdgeHasUndefinedInterior)) {
+                result.addAll(cellSegments);
+              }
+              continue;
+            }
+            // A point on one branch is not necessarily the intersection.
+            // Check the alternating signs in a small neighborhood.
+            var alternating = false;
+            for (final fraction in [1e-8, 1e-6, 1e-4]) {
+              final dx = [
+                stepX * fraction,
+                (saddle['x']! - x) / 2,
+                (xNext - saddle['x']!) / 2,
+              ].reduce((a, b) => a < b ? a : b);
+              final dy = [
+                stepY * fraction,
+                (saddle['y']! - y) / 2,
+                (yNext - saddle['y']!) / 2,
+              ].reduce((a, b) => a < b ? a : b);
+              try {
+                final a = evaluator2D(saddle['x']! - dx, saddle['y']! - dy);
+                final b = evaluator2D(saddle['x']! + dx, saddle['y']! - dy);
+                final c = evaluator2D(saddle['x']! - dx, saddle['y']! + dy);
+                final d = evaluator2D(saddle['x']! + dx, saddle['y']! + dy);
+                if ([a, b, c, d].any((v) => !v.isFinite)) break;
+                if ([a, b, c, d].any((v) => v == 0)) continue;
+                alternating =
+                    (a < 0) == (d < 0) &&
+                    (b < 0) == (c < 0) &&
+                    (a < 0) != (b < 0);
+                break;
+              } catch (_) {
+                break;
+              }
+            }
+            if (!alternating) {
+              if (determinant.abs() <= 1e-14) {
+                refineOrPair();
+              } else {
+                addPairedCrossings();
+                if (!cellSegments.any(zeroEdgeHasUndefinedInterior)) {
+                  result.addAll(cellSegments);
+                }
+              }
+              continue;
+            }
+            for (final point in [pBottom, pTop, pLeft, pRight]) {
+              cellSegments.add([point, saddle]);
+            }
+          } else {
+            addPairedCrossings();
+          }
+        }
+        if (cellSegments.any(zeroEdgeHasUndefinedInterior)) {
+          refineCell();
+        } else {
+          result.addAll(cellSegments);
         }
       }
     }
@@ -524,17 +1509,14 @@ class MathExpression {
     return result;
   }
 
-  /// Compute the (x,y) coordinates of a crossing on the specified edge.
-  double _zeroCrossingT(double a, double b) {
-    final absA = a.abs();
-    final absB = b.abs();
-    final scale = absA > absB ? absA : absB;
-    if (scale == 0) return 0.5;
-    final scaledA = absA / scale;
-    final scaledB = absB / scale;
-    return scaledA / (scaledA + scaledB);
+  static double _interpolateCoordinate(double start, double end, double t) {
+    if (t <= 0) return start;
+    if (t >= 1) return end;
+    final span = end - start;
+    return span.isFinite ? start + span * t : start * (1 - t) + end * t;
   }
 
+  /// Compute the (x,y) coordinates of a crossing on the specified edge.
   Map<String, double>? _crossingPoint(
     String edge,
     double? bT,
@@ -543,18 +1525,26 @@ class MathExpression {
     double? rT,
     double x,
     double y,
-    double stepX,
-    double stepY,
+    double xNext,
+    double yNext,
   ) {
     switch (edge) {
       case 'bottom':
-        return bT == null ? null : {'x': x + bT * stepX, 'y': y};
+        return bT == null
+            ? null
+            : {'x': _interpolateCoordinate(x, xNext, bT), 'y': y};
       case 'top':
-        return tT == null ? null : {'x': x + tT * stepX, 'y': y + stepY};
+        return tT == null
+            ? null
+            : {'x': _interpolateCoordinate(x, xNext, tT), 'y': yNext};
       case 'left':
-        return lT == null ? null : {'x': x, 'y': y + lT * stepY};
+        return lT == null
+            ? null
+            : {'x': x, 'y': _interpolateCoordinate(y, yNext, lT)};
       case 'right':
-        return rT == null ? null : {'x': x + stepX, 'y': y + rT * stepY};
+        return rT == null
+            ? null
+            : {'x': xNext, 'y': _interpolateCoordinate(y, yNext, rT)};
     }
     return null;
   }
@@ -608,7 +1598,14 @@ class MathExpression {
     // Try y = (with optional spaces)
     final yMatch = RegExp(r'^y\s*=\s*').firstMatch(expr);
     if (yMatch != null) {
-      return expr.substring(yMatch.end);
+      final rhs = expr.substring(yMatch.end);
+      try {
+        final normalized = _normalizeExpression(rhs);
+        if (RegExp(r'\by\b').hasMatch(normalized)) return expr;
+      } on FormatException {
+        // Parsing below reports invalid input through the normal error path.
+      }
+      return rhs;
     }
     return expr;
   }
@@ -786,6 +1783,9 @@ class MathExpression {
   /// spacing commands. Unknown commands are rejected by the graph evaluator.
   ///
   /// This runs BEFORE `{}` → `()` conversion, so braces are still intact.
+  /// Convert editor LaTeX to the numeric parser's notation.
+  static String convertLatexForParser(String expr) => _convertLatex(expr);
+
   static String _convertLatex(String expr) {
     if (RegExp(r'\\(?:pm|mp)\b|!!|!=').hasMatch(expr)) {
       throw const FormatException('此符号未定义单条曲线，请分别输入完整表达式');
@@ -891,6 +1891,9 @@ class MathExpression {
     result = result.replaceAll(RegExp(r'\\coth\b'), 'coth');
     result = result.replaceAll(RegExp(r'\\sech\b'), 'sech');
     result = result.replaceAll(RegExp(r'\\csch\b'), 'csch');
+    for (final name in ['min', 'max', 'gcd', 'arg', 'Re', 'Im']) {
+      result = result.replaceAll(RegExp('\\\\$name\\b'), name);
+    }
 
     // 5) Constants
     result = result.replaceAll(RegExp(r'\\pi(?![a-zA-Z])'), ' pi ');
@@ -960,7 +1963,7 @@ class MathExpression {
         if (source[start] == open) depth--;
       }
       if (depth != 0) return null;
-      final function = RegExp(r'[a-zA-Z]+$')
+      final function = RegExp(r'[a-zA-Z]+(?=\s*$)')
           .firstMatch(source.substring(0, start));
       if (function != null && _knownFunctions.contains(function[0]))
         start = function.start;
@@ -989,7 +1992,7 @@ class MathExpression {
   /// Known function names (sin, cos, sqrt, etc.) are NOT modified.
   static String _addImplicitMultiplication(String expr) {
     final tokens =
-        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z]\w*|[^\s]')
+        RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*|[^\s]')
             .allMatches(expr)
             .expand((match) {
               final token = match[0]!;
@@ -1002,7 +2005,7 @@ class MathExpression {
             })
             .toList();
     final result = StringBuffer();
-    bool identifier(String token) => RegExp(r'^[a-zA-Z]\w*$').hasMatch(token);
+    bool identifier(String token) => RegExp(r'^[a-zA-Z_]\w*$').hasMatch(token);
     bool number(String token) => double.tryParse(token) != null;
     for (var i = 0; i < tokens.length; i++) {
       final token = tokens[i];
@@ -1036,6 +2039,18 @@ class MathExpression {
   static final Set<String> _knownFunctions = {
     ...mathUnaryInputs.map((input) => input.name),
     ...mathBinaryInputs.map((input) => input.name),
+    'min',
+    'max',
+    'gcd',
+    'arg',
+    'Re',
+    'Im',
+    'arccot',
+    'arcsec',
+    'arccsc',
+    'arsinh',
+    'arcosh',
+    'artanh',
   };
   static final Set<String> _builtinConstants = {
     ...mathConstantInputs.map((input) => input.name),
@@ -1064,11 +2079,11 @@ class MathExpression {
     final variableNames = <String>['x'];
     // Built-in constants that should not be treated as variables.
     // Use a simple regex to find potential variable names
-    final varMatches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(normalized);
+    final varMatches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(normalized);
     for (final m in varMatches) {
       final name = m[1]!;
       if (name != 'x' &&
-          !_knownFunctions.contains(name.toLowerCase()) &&
+          !_knownFunctions.contains(name) &&
           !_builtinConstants.contains(name)) {
         if (!variableNames.contains(name)) {
           variableNames.add(name);
@@ -1141,7 +2156,7 @@ class MathExpression {
     if (expr.isEmpty) return {};
 
     final params = <String>{};
-    final matches = RegExp(r'\b([a-zA-Z]\w*)\b').allMatches(expr);
+    final matches = RegExp(r'\b([a-zA-Z_]\w*)\b').allMatches(expr);
     for (final m in matches) {
       final name = m[1]!;
       // Exclude x (the variable), e (Euler's number),
@@ -1171,72 +2186,11 @@ class MathExpression {
     expr = _stripPrefix(expr);
     if (expr.isEmpty) return '';
 
-    // Remove all whitespace
-    expr = expr.replaceAll(RegExp(r'\s+'), '');
-    if (expr.isEmpty) return '';
-
-    // Handle implicit multiplication
-    expr = _addImplicitMultiplication(expr);
-
-    // Convert known functions to Math.* equivalents
-    expr = expr.replaceAllMapped(
-      RegExp(
-        r'\b(sin|cos|tan|sqrt|abs|ln|log|exp|asin|acos|atan|sinh|cosh|tanh)\(',
-      ),
-      (m) => 'Math.${m[1]}(',
+    expr = _normalizeExpression(expr);
+    return MathExpressionParser.toJavaScript(
+      expr,
+      variables: {'x', ..._extractParameters(expr)},
     );
-
-    // Handle ^ operator
-    expr = _convertPowersForJS(expr);
-
-    // Handle e^x
-    expr = expr.replaceAllMapped(
-      RegExp(r'e\^\(([^()]+)\)'),
-      (m) => 'Math.exp(${m[1]!})',
-    );
-    expr = expr.replaceAllMapped(
-      RegExp(r'e\^([a-zA-Z0-9]+)'),
-      (m) => 'Math.exp(${m[1]!})',
-    );
-
-    // Handle standalone Euler's constant after exponent conversion.
-    expr = expr.replaceAllMapped(RegExp(r'\be\b'), (_) => 'Math.E');
-
-    // Handle pi
-    expr = expr.replaceAllMapped(RegExp(r'\bpi\b'), (_) => 'Math.PI');
-
-    return expr;
-  }
-
-  /// Convert `^` to `Math.pow()` for JavaScript evaluation.
-  static String _convertPowersForJS(String expr) {
-    var result = expr;
-    // Parenthesized base: (expr)^power
-    bool changed;
-    do {
-      changed = false;
-      result = result.replaceAllMapped(
-        RegExp(r'\(([^()]+)\)\^([a-zA-Z0-9]+)'),
-        (m) {
-          changed = true;
-          return 'Math.pow((${m[1]!}),${m[2]!})';
-        },
-      );
-    } while (changed);
-
-    // Simple base: identifier^power
-    do {
-      changed = false;
-      result = result.replaceAllMapped(
-        RegExp(r'([a-zA-Z0-9]+)\^([a-zA-Z0-9]+)'),
-        (m) {
-          changed = true;
-          return 'Math.pow(${m[1]!},${m[2]!})';
-        },
-      );
-    } while (changed);
-
-    return result;
   }
 
   /// Generate a JavaScript function body from a JS expression.

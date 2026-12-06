@@ -67,7 +67,7 @@ class _OrbitingMathSplashState extends State<OrbitingMathSplash>
     animation: Listenable.merge([_orbit, _exit]),
     builder: (context, _) {
       final t = Curves.easeInCubic.transform(_exit.value);
-      return IgnorePointer(
+      return AbsorbPointer(
         child: Transform.scale(
           alignment: Alignment.center,
           scale: 1 + 2.35 * t,

@@ -63,9 +63,149 @@ Point3D? intersectRayPlane(
   final denominator = direction.dot(unitNormal);
   if (denominator.abs() < 1e-10) return null;
 
-  final distance = (point - ray.origin).dot(unitNormal) / denominator;
-  if (!distance.isFinite || (!allowBehind && distance < 0)) return null;
-  return ray.origin + direction * distance;
+  double weightedDifference(double a, double b, double weight) {
+    if (weight == 0) return 0;
+    final difference = a - b;
+    if (difference.isFinite || !a.isFinite || !b.isFinite) {
+      return difference * weight;
+    }
+    // The endpoints are finite but their difference overflowed. Halving first
+    // preserves the weighted result when the normal component brings it back
+    // into range.
+    return (a / 2 - b / 2) * (2 * weight);
+  }
+
+  final terms = [
+    weightedDifference(point.x, ray.origin.x, unitNormal.x),
+    weightedDifference(point.y, ray.origin.y, unitNormal.y),
+    weightedDifference(point.z, ray.origin.z, unitNormal.z),
+  ];
+  double compensatedSum(List<double> values) {
+    var sum = 0.0;
+    var correction = 0.0;
+    for (final value in values) {
+      final nextSum = sum + value;
+      correction += sum.abs() >= value.abs()
+          ? (sum - nextSum) + value
+          : (value - nextSum) + sum;
+      sum = nextSum;
+    }
+    return sum + correction;
+  }
+
+  late final double distance;
+  if (terms.every((term) => term.isFinite)) {
+    final termScale = terms.map((term) => term.abs()).reduce(dart_math.max);
+    final offset = termScale == 0
+        ? 0.0
+        : termScale *
+              compensatedSum(terms.map((term) => term / termScale).toList());
+    distance = offset / denominator;
+  } else {
+    // If a weighted difference overflows, scale only those coordinates and
+    // retain finite terms at their original scale so small residuals survive.
+    final overflowX = !terms[0].isFinite;
+    final overflowY = !terms[1].isFinite;
+    final overflowZ = !terms[2].isFinite;
+    if (overflowX && (!point.x.isFinite || !ray.origin.x.isFinite) ||
+        overflowY && (!point.y.isFinite || !ray.origin.y.isFinite) ||
+        overflowZ && (!point.z.isFinite || !ray.origin.z.isFinite)) {
+      return null;
+    }
+    final coordinateScale = [
+      if (unitNormal.x != 0) point.x.abs(),
+      if (unitNormal.x != 0) ray.origin.x.abs(),
+      if (unitNormal.y != 0) point.y.abs(),
+      if (unitNormal.y != 0) ray.origin.y.abs(),
+      if (unitNormal.z != 0) point.z.abs(),
+      if (unitNormal.z != 0) ray.origin.z.abs(),
+    ].reduce(dart_math.max);
+    if (!coordinateScale.isFinite) return null;
+    if (coordinateScale == 0) {
+      distance =
+          compensatedSum(terms.where((term) => term.isFinite).toList()) /
+          denominator;
+    } else {
+      final scaledOverflowOffset = compensatedSum([
+        if (overflowX)
+          (point.x / coordinateScale - ray.origin.x / coordinateScale) *
+              unitNormal.x,
+        if (overflowY)
+          (point.y / coordinateScale - ray.origin.y / coordinateScale) *
+              unitNormal.y,
+        if (overflowZ)
+          (point.z / coordinateScale - ray.origin.z / coordinateScale) *
+              unitNormal.z,
+      ]);
+      if (scaledOverflowOffset == 0) {
+        // Keep finite residual terms at their original scale when the
+        // overflowing terms cancel exactly.
+        distance =
+            compensatedSum(terms.where((term) => term.isFinite).toList()) /
+            denominator;
+      } else {
+        final scaledOffset = compensatedSum([
+          scaledOverflowOffset,
+          if (terms[0].isFinite) terms[0] / coordinateScale,
+          if (terms[1].isFinite) terms[1] / coordinateScale,
+          if (terms[2].isFinite) terms[2] / coordinateScale,
+        ]);
+        distance = coordinateScale * (scaledOffset / denominator);
+      }
+    }
+  }
+  if (distance.isFinite) {
+    if (!allowBehind && distance < 0) return null;
+    final hit = ray.origin + direction * distance;
+    return hit.x.isFinite && hit.y.isFinite && hit.z.isFinite ? hit : null;
+  }
+
+  // The ray parameter can exceed the largest double even when cancellation
+  // with the origin leaves each hit coordinate representable. Keep the
+  // parameter scaled by the largest input coordinate until forming the hit.
+  final coordinateScale = [
+    if (unitNormal.x != 0) point.x.abs(),
+    if (unitNormal.x != 0) ray.origin.x.abs(),
+    if (unitNormal.y != 0) point.y.abs(),
+    if (unitNormal.y != 0) ray.origin.y.abs(),
+    if (unitNormal.z != 0) point.z.abs(),
+    if (unitNormal.z != 0) ray.origin.z.abs(),
+  ].reduce(dart_math.max);
+  if (!coordinateScale.isFinite || coordinateScale == 0) return null;
+  final scaledOffset = compensatedSum([
+    if (unitNormal.x != 0)
+      (point.x / coordinateScale - ray.origin.x / coordinateScale) *
+          unitNormal.x,
+    if (unitNormal.y != 0)
+      (point.y / coordinateScale - ray.origin.y / coordinateScale) *
+          unitNormal.y,
+    if (unitNormal.z != 0)
+      (point.z / coordinateScale - ray.origin.z / coordinateScale) *
+          unitNormal.z,
+  ]);
+  final scaledDistance = scaledOffset / denominator;
+  if (!scaledDistance.isFinite || (!allowBehind && scaledDistance < 0)) {
+    return null;
+  }
+
+  double hitCoordinate(double origin, double component) {
+    final scaledComponent = component * coordinateScale;
+    final displacement = scaledComponent * scaledDistance;
+    final hit = origin + displacement;
+    if (displacement.isFinite && hit.isFinite) return hit;
+
+    final axisScale = dart_math.max(origin.abs(), coordinateScale);
+    return (origin / axisScale +
+            component * (coordinateScale / axisScale) * scaledDistance) *
+        axisScale;
+  }
+
+  final hit = Point3D(
+    hitCoordinate(ray.origin.x, direction.x),
+    hitCoordinate(ray.origin.y, direction.y),
+    hitCoordinate(ray.origin.z, direction.z),
+  );
+  return hit.x.isFinite && hit.y.isFinite && hit.z.isFinite ? hit : null;
 }
 
 // ======================================================================
@@ -126,7 +266,14 @@ class Camera3D {
   ///
   /// factor > 1 moves camera closer, factor < 1 moves farther.
   Camera3D zoom({required double factor}) {
-    final newDistance = (distance / factor).clamp(0.1, 1000).toDouble();
+    final requestedDistance = distance / factor;
+    final maxDistance =
+        distance > 1000 &&
+            requestedDistance > 1000 &&
+            requestedDistance.isFinite
+        ? requestedDistance
+        : 1000.0;
+    final newDistance = requestedDistance.clamp(0.1, maxDistance).toDouble();
     return Camera3D(
       target: target,
       distance: newDistance,
@@ -137,8 +284,13 @@ class Camera3D {
 
   /// Pan the camera: move target parallel to the view plane.
   ///
-  /// [deltaX] and [deltaY] are in screen-space units.
-  Camera3D pan({required double deltaX, required double deltaY}) {
+  /// [deltaX] and [deltaY] are in screen-space units. When a projection is
+  /// supplied, the target plane follows the drag in pixels.
+  Camera3D pan({
+    required double deltaX,
+    required double deltaY,
+    Projection3D? projection,
+  }) {
     // Build right and up vectors from current view direction
     final pos = position;
     final forward = (target - pos).normalized();
@@ -155,9 +307,14 @@ class Camera3D {
     // Up vector: cross(right, forward)
     final up = right.cross(forward).normalized();
 
-    // Match the orthographic viewport: at the default distance a 100 px drag
-    // moves the scene by roughly two grid units on a 600 px tall canvas.
-    final scale = distance * 0.002;
+    final scale = projection == null || projection.height <= 0
+        ? distance * 0.002
+        : projection.type == ProjectionType.parallel
+        ? 2 * projection.scale / projection.height
+        : 2 *
+              distance *
+              dart_math.tan(projection.fov * dart_math.pi / 360) /
+              projection.height;
 
     final newTarget = Point3D(
       target.x + (-deltaX * right.x + deltaY * up.x) * scale,
@@ -325,22 +482,35 @@ class Projection3D {
     final aspect = width / height;
     final fovRad = fov * dart_math.pi / 180;
     final f = 1 / dart_math.tan(fovRad / 2);
+    final depthScale = dart_math.max(far.abs(), near.abs());
+    final normalizedFar = far / depthScale;
+    final normalizedNear = near / depthScale;
+    final depthTranslationRatio = far / (near - far);
+    // A projection matrix is unchanged by scaling all coefficients together.
+    // Keep the depth translation representable when finite clip planes make
+    // its unscaled value exceed the largest finite double.
+    final matrixScale = dart_math.max(
+      1.0,
+      4 * (near.abs() / double.maxFinite) * depthTranslationRatio.abs(),
+    );
     return [
-      f / aspect,
+      f / aspect / matrixScale,
       0,
       0,
       0,
       0,
-      f,
+      f / matrixScale,
       0,
       0,
       0,
       0,
-      (far + near) / (near - far),
-      -1,
+      (normalizedFar + normalizedNear) /
+          (normalizedNear - normalizedFar) /
+          matrixScale,
+      -1 / matrixScale,
       0,
       0,
-      2 * far * near / (near - far),
+      2 * (near / matrixScale) * depthTranslationRatio,
       0,
     ];
   }
@@ -358,13 +528,23 @@ class Projection3D {
       final focalScale = 1 / dart_math.tan(fovRad / 2);
       // Camera space looks down -Z. Keep values finite for points on or
       // behind the eye plane; clipping is handled by the painter.
-      final safeDepth =
-          depth.abs() < 1e-9 ? (depth.isNegative ? -1e-9 : 1e-9) : depth;
-      final ndcX = worldPoint.x * focalScale / (aspect * safeDepth);
-      final ndcY = worldPoint.y * focalScale / safeDepth;
+      final safeDepth = depth.abs() < 1e-9
+          ? (depth.isNegative ? -1e-9 : 1e-9)
+          : depth;
+      // Order the depth and focal/aspect operations by depth magnitude so
+      // large finite camera-space coordinates do not overflow prematurely.
+      double projectCoordinate(double coordinate, double scale) =>
+          safeDepth.abs() < 1
+          ? coordinate * scale / safeDepth
+          : coordinate / safeDepth * scale;
+
+      final ndcX = projectCoordinate(worldPoint.x, focalScale / aspect);
+      final ndcY = projectCoordinate(worldPoint.y, focalScale);
+      final halfWidth = width / 2;
+      final halfHeight = height / 2;
       return ScreenPoint(
-        (ndcX + 1) * width / 2,
-        (1 - ndcY) * height / 2,
+        ndcX * halfWidth + halfWidth,
+        halfHeight - ndcY * halfHeight,
         depth,
       );
     }
@@ -380,6 +560,44 @@ class Projection3D {
 // Scene3D
 // ======================================================================
 
+Point3D? _nearestOriginPointOnPlane(Object3D plane) {
+  final a = plane.planeA;
+  final b = plane.planeB;
+  final c = plane.planeC;
+  final d = plane.planeD;
+  if (![a, b, c, d].every((value) => value.isFinite)) return null;
+
+  final scale = [
+    a.abs(),
+    b.abs(),
+    c.abs(),
+  ].reduce((first, second) => first > second ? first : second);
+  if (scale == 0) return null;
+
+  final scaledA = a / scale;
+  final scaledB = b / scale;
+  final scaledC = c / scale;
+  final normalLengthSquared =
+      scaledA * scaledA + scaledB * scaledB + scaledC * scaledC;
+  final scaledOffset = d / scale;
+  double coordinate(double scaledCoefficient) {
+    if (scaledOffset.isFinite) {
+      return (scaledOffset / normalLengthSquared) * scaledCoefficient;
+    }
+    return ((d * scaledCoefficient) / normalLengthSquared) / scale;
+  }
+
+  final point = Point3D(
+    coordinate(scaledA),
+    coordinate(scaledB),
+    coordinate(scaledC),
+  );
+  if (![point.x, point.y, point.z].every((value) => value.isFinite)) {
+    return null;
+  }
+  return point;
+}
+
 /// A 3D scene containing objects, a camera, and projection settings.
 class Scene3D {
   Camera3D camera;
@@ -393,14 +611,25 @@ class Scene3D {
   /// The center of the scene (average of object positions).
   Point3D get sceneCenter {
     if (_objects.isEmpty) return camera.target;
+    var meanX = 0.0, meanY = 0.0, meanZ = 0.0;
     var sumX = 0.0, sumY = 0.0, sumZ = 0.0;
+    var hasNonFinitePoint = false;
     var count = 0;
 
+    double updateMean(double mean, double value) {
+      if (count == 1) return value;
+      return mean + (value / count - mean / count);
+    }
+
     void addPoint(Point3D p) {
+      count++;
       sumX += p.x;
       sumY += p.y;
       sumZ += p.z;
-      count++;
+      hasNonFinitePoint |= !p.x.isFinite || !p.y.isFinite || !p.z.isFinite;
+      meanX = updateMean(meanX, p.x);
+      meanY = updateMean(meanY, p.y);
+      meanZ = updateMean(meanZ, p.z);
     }
 
     for (final obj in _objects) {
@@ -409,10 +638,11 @@ class Scene3D {
           addPoint(obj.point);
         case Object3DType.line:
           addPoint(obj.pointA);
-          addPoint(obj.pointB);
+          if (obj.lineKind == Line3DKind.segment) addPoint(obj.pointB);
         case Object3DType.plane:
-          // Use plane origin on the plane closest to scene origin
-          break;
+          // Use the point on the plane closest to the scene origin.
+          final point = _nearestOriginPointOnPlane(obj);
+          if (point != null) addPoint(point);
         case Object3DType.surface:
         case Object3DType.polyhedron:
           for (final v in obj.vertices) {
@@ -431,7 +661,16 @@ class Scene3D {
     }
 
     if (count == 0) return camera.target;
-    return Point3D(sumX / count, sumY / count, sumZ / count);
+    if (hasNonFinitePoint) {
+      return Point3D(sumX / count, sumY / count, sumZ / count);
+    }
+    double average(double sum, double mean) =>
+        sum.isFinite ? sum / count : mean;
+    return Point3D(
+      average(sumX, meanX),
+      average(sumY, meanY),
+      average(sumZ, meanZ),
+    );
   }
 
   /// Add an object to the scene.
@@ -481,9 +720,12 @@ class Scene3D {
           checkPoint(obj.point);
         case Object3DType.line:
           checkPoint(obj.pointA);
-          checkPoint(obj.pointB);
+          if (obj.lineKind == Line3DKind.segment) {
+            checkPoint(obj.pointB);
+          }
         case Object3DType.plane:
-          break;
+          final point = _nearestOriginPointOnPlane(obj);
+          if (point != null) checkPoint(point);
         case Object3DType.surface:
         case Object3DType.polyhedron:
           for (final v in obj.vertices) {
@@ -511,18 +753,44 @@ class Scene3D {
 
     if (!minX.isFinite) return projection;
 
+    double midpoint(double min, double max) {
+      // Subtracting is safe for same-sign values; splitting the operands avoids
+      // overflowing their sum when they have opposite signs.
+      return min.sign == max.sign ? min + (max - min) / 2 : min / 2 + max / 2;
+    }
+
+    double finiteExtent(double min, double max) {
+      final extent = max - min;
+      return extent.isFinite ? extent : double.maxFinite;
+    }
+
     final center = Point3D(
-      (minX + maxX) / 2,
-      (minY + maxY) / 2,
-      (minZ + maxZ) / 2,
+      midpoint(minX, maxX),
+      midpoint(minY, maxY),
+      midpoint(minZ, maxZ),
     );
-    final maxExtent = dart_math.max(
-      dart_math.max(maxX - minX, maxY - minY),
-      maxZ - minZ,
-    );
+    final extentX = finiteExtent(minX, maxX);
+    final extentY = finiteExtent(minY, maxY);
+    final extentZ = finiteExtent(minZ, maxZ);
+    final maxExtent = dart_math.max(dart_math.max(extentX, extentY), extentZ);
     camera = camera.copyWith(target: center);
     var fittedProjection = projection;
-    var fittedDistance = dart_math.max(4, maxExtent * 1.35).toDouble();
+    final maxScalableExtent = double.maxFinite / 1.35;
+    var fittedDistance = maxExtent > maxScalableExtent
+        ? double.maxFinite
+        : dart_math.max(4, maxExtent * 1.35).toDouble();
+    if (projection?.type == ProjectionType.perspective &&
+        maxExtent > double.maxFinite / 1.35) {
+      // Put the camera along the least-extended axis so an unrepresentably
+      // wide span contributes to screen size instead of far-plane depth.
+      final theta = extentY <= extentX && extentY <= extentZ
+          ? 0.0
+          : dart_math.pi / 2;
+      final phi = extentZ < extentX && extentZ < extentY
+          ? dart_math.pi * 0.49
+          : 0.0;
+      camera = camera.copyWith(theta: theta, phi: phi);
+    }
     if (projection?.type == ProjectionType.parallel) {
       final aspect = projection!.width / projection.height;
       final viewMatrix = camera.viewMatrix();
@@ -542,14 +810,17 @@ class Scene3D {
         maxUp = dart_math.max(maxUp, projectedUp);
       }
       if (aspect.isFinite && aspect > 0) {
-        final halfWidth = (maxRight - minRight) / 2;
-        final halfHeight = (maxUp - minUp) / 2;
+        final halfWidth = dart_math.max(minRight.abs(), maxRight.abs());
+        final halfHeight = dart_math.max(minUp.abs(), maxUp.abs());
         final requiredScale = dart_math.max(halfHeight, halfWidth / aspect);
         if (requiredScale.isFinite) {
+          final paddedScale = requiredScale > double.maxFinite / 1.1
+              ? double.maxFinite
+              : requiredScale * 1.1;
           fittedProjection = Projection3D.parallel(
             width: projection.width,
             height: projection.height,
-            scale: dart_math.max(1e-3, requiredScale * 1.1).toDouble(),
+            scale: dart_math.max(1e-3, paddedScale).toDouble(),
           );
         }
       }
@@ -561,43 +832,177 @@ class Scene3D {
         final viewMatrix = camera.viewMatrix();
         final right = Vector3D(viewMatrix[0], viewMatrix[4], viewMatrix[8]);
         final up = Vector3D(viewMatrix[1], viewMatrix[5], viewMatrix[9]);
-        final forward = Vector3D(-viewMatrix[2], -viewMatrix[6], -viewMatrix[10]);
+        final viewZAxis = Vector3D(
+          viewMatrix[2],
+          viewMatrix[6],
+          viewMatrix[10],
+        );
         final focalScale = 1 / tangent;
+        double finiteProduct(double left, double right) {
+          final product = left * right;
+          return product.isFinite ? product : double.maxFinite;
+        }
+
         var requiredDistance = 0.0;
-        var farthestDepthOffset = double.negativeInfinity;
         for (final point in points) {
           final offset = point - center;
-          final depthOffset = offset.dot(forward);
-          farthestDepthOffset = dart_math.max(farthestDepthOffset, depthOffset);
+          final depthOffset = offset.dot(viewZAxis);
           final minimumDepth = dart_math.max(
             dart_math.max(
-              offset.dot(right).abs() * focalScale / aspect,
-              offset.dot(up).abs() * focalScale,
+              finiteProduct(offset.dot(right).abs() / aspect, focalScale),
+              finiteProduct(offset.dot(up).abs(), focalScale),
             ),
             projection.near,
           );
+          final pointDistance = minimumDepth + depthOffset;
           requiredDistance = dart_math.max(
             requiredDistance,
-            minimumDepth - depthOffset,
+            pointDistance.isFinite ? pointDistance : double.maxFinite,
           );
         }
         if (requiredDistance.isFinite) {
-          fittedDistance = dart_math.max(4, requiredDistance * 1.1).toDouble();
-          final requiredFar = (fittedDistance + farthestDepthOffset) * 1.1;
-          fittedProjection = Projection3D.perspective(
-            width: projection.width,
-            height: projection.height,
-            fov: projection.fov,
-            near: projection.near,
-            far: dart_math.max(projection.far, requiredFar).toDouble(),
-          );
+          final scaledDistance = requiredDistance > double.maxFinite / 1.1
+              ? double.maxFinite
+              : requiredDistance * 1.1;
+          fittedDistance = dart_math.max(4, scaledDistance).toDouble();
         }
       }
     }
+
+    var theta = camera.theta;
+    var phi = camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49);
+    double maxPositionSafeDistance(double coordinate, double direction) {
+      if (direction == 0) return double.infinity;
+      final headroom = direction > 0
+          ? (coordinate > 0 ? double.maxFinite - coordinate : double.maxFinite)
+          : (coordinate < 0 ? double.maxFinite + coordinate : double.maxFinite);
+      final distance = headroom / direction.abs();
+      return distance.isFinite ? distance : double.maxFinite;
+    }
+
+    double distanceToMoveCoordinate(double coordinate, double direction) {
+      if (direction == 0) return double.infinity;
+      if (coordinate == 0) return 0;
+      // Several ULPs ensure adding the camera offset changes a large target.
+      return coordinate.abs() * 8.881784197001252e-16 / direction.abs();
+    }
+
+    double minDistinctDistance(double theta, double phi) {
+      final cosPhi = dart_math.cos(phi);
+      return dart_math.min(
+        dart_math.min(
+          distanceToMoveCoordinate(center.x, cosPhi * dart_math.sin(theta)),
+          distanceToMoveCoordinate(center.y, cosPhi * dart_math.cos(theta)),
+        ),
+        distanceToMoveCoordinate(center.z, dart_math.sin(phi)),
+      );
+    }
+
+    double positionSafeDistance(double theta, double phi) {
+      final cosPhi = dart_math.cos(phi);
+      return dart_math.min(
+        dart_math.min(
+          maxPositionSafeDistance(center.x, cosPhi * dart_math.sin(theta)),
+          maxPositionSafeDistance(center.y, cosPhi * dart_math.cos(theta)),
+        ),
+        maxPositionSafeDistance(center.z, dart_math.sin(phi)),
+      );
+    }
+
+    var maxPositionSafeDistanceForTarget = positionSafeDistance(theta, phi);
+    var distinctDistance = minDistinctDistance(theta, phi);
+    final needsInwardDirection =
+        maxPositionSafeDistanceForTarget < dart_math.max(4, distinctDistance);
+    if (needsInwardDirection) {
+      final cosPhi = dart_math.cos(phi);
+      final directionX = cosPhi * dart_math.sin(theta);
+      final directionY = cosPhi * dart_math.cos(theta);
+      var inwardX = center.x > 0
+          ? -directionX.abs()
+          : center.x < 0
+          ? directionX.abs()
+          : directionX;
+      var inwardY = center.y > 0
+          ? -directionY.abs()
+          : center.y < 0
+          ? directionY.abs()
+          : directionY;
+      final directionZ = dart_math.sin(phi);
+      var inwardZ = center.z > 0
+          ? -directionZ.abs()
+          : center.z < 0
+          ? directionZ.abs()
+          : directionZ;
+      final centerScale = dart_math.max(
+        dart_math.max(center.x.abs(), center.y.abs()),
+        center.z.abs(),
+      );
+      if (centerScale > 0) {
+        final normalizedCenterX = center.x / centerScale;
+        final normalizedCenterY = center.y / centerScale;
+        final normalizedCenterZ = center.z / centerScale;
+        final centerLengthRatio = dart_math.sqrt(
+          normalizedCenterX * normalizedCenterX +
+              normalizedCenterY * normalizedCenterY +
+              normalizedCenterZ * normalizedCenterZ,
+        );
+        if (centerLengthRatio > double.maxFinite / centerScale) {
+          // The absolute camera translation also needs to remain representable.
+          // Moving back along the target vector keeps its magnitude finite.
+          inwardX = -normalizedCenterX / centerLengthRatio;
+          inwardY = -normalizedCenterY / centerLengthRatio;
+          inwardZ = -normalizedCenterZ / centerLengthRatio;
+          fittedDistance = double.maxFinite;
+        }
+      }
+      theta = dart_math.atan2(inwardX, inwardY);
+      phi = dart_math.asin(inwardZ.clamp(-1.0, 1.0));
+      maxPositionSafeDistanceForTarget = positionSafeDistance(theta, phi);
+      distinctDistance = minDistinctDistance(theta, phi);
+    }
+    fittedDistance = dart_math
+        .min(
+          dart_math.max(fittedDistance, distinctDistance),
+          maxPositionSafeDistanceForTarget,
+        )
+        .toDouble();
     camera = camera.copyWith(
       target: center,
       distance: fittedDistance,
+      theta: theta,
+      phi: phi,
     );
+    if (projection?.type == ProjectionType.perspective &&
+        fittedProjection?.type == ProjectionType.perspective) {
+      final viewMatrix = camera.viewMatrix();
+      final viewZAxis = Vector3D(viewMatrix[2], viewMatrix[6], viewMatrix[10]);
+      var minimumDepthOffset = double.infinity;
+      for (final point in points) {
+        minimumDepthOffset = dart_math.min(
+          minimumDepthOffset,
+          (point - center).dot(viewZAxis),
+        );
+      }
+      final depthSum = fittedDistance - minimumDepthOffset;
+      final maxFar = double.maxFinite;
+      final requiredFar = !depthSum.isFinite
+          ? (depthSum.isNegative ? -maxFar : maxFar)
+          : depthSum > maxFar / 1.1
+          ? maxFar
+          : depthSum < -maxFar / 1.1
+          ? -maxFar
+          : depthSum * 1.1;
+      final farPlane = dart_math
+          .min(maxFar, dart_math.max(fittedProjection!.far, requiredFar))
+          .toDouble();
+      fittedProjection = Projection3D.perspective(
+        width: projection!.width,
+        height: projection.height,
+        fov: projection.fov,
+        near: dart_math.min(projection.near, farPlane * 0.1).toDouble(),
+        far: farPlane,
+      );
+    }
     return fittedProjection;
   }
 }
@@ -640,15 +1045,18 @@ List<double> multiplyMatrix4(List<double> a, List<double> b) {
 /// Returns the transformed point in homogeneous space (z is the w component
 /// for perspective divide).
 Point3D _transformPoint(List<double> matrix, Point3D point) {
-  final x = matrix[0] * point.x +
+  final x =
+      matrix[0] * point.x +
       matrix[4] * point.y +
       matrix[8] * point.z +
       matrix[12];
-  final y = matrix[1] * point.x +
+  final y =
+      matrix[1] * point.x +
       matrix[5] * point.y +
       matrix[9] * point.z +
       matrix[13];
-  final z = matrix[2] * point.x +
+  final z =
+      matrix[2] * point.x +
       matrix[6] * point.y +
       matrix[10] * point.z +
       matrix[14];
@@ -680,16 +1088,115 @@ List<Point3D> clipLineToView(
   Camera3D camera,
   Projection3D projection,
 ) {
+  final pointA = object.pointA;
+  final pointB = object.pointB;
+  if (!pointA.x.isFinite ||
+      !pointA.y.isFinite ||
+      !pointA.z.isFinite ||
+      !pointB.x.isFinite ||
+      !pointB.y.isFinite ||
+      !pointB.z.isFinite) {
+    return const [];
+  }
   final view = camera.viewMatrix();
-  final a = _transformPoint(view, object.pointA);
-  final direction = _transformPoint(view, object.pointB) - a;
-  var lower =
-      object.lineKind == Line3DKind.line ? double.negativeInfinity : 0.0;
-  var upper = object.lineKind == Line3DKind.segment ? 1.0 : double.infinity;
+  final edge = pointB - pointA;
+  var clipOrigin = pointA;
+  var centeredSegment = false;
+  var edgeScale = dart_math.max(
+    edge.x.abs(),
+    dart_math.max(edge.y.abs(), edge.z.abs()),
+  );
+  Vector3D unitEdge;
+  if (edgeScale.isFinite) {
+    unitEdge = edgeScale == 0
+        ? edge
+        : Vector3D(edge.x / edgeScale, edge.y / edgeScale, edge.z / edgeScale);
+  } else {
+    // Subtracting finite endpoints can overflow when they lie on opposite
+    // sides of the number range. Scale before subtracting to preserve the
+    // direction; the true segment extent is then beyond any finite parameter.
+    if (object.lineKind == Line3DKind.segment) {
+      // Center the parameterization so intersections near the middle of an
+      // extreme segment don't require subtracting nearly equal max doubles.
+      clipOrigin = Point3D(
+        pointA.x / 2 + pointB.x / 2,
+        pointA.y / 2 + pointB.y / 2,
+        pointA.z / 2 + pointB.z / 2,
+      );
+      centeredSegment = true;
+      final halfEdge = Vector3D(
+        pointB.x / 2 - pointA.x / 2,
+        pointB.y / 2 - pointA.y / 2,
+        pointB.z / 2 - pointA.z / 2,
+      );
+      edgeScale = dart_math.max(
+        halfEdge.x.abs(),
+        dart_math.max(halfEdge.y.abs(), halfEdge.z.abs()),
+      );
+      if (edgeScale == 0 || !edgeScale.isFinite) return const [];
+      unitEdge = Vector3D(
+        halfEdge.x / edgeScale,
+        halfEdge.y / edgeScale,
+        halfEdge.z / edgeScale,
+      );
+    } else {
+      final pointScale = dart_math.max(
+        dart_math.max(pointA.x.abs(), pointB.x.abs()),
+        dart_math.max(
+          dart_math.max(pointA.y.abs(), pointB.y.abs()),
+          dart_math.max(pointA.z.abs(), pointB.z.abs()),
+        ),
+      );
+      final scaledEdge = Vector3D(
+        pointB.x / pointScale - pointA.x / pointScale,
+        pointB.y / pointScale - pointA.y / pointScale,
+        pointB.z / pointScale - pointA.z / pointScale,
+      );
+      final scaledEdgeScale = dart_math.max(
+        scaledEdge.x.abs(),
+        dart_math.max(scaledEdge.y.abs(), scaledEdge.z.abs()),
+      );
+      if (scaledEdgeScale == 0 || !scaledEdgeScale.isFinite) return const [];
+      unitEdge = Vector3D(
+        scaledEdge.x / scaledEdgeScale,
+        scaledEdge.y / scaledEdgeScale,
+        scaledEdge.z / scaledEdgeScale,
+      );
+      edgeScale = double.infinity;
+    }
+  }
+  final a = _transformPoint(view, clipOrigin);
+  if (!a.x.isFinite || !a.y.isFinite || !a.z.isFinite) return const [];
+  // Directions must not include the view translation: subtracting transformed
+  // points can lose a short edge when it is added to the camera position.
+  final direction = Point3D(
+    view[0] * unitEdge.x + view[4] * unitEdge.y + view[8] * unitEdge.z,
+    view[1] * unitEdge.x + view[5] * unitEdge.y + view[9] * unitEdge.z,
+    view[2] * unitEdge.x + view[6] * unitEdge.y + view[10] * unitEdge.z,
+  );
+  if (!direction.x.isFinite || !direction.y.isFinite || !direction.z.isFinite) {
+    return const [];
+  }
+  var lower = object.lineKind == Line3DKind.line
+      ? double.negativeInfinity
+      : centeredSegment
+      ? -edgeScale
+      : 0.0;
+  var upper = object.lineKind == Line3DKind.segment
+      ? edgeScale
+      : double.infinity;
 
   bool clip(double value, double slope) {
-    if (slope.abs() < 1e-12) return value >= 0;
-    final bound = -value / slope;
+    if (!value.isFinite || !slope.isFinite) return false;
+    if (slope == 0) return value >= 0;
+    final rawBound = -value / slope;
+    // A crossing can be just beyond the largest representable parameter even
+    // when its clipped world coordinate is finite (for example, a segment
+    // spanning both signs of double.maxFinite). Saturate that bound so later
+    // clipping planes can still narrow it to the visible interval.
+    final bound = rawBound.isInfinite
+        ? (rawBound.isNegative ? -double.maxFinite : double.maxFinite)
+        : rawBound;
     if (slope > 0) {
       lower = dart_math.max(lower, bound);
     } else {
@@ -701,14 +1208,16 @@ List<Point3D> clipLineToView(
   // Parallel projection displays geometry on either side of the camera.
   if (projection.type == ProjectionType.perspective &&
       (!clip(-a.z - projection.near, -direction.z) ||
-          !clip(projection.far + a.z, direction.z))) return const [];
+          !clip(projection.far + a.z, direction.z)))
+    return const [];
   final aspect = projection.width / projection.height;
   if (projection.type == ProjectionType.parallel) {
     final width = projection.scale * aspect;
     if (!clip(width + a.x, direction.x) ||
         !clip(width - a.x, -direction.x) ||
         !clip(projection.scale + a.y, direction.y) ||
-        !clip(projection.scale - a.y, -direction.y)) return const [];
+        !clip(projection.scale - a.y, -direction.y))
+      return const [];
   } else {
     final height = dart_math.tan(projection.fov * dart_math.pi / 360);
     final width = height * aspect;
@@ -719,6 +1228,5 @@ List<Point3D> clipLineToView(
       return const [];
   }
   if (!lower.isFinite || !upper.isFinite) return const [];
-  final edge = object.pointB - object.pointA;
-  return [object.pointA + edge * lower, object.pointA + edge * upper];
+  return [clipOrigin + unitEdge * lower, clipOrigin + unitEdge * upper];
 }

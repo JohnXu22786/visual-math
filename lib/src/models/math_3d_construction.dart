@@ -1,4 +1,5 @@
 import 'dart:math' as dart_math;
+import 'dart:typed_data';
 
 import 'math_3d_object.dart';
 import 'math_3d_tool.dart';
@@ -56,6 +57,13 @@ class ConstructionState {
   /// Points accumulated so far in this construction.
   List<Point3D> get points => List.unmodifiable(_points);
 
+  /// Keep an in-progress input aligned with its moved scene point.
+  void updatePoint(int index, Point3D point) {
+    if (index < 0 || index >= _points.length || !_isFinitePoint(point)) return;
+    _points[index] = point;
+    _previewObject = null;
+  }
+
   /// A preview object showing what's being constructed so far.
   Object3D? get previewObject => _previewObject;
 
@@ -87,9 +95,68 @@ class ConstructionState {
     Point3D point, {
     Vector3D? workingPlaneNormal,
     bool closeToFirstPoint = false,
+    bool allowWorldClosure = true,
   }) {
     if (!_isFinitePoint(point)) {
       return _reject('无法放置无效坐标，请重新选择位置');
+    }
+    if (tool == ConstructionTool.distance &&
+        _points.length == 1 &&
+        !_points.first.distanceTo(point).isFinite) {
+      return _reject('距离过大，无法表示，请重新选择终点');
+    }
+    if (tool == ConstructionTool.vector &&
+        _points.length == 1 &&
+        !_isFiniteVector(point - _points.first)) {
+      return _reject('向量长度过大，无法表示，请重新选择终点');
+    }
+    if (const {
+          ConstructionTool.line,
+          ConstructionTool.segment,
+          ConstructionTool.ray,
+        }.contains(tool) &&
+        _points.length == 1 &&
+        !_isFiniteVector(point - _points.first)) {
+      return _reject('方向过大，无法表示直线，请重新选择终点');
+    }
+    if (tool == ConstructionTool.cube && _points.length == 1) {
+      final candidate = _createCube(
+        _points.first,
+        point,
+        planeNormal:
+            workingPlaneNormal != null && workingPlaneNormal.magnitude > 1e-9
+            ? workingPlaneNormal.normalized()
+            : _workingPlaneNormal,
+      );
+      if (!_hasFiniteGeometry(candidate)) {
+        return _reject('边长过大，无法表示构造结果，请重新选择端点');
+      }
+    }
+    if (_points.isNotEmpty &&
+        (tool == ConstructionTool.regularPolygon ||
+            tool == ConstructionTool.tetrahedron)) {
+      final candidate = tool == ConstructionTool.regularPolygon
+          ? _createRegularPolygon(_points.first, point)
+          : _createTetrahedron(_points.first, point);
+      if (!candidate.vertices.every(_isFinitePoint)) {
+        return _reject('边长过大，无法表示构造结果，请重新选择端点');
+      }
+    }
+    if (const {
+          ConstructionTool.sphere,
+          ConstructionTool.sphereByRadius,
+          ConstructionTool.circle,
+          ConstructionTool.arc,
+          ConstructionTool.circularSector,
+        }.contains(tool) &&
+        _points.length == 1 &&
+        (!_representableRoundRadius(_points.first, point) ||
+            (const {
+                  ConstructionTool.sphere,
+                  ConstructionTool.sphereByRadius,
+                }.contains(tool) &&
+                !_finiteRoundRadiusSquared(_points.first, point)))) {
+      return _reject('半径过大，无法表示圆或球，请重新选择半径点');
     }
     if (tool == ConstructionTool.conic &&
         _points.any((existing) => existing.distanceTo(point) < 1e-9)) {
@@ -99,7 +166,7 @@ class ConstructionState {
             tool == ConstructionTool.circularSector) &&
         _points.length == 2) {
       final projectedEnd = _projectArcEndpoint(_points[0], _points[1], point);
-      if (projectedEnd == null) {
+      if (projectedEnd == null || !_isFinitePoint(projectedEnd)) {
         return _reject('圆弧终点不能与圆心重合，请重新选择终点');
       }
       point = projectedEnd;
@@ -111,7 +178,8 @@ class ConstructionState {
           ConstructionTool.area,
         }.contains(tool) &&
         _points.isNotEmpty &&
-        (_points.first.distanceTo(point) < _closureTolerance() ||
+        ((allowWorldClosure &&
+                _points.first.distanceTo(point) < _closureTolerance()) ||
             closeToFirstPoint) &&
         !_hasThreeDistinctVertices()) {
       return _reject('至少选择三个不同的顶点后才能点击首点闭合');
@@ -160,6 +228,31 @@ class ConstructionState {
         _points.first.distanceTo(point) < 1e-9) {
       return _reject('圆的轴线或法向量两点不能重合，请重新选择');
     }
+    if ((tool == ConstructionTool.circleAxisPoint ||
+            tool == ConstructionTool.circleCenterNormalRadius) &&
+        _points.length == 2) {
+      final axis = _points[1] - _points[0];
+      if (_stableNormalize(axis).magnitude == 0) {
+        return _reject('无法表示圆的轴线或法向量，请重新选择点');
+      }
+      final axisSquared = axis.dot(axis);
+      final offset = point - _points[0];
+      if ((tool == ConstructionTool.circleAxisPoint &&
+              (!axisSquared.isFinite ||
+                  axisSquared == 0 ||
+                  !offset.dot(axis).isFinite)) ||
+          (tool == ConstructionTool.circleCenterNormalRadius &&
+              !_representableRoundRadius(_points[0], point))) {
+        return _reject('半径或轴线过大，无法表示圆，请重新选择点');
+      }
+      final center = tool == ConstructionTool.circleAxisPoint
+          ? _points[0] + axis * (offset.dot(axis) / axisSquared)
+          : _points[0];
+      if (!_isFinitePoint(center) ||
+          !_representableRoundRadius(center, point)) {
+        return _reject('半径过大，无法表示圆，请重新选择点');
+      }
+    }
     if (tool == ConstructionTool.circleAxisPoint && _points.length == 2) {
       final axis = _points[1] - _points[0];
       final fromAxis = point - _points[0];
@@ -170,11 +263,12 @@ class ConstructionState {
     }
     if (tool == ConstructionTool.circleCenterNormalRadius &&
         _points.length == 2) {
-      final normal = (_points[1] - _points[0]).normalized();
+      final normal = _stableNormalize(_points[1] - _points[0]);
       final radiusVector = point - _points[0];
       final axialOffset = radiusVector.dot(normal).abs();
-      final planeTolerance =
-          dart_math.max(1e-9, radiusVector.magnitude * 1e-9).toDouble();
+      final planeTolerance = dart_math
+          .max(1e-9, radiusVector.magnitude * 1e-9)
+          .toDouble();
       if (axialOffset > planeTolerance) {
         return _reject('圆周点必须位于与法向量垂直的平面内，请重新选择');
       }
@@ -199,11 +293,52 @@ class ConstructionState {
         !_isNonCollinear(_points[0], _points[1], point)) {
       return _reject('参考平面的三个点不能共线，请重新选择第三个点');
     }
+    if (tool == ConstructionTool.reflectionInPlane && _points.length == 3) {
+      final normal = _reflectionPlaneNormal(_points[1], _points[2], point);
+      if (normal == null) {
+        return _reject('参考平面的三个点不能共线，请重新选择第三个点');
+      }
+      final reflected = _reflectPointAcrossPlane(
+        _points[0],
+        _points[1],
+        normal,
+      );
+      if (reflected == null) {
+        return _reject('对称点或平面坐标过大，无法表示结果，请重新选择');
+      }
+    }
+    if (tool == ConstructionTool.reflectionInPlane &&
+        _points.length == 2 &&
+        _points[1].distanceTo(point) < 1e-9) {
+      return _reject('参考平面的两点不能重合，请重新选择');
+    }
+    if (const {
+          ConstructionTool.circleThreePoints,
+          ConstructionTool.circumcircleArc,
+          ConstructionTool.circumcircleSector,
+        }.contains(tool) &&
+        _points.length == 2) {
+      final candidate = tool == ConstructionTool.circleThreePoints
+          ? _createThreePointCircle(_points[0], _points[1], point)
+          : _createCircumcircleArc(_points[0], _points[1], point);
+      if ((tool != ConstructionTool.circumcircleSector &&
+              candidate.conic?.quadraticX != 1) ||
+          !candidate.vertices.every(_isFinitePoint) ||
+          candidate.conic == null ||
+          !candidate.conic!.constant.isFinite ||
+          !candidate.conic!.quadraticX.isFinite ||
+          candidate.conic!.quadraticX == 0) {
+        return _reject('半径过大，无法表示圆或圆弧，请重新选择点');
+      }
+    }
     if (tool == ConstructionTool.perpendicularPlane && _points.length == 4) {
-      final referenceNormal =
-          _triangleUnitNormal(_points[0], _points[1], _points[2]);
-      final direction = point - _points[3];
-      if (direction.magnitude < 1e-9) {
+      final referenceNormal = _triangleUnitNormal(
+        _points[0],
+        _points[1],
+        _points[2],
+      );
+      final direction = _points[3].directionTo(point);
+      if (_points[3].distanceTo(point) < 1e-9) {
         return _reject('方向点不能与平面经过点重合，请重新选择');
       }
       if (referenceNormal.cross(direction.normalized()).magnitude < 1e-9) {
@@ -252,16 +387,21 @@ class ConstructionState {
           majorLength + dart_math.max(1e-12, majorLength * 1e-9)) {
         return _reject('短轴长度不能超过长轴，请重新选择短轴端点');
       }
+      final quadraticMajor = (1 / majorLength) / majorLength;
+      final quadraticMinor = (1 / minorRadius) / minorRadius;
+      if (!quadraticMajor.isFinite ||
+          quadraticMajor == 0 ||
+          !quadraticMinor.isFinite ||
+          quadraticMinor == 0) {
+        return _reject('椭圆半轴过大或过小，无法表示圆锥方程，请重新选择');
+      }
     }
     if (tool == ConstructionTool.parabola && _points.length == 2) {
       final directrix = point - _points[1];
-      final lengthSquared = directrix.dot(directrix);
       if (directrix.magnitude < 1e-9) {
         return _reject('准线两点不能重合，请重新选择第二点');
       }
-      final t = (_points[0] - _points[1]).dot(directrix) / lengthSquared;
-      final foot = _points[1] + directrix * t;
-      if (_points[0].distanceTo(foot) < 1e-9) {
+      if (_isCollinear(_points[1], point, _points[0])) {
         return _reject('焦点不能位于准线上，请重新选择准线点');
       }
     }
@@ -281,7 +421,7 @@ class ConstructionState {
       return _reject('母线长度必须大于 0，请重新选择母线终点');
     }
     if (tool == ConstructionTool.surfaceOfRevolution && _points.length == 3) {
-      final axis = (_points[1] - _points[0]).normalized();
+      final axis = _unitDirectionBetweenPoints(_points[0], _points[1]);
       final start = _points[2] - _points[0];
       final end = point - _points[0];
       final startRadius = (start - axis * start.dot(axis)).magnitude;
@@ -301,7 +441,7 @@ class ConstructionState {
       return _reject('旋转轴两点不能重合，请重新选择第二点');
     }
     if (tool == ConstructionTool.rotation && _points.length == 3) {
-      final axis = (_points[2] - _points[1]).normalized();
+      final axis = _points[1].directionTo(_points[2]);
       final end = point - _points[1];
       final endPlane = end - axis * end.dot(axis);
       if (endPlane.magnitude < 1e-9) {
@@ -317,16 +457,6 @@ class ConstructionState {
         (_points.length == 1 || _points.length == 2) &&
         _points[_points.length == 1 ? 0 : 1].distanceTo(point) < 1e-9) {
       return _reject('角的两边长度必须大于 0，请重新选择');
-    }
-    if (tool == ConstructionTool.reflectionInPlane &&
-        _points.length == 2 &&
-        _points[1].distanceTo(point) < 1e-9) {
-      return _reject('反射平面的两个点不能重合，请重新选择');
-    }
-    if (tool == ConstructionTool.reflectionInPlane &&
-        _points.length == 3 &&
-        !_isNonCollinear(_points[1], _points[2], point)) {
-      return _reject('反射平面的三个点不能共线，请重新选择第三个点');
     }
     if (tool == ConstructionTool.hyperbola &&
         _points.length == 1 &&
@@ -360,8 +490,11 @@ class ConstructionState {
             tool == ConstructionTool.extrudePrism ||
             tool == ConstructionTool.pyramid) &&
         _points.length == 3) {
-      final baseNormal =
-          _triangleUnitNormal(_points[0], _points[1], _points[2]);
+      final baseNormal = _triangleUnitNormal(
+        _points[0],
+        _points[1],
+        _points[2],
+      );
       final baseScale = dart_math
           .max(
             _points[0].distanceTo(_points[1]),
@@ -398,22 +531,6 @@ class ConstructionState {
         _points[0].distanceTo(point) < 1e-9) {
       return _reject('底面半径必须大于 0，请重新选择半径点');
     }
-    if ((tool == ConstructionTool.cone ||
-            tool == ConstructionTool.extrudeCone ||
-            tool == ConstructionTool.cylinder) &&
-        _points.length == 2) {
-      final axis = point - _points[0];
-      if (axis.magnitude < 1e-9) {
-        return _reject('高度必须大于 0，请重新选择顶部位置');
-      }
-      final axisUnit = axis.normalized();
-      final radiusVector = _points[1] - _points[0];
-      final projectedRadius =
-          radiusVector - axisUnit * radiusVector.dot(axisUnit);
-      if (projectedRadius.magnitude < 1e-9) {
-        return _reject('半径方向不能与高度方向平行，请重新选择顶部位置');
-      }
-    }
     if (tool == ConstructionTool.conic &&
         _points.length == 3 &&
         _conicPlane([..._points, point]) == null) {
@@ -436,6 +553,7 @@ class ConstructionState {
 
     final extendedAction = _addExtendedTool(
       closeToFirstPoint: closeToFirstPoint,
+      allowWorldClosure: allowWorldClosure,
     );
     if (extendedAction != null) return extendedAction;
 
@@ -463,14 +581,14 @@ class ConstructionState {
           final b = _points[1];
           _result = switch (tool) {
             ConstructionTool.midpoint => Object3D.point(
-                a.midpoint(b),
-                color: 0xFF2196F3,
-              ),
+              a.midpoint(b),
+              color: 0xFF2196F3,
+            ),
             ConstructionTool.vector => Object3D.vectorObj(
-                origin: a,
-                vector: b - a,
-                color: 0xFF00897B,
-              ),
+              origin: a,
+              vector: b - a,
+              color: 0xFF00897B,
+            ),
             ConstructionTool.regularPolygon => _createRegularPolygon(a, b),
             _ => _createTetrahedron(a, b),
           };
@@ -513,7 +631,9 @@ class ConstructionState {
       case ConstructionTool.polygon:
         // Check if we closed the polygon (clicked near first point)
         if (_points.length >= 4 &&
-            (_points.first.distanceTo(_points.last) < _closureTolerance() ||
+            ((allowWorldClosure &&
+                    _points.first.distanceTo(_points.last) <
+                        _closureTolerance()) ||
                 closeToFirstPoint)) {
           // Remove the duplicate closing point
           final vertices = List<Point3D>.from(_points)..removeLast();
@@ -541,8 +661,9 @@ class ConstructionState {
             }
           }
           _points.removeLast();
-          _stepIndex =
-              _points.length < totalSteps ? _points.length : totalSteps - 1;
+          _stepIndex = _points.length < totalSteps
+              ? _points.length
+              : totalSteps - 1;
           _updatePreview();
           return ConstructionAction.awaitInput;
         }
@@ -557,7 +678,9 @@ class ConstructionState {
             _updatePreview();
             return ConstructionAction.awaitInput;
           }
-          _result = _createPlane(_points[0], _points[1], _points[2]);
+          final plane = _createPlane(_points[0], _points[1], _points[2]);
+          if (plane == null) return _rejectLastPlanePoint();
+          _result = plane;
           _updatePreview();
           return ConstructionAction.complete;
         }
@@ -613,12 +736,16 @@ class ConstructionState {
 
       case ConstructionTool.extrudePrism:
         if (_points.length >= 4) {
-          _result = _createTriangularPrism(
+          final prism = _createTriangularPrism(
             _points[0],
             _points[1],
             _points[2],
             _points[3],
           );
+          if (!_hasFiniteVertices(prism)) {
+            return _rejectLastConstructionPoint('构造结果坐标过大，无法表示，请重新选择点');
+          }
+          _result = prism;
           _updatePreview();
           return ConstructionAction.complete;
         }
@@ -639,7 +766,12 @@ class ConstructionState {
         return ConstructionAction.advanceStep;
       case ConstructionTool.cone:
         if (_points.length >= 3) {
-          _result = _createCone(_points[0], _points[1], _points[2]);
+          if (!_hasRoundSolidGeometry(_points[0], _points[1], _points[2])) {
+            return _rejectLastRoundSolidPoint();
+          }
+          final cone = _createCone(_points[0], _points[1], _points[2]);
+          if (!_hasFiniteVertices(cone)) return _rejectLastRoundSolidPoint();
+          _result = cone;
           _updatePreview();
           return ConstructionAction.complete;
         }
@@ -647,7 +779,14 @@ class ConstructionState {
         return ConstructionAction.advanceStep;
       case ConstructionTool.cylinder:
         if (_points.length >= 3) {
-          _result = _createCylinder(_points[0], _points[1], _points[2]);
+          if (!_hasRoundSolidGeometry(_points[0], _points[1], _points[2])) {
+            return _rejectLastRoundSolidPoint();
+          }
+          final cylinder = _createCylinder(_points[0], _points[1], _points[2]);
+          if (!_hasFiniteVertices(cylinder)) {
+            return _rejectLastRoundSolidPoint();
+          }
+          _result = cylinder;
           _updatePreview();
           return ConstructionAction.complete;
         }
@@ -658,25 +797,35 @@ class ConstructionState {
     }
   }
 
-  ConstructionAction? _addExtendedTool({required bool closeToFirstPoint}) {
+  ConstructionAction? _addExtendedTool({
+    required bool closeToFirstPoint,
+    required bool allowWorldClosure,
+  }) {
     final count = _points.length;
 
     ConstructionAction finishWhenReady(
       int required,
-      Object3D Function() create,
+      Object3D? Function() create,
     ) {
       if (count < required) {
         _updatePreview();
         return ConstructionAction.advanceStep;
       }
-      _result = create();
+      final result = create();
+      if (result == null) return _rejectLastPlanePoint();
+      if (!_hasFiniteGeometry(result)) {
+        return _rejectLastConstructionPoint('构造结果坐标过大，无法表示，请重新选择点');
+      }
+      _result = result;
       _updatePreview();
       return ConstructionAction.complete;
     }
 
     ConstructionAction finishOpenCurve({required bool filled}) {
       if (count >= 4 &&
-          (_points.first.distanceTo(_points.last) < _closureTolerance() ||
+          ((allowWorldClosure &&
+                  _points.first.distanceTo(_points.last) <
+                      _closureTolerance()) ||
               closeToFirstPoint)) {
         if (filled) {
           _points.removeLast();
@@ -701,12 +850,12 @@ class ConstructionState {
             return ConstructionAction.awaitInput;
           }
           if (hasArea) {
-            final area = _polygonArea(_points);
+            final area = _formatPolygonArea(_points);
             final center = _polygonInteriorPoint(_points);
             _result = Object3D.point(
               center,
               color: 0xFF1565C0,
-              label: '面积 ${area.toStringAsFixed(3)}',
+              label: '面积 $area',
             );
           } else {
             _validationMessage = '顶点不能共线，请继续选择顶点';
@@ -781,10 +930,19 @@ class ConstructionState {
           );
         });
       case ConstructionTool.extrudeCone:
-        return finishWhenReady(
-          3,
-          () => _createCone(_points[0], _points[1], _points[2]),
-        );
+        if (count >= 3 &&
+            !_hasRoundSolidGeometry(_points[0], _points[1], _points[2])) {
+          return _rejectLastRoundSolidPoint();
+        }
+        if (count < 3) {
+          _updatePreview();
+          return ConstructionAction.advanceStep;
+        }
+        final cone = _createCone(_points[0], _points[1], _points[2]);
+        if (!_hasFiniteVertices(cone)) return _rejectLastRoundSolidPoint();
+        _result = cone;
+        _updatePreview();
+        return ConstructionAction.complete;
       case ConstructionTool.surfaceOfRevolution:
         return finishWhenReady(
           4,
@@ -798,19 +956,28 @@ class ConstructionState {
       case ConstructionTool.generalPlane:
         return finishWhenReady(
           2,
-          () => _createPlaneFromNormal(_points[0], _points[1] - _points[0]),
+          () => _createPlaneFromNormal(
+            _points[0],
+            _points[0].directionTo(_points[1]),
+          ),
         );
       case ConstructionTool.parallelPlane:
         return finishWhenReady(4, () {
-          final normal =
-              _triangleUnitNormal(_points[0], _points[1], _points[2]);
+          final normal = _triangleUnitNormal(
+            _points[0],
+            _points[1],
+            _points[2],
+          );
           return _createPlaneFromNormal(_points[3], normal);
         });
       case ConstructionTool.perpendicularPlane:
         return finishWhenReady(5, () {
-          final referenceNormal =
-              _triangleUnitNormal(_points[0], _points[1], _points[2]);
-          final direction = _points[4] - _points[3];
+          final referenceNormal = _triangleUnitNormal(
+            _points[0],
+            _points[1],
+            _points[2],
+          );
+          final direction = _points[3].directionTo(_points[4]);
           final normal = _stableNormalize(referenceNormal.cross(direction));
           return _createPlaneFromNormal(_points[3], normal);
         });
@@ -825,7 +992,7 @@ class ConstructionState {
         });
       case ConstructionTool.circleCenterNormalRadius:
         return finishWhenReady(3, () {
-          final normal = (_points[1] - _points[0]).normalized();
+          final normal = _stableNormalize(_points[1] - _points[0]);
           final radiusVector = _points[2] - _points[0];
           final radial = radiusVector - normal * radiusVector.dot(normal);
           return _createCircle(
@@ -867,8 +1034,9 @@ class ConstructionState {
         final conic = _createConic(_points);
         if (conic == null) {
           _points.removeLast();
-          _stepIndex =
-              _points.length < totalSteps ? _points.length : totalSteps - 1;
+          _stepIndex = _points.length < totalSteps
+              ? _points.length
+              : totalSteps - 1;
           _validationMessage = '五个点必须共面且能确定圆锥曲线，请重新选择';
           _updatePreview();
           return ConstructionAction.awaitInput;
@@ -877,20 +1045,44 @@ class ConstructionState {
         _updatePreview();
         return ConstructionAction.complete;
       case ConstructionTool.parabola:
-        return finishWhenReady(
-          3,
-          () => _createParabola(_points[0], _points[1], _points[2]),
-        );
+        if (count < 3) {
+          _updatePreview();
+          return ConstructionAction.advanceStep;
+        }
+        final parabola = _createParabola(_points[0], _points[1], _points[2]);
+        if (parabola == null) {
+          _points.removeLast();
+          _stepIndex = _points.length;
+          _validationMessage = '抛物线几何无法表示，请重新选择准线终点';
+          _updatePreview();
+          return ConstructionAction.awaitInput;
+        }
+        _result = parabola;
+        _updatePreview();
+        return ConstructionAction.complete;
       case ConstructionTool.hyperbola:
-        return finishWhenReady(
-          3,
-          () => _createHyperbola(_points[0], _points[1], _points[2]),
-        );
+        if (count < 3) {
+          _updatePreview();
+          return ConstructionAction.advanceStep;
+        }
+        final hyperbola = _createHyperbola(_points[0], _points[1], _points[2]);
+        if (hyperbola == null) {
+          _points.removeLast();
+          _stepIndex = _points.length;
+          _validationMessage = '双曲线轴长超出可表示范围，请重新选择共轭轴点';
+          _updatePreview();
+          return ConstructionAction.awaitInput;
+        }
+        _result = hyperbola;
+        _updatePreview();
+        return ConstructionAction.complete;
       case ConstructionTool.locus:
         return finishOpenCurve(filled: false);
       case ConstructionTool.polyline:
         if (count >= 4 &&
-            (_points.first.distanceTo(_points.last) < _closureTolerance() ||
+            ((allowWorldClosure &&
+                    _points.first.distanceTo(_points.last) <
+                        _closureTolerance()) ||
                 closeToFirstPoint)) {
           _points[_points.length - 1] = _points.first;
           _result = Object3D.curve(
@@ -905,14 +1097,28 @@ class ConstructionState {
       case ConstructionTool.area:
         return finishOpenCurve(filled: true);
       case ConstructionTool.reflectionInPlane:
-        return finishWhenReady(4, () {
-          final normal = (_points[2] - _points[1]).cross(
-            _points[3] - _points[1],
-          );
-          final n2 = normal.dot(normal);
-          final offset = (_points[0] - _points[1]).dot(normal) / n2;
-          return Object3D.point(_points[0] + normal * (-2 * offset));
-        });
+        if (count < 4) {
+          _updatePreview();
+          return ConstructionAction.advanceStep;
+        }
+        final normal = _reflectionPlaneNormal(
+          _points[1],
+          _points[2],
+          _points[3],
+        );
+        final reflected = normal == null
+            ? null
+            : _reflectPointAcrossPlane(_points[0], _points[1], normal);
+        if (reflected == null) {
+          _points.removeLast();
+          _stepIndex = _points.length;
+          _validationMessage = '对称点或平面坐标过大，无法表示结果，请重新选择';
+          _updatePreview();
+          return ConstructionAction.awaitInput;
+        }
+        _result = Object3D.point(reflected);
+        _updatePreview();
+        return ConstructionAction.complete;
       case ConstructionTool.centralSymmetry:
         return finishWhenReady(
           2,
@@ -920,7 +1126,7 @@ class ConstructionState {
         );
       case ConstructionTool.rotation:
         return finishWhenReady(4, () {
-          final axis = (_points[2] - _points[1]).normalized();
+          final axis = _points[1].directionTo(_points[2]);
           final start = _points[0] - _points[1];
           final end = _points[3] - _points[1];
           final startPlane = start - axis * start.dot(axis);
@@ -940,19 +1146,8 @@ class ConstructionState {
         );
       case ConstructionTool.dilation:
         return finishWhenReady(3, () {
-          final original = _points[0] - _points[1];
-          final originalScale = dart_math
-              .max(
-                original.x.abs(),
-                dart_math.max(original.y.abs(), original.z.abs()),
-              )
-              .toDouble();
-          if (originalScale == 0) return Object3D.point(_points[1]);
-          final direction = Vector3D(
-            original.x / originalScale,
-            original.y / originalScale,
-            original.z / originalScale,
-          ).normalized();
+          final direction = _points[1].directionTo(_points[0]);
+          if (direction.magnitude == 0) return Object3D.point(_points[1]);
           final radiusVector = _points[2] - _points[1];
           final radiusScale = dart_math
               .max(
@@ -963,14 +1158,14 @@ class ConstructionState {
           final radius = radiusScale == 0
               ? 0.0
               : radiusScale *
-                  dart_math.sqrt(
-                    (radiusVector.x / radiusScale) *
-                            (radiusVector.x / radiusScale) +
-                        (radiusVector.y / radiusScale) *
-                            (radiusVector.y / radiusScale) +
-                        (radiusVector.z / radiusScale) *
-                            (radiusVector.z / radiusScale),
-                  );
+                    dart_math.sqrt(
+                      (radiusVector.x / radiusScale) *
+                              (radiusVector.x / radiusScale) +
+                          (radiusVector.y / radiusScale) *
+                              (radiusVector.y / radiusScale) +
+                          (radiusVector.z / radiusScale) *
+                              (radiusVector.z / radiusScale),
+                    );
           return Object3D.point(_points[1] + direction * radius);
         });
       case ConstructionTool.axialSymmetry:
@@ -984,12 +1179,9 @@ class ConstructionState {
         });
       case ConstructionTool.angle:
         return finishWhenReady(3, () {
-          final a = _points[0] - _points[1];
-          final b = _points[2] - _points[1];
-          final cosine = (a.dot(b) / (a.magnitude * b.magnitude)).clamp(
-            -1.0,
-            1.0,
-          );
+          final a = _points[1].directionTo(_points[0]);
+          final b = _points[1].directionTo(_points[2]);
+          final cosine = a.dot(b).clamp(-1.0, 1.0);
           final degrees = dart_math.acos(cosine) * 180 / dart_math.pi;
           return Object3D.point(
             _points[1],
@@ -1043,7 +1235,9 @@ class ConstructionState {
             tool == ConstructionTool.circularSector) &&
         _points.length == 2) {
       final projectedEnd = _projectArcEndpoint(_points[0], _points[1], point);
-      if (projectedEnd != null && projectedEnd.distanceTo(_points[1]) >= 1e-9) {
+      if (projectedEnd != null &&
+          _isFinitePoint(projectedEnd) &&
+          projectedEnd.distanceTo(_points[1]) >= 1e-9) {
         _previewObject = tool == ConstructionTool.arc
             ? _createArc(_points[0], _points[1], projectedEnd)
             : _createSector(_points[0], _points[1], projectedEnd);
@@ -1067,12 +1261,27 @@ class ConstructionState {
         preview.addPoint(existing, workingPlaneNormal: _workingPlaneNormal);
       }
       preview.addPoint(point, workingPlaneNormal: _workingPlaneNormal);
-      _previewObject = preview.result ??
+      _previewObject =
+          preview.result ??
           Object3D.curve(points: [..._points, point], color: 0x60808080);
       return;
     }
 
     final start = _points.last;
+    if (const {
+          ConstructionTool.sphere,
+          ConstructionTool.sphereByRadius,
+          ConstructionTool.circle,
+        }.contains(tool) &&
+        (!_representableRoundRadius(start, point) ||
+            (const {
+                  ConstructionTool.sphere,
+                  ConstructionTool.sphereByRadius,
+                }.contains(tool) &&
+                !_finiteRoundRadiusSquared(start, point)))) {
+      _previewObject = Object3D.point(start, color: 0x60808080);
+      return;
+    }
     switch (tool) {
       case ConstructionTool.sphere:
       case ConstructionTool.sphereByRadius:
@@ -1140,7 +1349,10 @@ class ConstructionState {
       case ConstructionTool.extrudeCone:
         if (_points.length >= 2 &&
             _hasRoundSolidGeometry(_points[0], _points[1], point)) {
-          _previewObject = _createCone(_points[0], _points[1], point);
+          final cone = _createCone(_points[0], _points[1], point);
+          _previewObject = _hasFiniteVertices(cone)
+              ? cone
+              : Object3D.line(start, point, color: 0x60808080);
         } else {
           _previewObject = Object3D.line(start, point, color: 0x60808080);
         }
@@ -1148,7 +1360,10 @@ class ConstructionState {
       case ConstructionTool.cylinder:
         if (_points.length >= 2 &&
             _hasRoundSolidGeometry(_points[0], _points[1], point)) {
-          _previewObject = _createCylinder(_points[0], _points[1], point);
+          final cylinder = _createCylinder(_points[0], _points[1], point);
+          _previewObject = _hasFiniteVertices(cylinder)
+              ? cylinder
+              : Object3D.line(start, point, color: 0x60808080);
         } else {
           _previewObject = Object3D.line(start, point, color: 0x60808080);
         }
@@ -1209,12 +1424,39 @@ class ConstructionState {
   }
 
   static bool _hasArea(List<Point3D> vertices) {
+    var coordinateScale = 0.0;
+    for (final vertex in vertices) {
+      coordinateScale = dart_math
+          .max(
+            coordinateScale,
+            dart_math.max(
+              vertex.x.abs(),
+              dart_math.max(vertex.y.abs(), vertex.z.abs()),
+            ),
+          )
+          .toDouble();
+    }
+    if (coordinateScale == 0 || !coordinateScale.isFinite) return false;
+
     final origin = vertices.first;
+    final originX = origin.x / coordinateScale;
+    final originY = origin.y / coordinateScale;
+    final originZ = origin.z / coordinateScale;
     var area = Vector3D.zero;
     var scaleSquared = 0.0;
     for (var i = 1; i < vertices.length - 1; i++) {
-      final first = vertices[i] - origin;
-      final second = vertices[i + 1] - origin;
+      final firstVertex = vertices[i];
+      final secondVertex = vertices[i + 1];
+      final first = Vector3D(
+        firstVertex.x / coordinateScale - originX,
+        firstVertex.y / coordinateScale - originY,
+        firstVertex.z / coordinateScale - originZ,
+      );
+      final second = Vector3D(
+        secondVertex.x / coordinateScale - originX,
+        secondVertex.y / coordinateScale - originY,
+        secondVertex.z / coordinateScale - originZ,
+      );
       area = area + first.cross(second);
       scaleSquared = dart_math
           .max(
@@ -1248,10 +1490,7 @@ class ConstructionState {
     }).toList();
     final scale = coordinates.fold<double>(0, (maximum, point) {
       return dart_math
-          .max(
-            maximum,
-            dart_math.max(point.$1.abs(), point.$2.abs()),
-          )
+          .max(maximum, dart_math.max(point.$1.abs(), point.$2.abs()))
           .toDouble();
     });
     if (!scale.isFinite || scale == 0) return false;
@@ -1360,7 +1599,7 @@ class ConstructionState {
     Point3D lengthPoint, {
     required int color,
   }) {
-    final direction = (directionPoint - start).normalized();
+    final direction = start.directionTo(directionPoint);
     final length = start.distanceTo(lengthPoint);
     return Object3D.line(
       start,
@@ -1437,8 +1676,9 @@ class ConstructionState {
   Vector3D _edgePerpendicular(Vector3D edge) {
     var perpendicular = _workingPlaneNormal.cross(edge).normalized();
     if (perpendicular.magnitude < 1e-9) {
-      final fallback =
-          edge.normalized().x.abs() < 0.9 ? Vector3D.unitX : Vector3D.unitY;
+      final fallback = edge.normalized().x.abs() < 0.9
+          ? Vector3D.unitX
+          : Vector3D.unitY;
       perpendicular = fallback.cross(edge).normalized();
     }
     return perpendicular;
@@ -1447,7 +1687,8 @@ class ConstructionState {
   Object3D _createRegularPolygon(Point3D a, Point3D b) {
     final edge = b - a;
     final inward = _edgePerpendicular(edge);
-    final center = a.midpoint(b) +
+    final center =
+        a.midpoint(b) +
         inward *
             (edge.magnitude / (2 * dart_math.tan(dart_math.pi / polygonSides)));
     final normal = edge.cross(inward).normalized();
@@ -1478,13 +1719,8 @@ class ConstructionState {
   }
 
   static Object3D _createThreePointCircle(Point3D a, Point3D b, Point3D c) {
-    final u = b - a;
-    final v = c - a;
-    final normal = u.cross(v);
-    final offset = (v.cross(normal) * u.dot(u) + normal.cross(u) * v.dot(v)) *
-        (1 / (2 * normal.dot(normal)));
     return _createCircle(
-      a + offset,
+      _circumcenter(a, b, c),
       a,
       planeNormal: _triangleUnitNormal(a, b, c),
     );
@@ -1505,8 +1741,8 @@ class ConstructionState {
   /// ear-clipping tolerances do not depend on the polygon's position or scale.
   static List<int> _triangulatePolygon(List<Point3D> vertices) {
     List<int> fan() => [
-          for (var i = 1; i < vertices.length - 1; i++) ...[0, i, i + 1],
-        ];
+      for (var i = 1; i < vertices.length - 1; i++) ...[0, i, i + 1],
+    ];
 
     if (vertices.length < 3) return fan();
 
@@ -1534,10 +1770,10 @@ class ConstructionState {
     }
     final dropAxis =
         normal.x.abs() >= normal.y.abs() && normal.x.abs() >= normal.z.abs()
-            ? 0
-            : normal.y.abs() >= normal.z.abs()
-                ? 1
-                : 2;
+        ? 0
+        : normal.y.abs() >= normal.z.abs()
+        ? 1
+        : 2;
     final projected = normalized.map((point) {
       return switch (dropAxis) {
         0 => (point.y, point.z),
@@ -1649,11 +1885,12 @@ class ConstructionState {
   }
 
   /// Create a plane through three points.
-  static Object3D _createPlane(Point3D a, Point3D b, Point3D c) {
+  static Object3D? _createPlane(Point3D a, Point3D b, Point3D c) {
     final normal = _triangleUnitNormal(a, b, c);
 
     // Plane equation: normal · (x, y, z) = normal · a
     final d = normal.x * a.x + normal.y * a.y + normal.z * a.z;
+    if (!d.isFinite) return null;
 
     return Object3D.plane(
       a: normal.x,
@@ -1672,12 +1909,12 @@ class ConstructionState {
     Vector3D? planeNormal,
     int color = 0xFF2196F3,
   }) {
-    final radius = center.distanceTo(onCircle);
+    final radius = _scaledMagnitude(onCircle - center);
     // Generate circle vertices as a polyline
     final segments = 32;
     final points = <Point3D>[];
     // Direction from center to onCircle
-    final dir = (onCircle - center).normalized();
+    final dir = _stableNormalize(onCircle - center);
     var perp = (planeNormal ?? Vector3D.unitZ).cross(dir).normalized();
     if (perp.magnitude < 1e-9) {
       perp = _stablePerpendicular(dir);
@@ -1685,13 +1922,16 @@ class ConstructionState {
 
     for (int i = 0; i <= segments; i++) {
       final theta = 2 * dart_math.pi * i / segments;
-      final x = center.x +
+      final x =
+          center.x +
           radius *
               (dart_math.cos(theta) * dir.x + dart_math.sin(theta) * perp.x);
-      final y = center.y +
+      final y =
+          center.y +
           radius *
               (dart_math.cos(theta) * dir.y + dart_math.sin(theta) * perp.y);
-      final z = center.z +
+      final z =
+          center.z +
           radius *
               (dart_math.cos(theta) * dir.z + dart_math.sin(theta) * perp.z);
       points.add(Point3D(x, y, z));
@@ -1710,18 +1950,17 @@ class ConstructionState {
     Vector3D axisU,
     Vector3D axisV,
     double radius,
-  ) =>
-      Conic3D(
-        origin: center,
-        axisU: axisU,
-        axisV: axisV,
-        quadraticX: 1,
-        quadraticXY: 0,
-        quadraticY: 1,
-        linearX: 0,
-        linearY: 0,
-        constant: -radius * radius,
-      );
+  ) => Conic3D(
+    origin: center,
+    axisU: axisU,
+    axisV: axisV,
+    quadraticX: (radius * radius).isFinite ? 1 : 1 / radius,
+    quadraticXY: 0,
+    quadraticY: (radius * radius).isFinite ? 1 : 1 / radius,
+    linearX: 0,
+    linearY: 0,
+    constant: (radius * radius).isFinite ? -radius * radius : -radius,
+  );
 
   /// Create a cube from two base edge points.
   static Object3D _createCube(
@@ -1935,17 +2174,66 @@ class ConstructionState {
     if (axis.magnitude < 1e-9) return false;
     final axisUnit = axis.normalized();
     final radial = radiusPoint - center;
-    return (radial - axisUnit * radial.dot(axisUnit)).magnitude >= 1e-9;
+    final radius = (radial - axisUnit * radial.dot(axisUnit)).magnitude;
+    return radius.isFinite && radius >= 1e-9;
   }
 
-  static Object3D _createPlaneFromNormal(Point3D point, Vector3D normal) {
+  static bool _hasFiniteVertices(Object3D object) => object.vertices.every(
+    (point) => point.x.isFinite && point.y.isFinite && point.z.isFinite,
+  );
+
+  static bool _hasFiniteGeometry(Object3D object) {
+    bool finitePoint(Point3D point) =>
+        point.x.isFinite && point.y.isFinite && point.z.isFinite;
+    bool finiteVector(Vector3D vector) =>
+        vector.x.isFinite && vector.y.isFinite && vector.z.isFinite;
+    bool finiteConic(Conic3D conic) =>
+        finitePoint(conic.origin) &&
+        finiteVector(conic.axisU) &&
+        finiteVector(conic.axisV) &&
+        [
+          conic.quadraticX,
+          conic.quadraticXY,
+          conic.quadraticY,
+          conic.linearX,
+          conic.linearY,
+          conic.constant,
+        ].every((value) => value.isFinite);
+
+    final finite = switch (object.type) {
+      Object3DType.point => finitePoint(object.point),
+      Object3DType.line =>
+        finitePoint(object.pointA) && finitePoint(object.pointB),
+      Object3DType.plane => [
+        object.planeA,
+        object.planeB,
+        object.planeC,
+        object.planeD,
+      ].every((value) => value.isFinite),
+      Object3DType.surface || Object3DType.polyhedron =>
+        object.vertices.every(finitePoint) &&
+            object.normals.every(finiteVector),
+      Object3DType.sphere =>
+        finitePoint(object.sphereCenter) && object.sphereRadius.isFinite,
+      Object3DType.vector =>
+        finitePoint(object.point) && finiteVector(object.vector),
+      Object3DType.curve =>
+        object.vertices.every(finitePoint) &&
+            (object.conic == null || finiteConic(object.conic!)),
+    };
+    return finite;
+  }
+
+  static Object3D? _createPlaneFromNormal(Point3D point, Vector3D normal) {
     final unit = _stableNormalize(normal);
     if (unit.magnitude < 1e-9) return Object3D.point(point);
+    final d = unit.dot(point.toVector());
+    if (!d.isFinite) return null;
     return Object3D.plane(
       a: unit.x,
       b: unit.y,
       c: unit.z,
-      d: unit.dot(point.toVector()),
+      d: d,
       color: 0x402196F3,
       label: 'Plane',
     );
@@ -1968,9 +2256,13 @@ class ConstructionState {
     final sweep = angle <= 0 ? angle + 2 * dart_math.pi : angle;
     final points = List.generate(49, (i) {
       final theta = sweep * i / 48;
-      return center +
-          u * (radius * dart_math.cos(theta)) +
-          v * (radius * dart_math.sin(theta));
+      final cosTheta = dart_math.cos(theta);
+      final sinTheta = dart_math.sin(theta);
+      return Point3D(
+        center.x + radius * (u.x * cosTheta + v.x * sinTheta),
+        center.y + radius * (u.y * cosTheta + v.y * sinTheta),
+        center.z + radius * (u.z * cosTheta + v.z * sinTheta),
+      );
     });
     return Object3D.curve(
       points: points,
@@ -1982,32 +2274,339 @@ class ConstructionState {
   Point3D? _projectArcEndpoint(Point3D center, Point3D start, Point3D end) {
     final radius = center.distanceTo(start);
     final direction = end - center;
-    if (radius < 1e-9 || direction.magnitude < 1e-9) return null;
-    return center + direction.normalized() * radius;
+    final unitDirection = _stableNormalize(direction);
+    if (radius < 1e-9 || unitDirection.magnitude == 0) return null;
+    final projected = center + unitDirection * radius;
+    if (!_isFinitePoint(projected) || projected.distanceTo(center) < 1e-9) {
+      return null;
+    }
+    return projected;
   }
 
   static Point3D _circumcenter(Point3D a, Point3D b, Point3D c) {
-    final u = b - a;
-    final v = c - a;
-    final normal = u.cross(v);
-    final normalSquared = normal.dot(normal);
     if (!_isNonCollinear(a, b, c)) return a;
-    final offset = (v.cross(normal) * u.dot(u) + normal.cross(u) * v.dot(v)) *
-        (1 / (2 * normalSquared));
+    final edgeU = b - a;
+    final edgeV = c - a;
+    if (!_isFiniteVector(edgeU) || !_isFiniteVector(edgeV)) {
+      final coordinateScale = <double>[
+        a.x.abs(),
+        a.y.abs(),
+        a.z.abs(),
+        b.x.abs(),
+        b.y.abs(),
+        b.z.abs(),
+        c.x.abs(),
+        c.y.abs(),
+        c.z.abs(),
+      ].reduce(dart_math.max);
+      final scaledA = Point3D(
+        a.x / coordinateScale,
+        a.y / coordinateScale,
+        a.z / coordinateScale,
+      );
+      final scaledB = Point3D(
+        b.x / coordinateScale,
+        b.y / coordinateScale,
+        b.z / coordinateScale,
+      );
+      final scaledC = Point3D(
+        c.x / coordinateScale,
+        c.y / coordinateScale,
+        c.z / coordinateScale,
+      );
+      final scaledCenter = _circumcenterFromEdges(
+        scaledA,
+        scaledB - scaledA,
+        scaledC - scaledA,
+      );
+      return Point3D(
+        scaledCenter.x * coordinateScale,
+        scaledCenter.y * coordinateScale,
+        scaledCenter.z * coordinateScale,
+      );
+    }
+    return _circumcenterFromEdges(a, edgeU, edgeV);
+  }
+
+  static Point3D _circumcenterFromEdges(
+    Point3D a,
+    Vector3D edgeU,
+    Vector3D edgeV,
+  ) {
+    final unitU = _stableNormalize(edgeU);
+    final unitV = _stableNormalize(edgeV);
+    final normal = _stableNormalize(unitU.cross(unitV));
+    final perpendicular = normal.cross(unitU);
+    final halfU = (edgeU * 0.5).dot(unitU);
+    final halfV = edgeV * 0.5;
+    final parallel = halfV.dot(unitU);
+    final across = halfV.dot(perpendicular);
+    final difference = parallel - halfU;
+    final perpendicularOffset = difference == 0
+        ? across
+        : across + (parallel / across) * difference;
+    final offset = unitU * halfU + perpendicular * perpendicularOffset;
     return a + offset;
   }
 
   static bool _isNonCollinear(Point3D a, Point3D b, Point3D c) {
-    final u = b - a;
-    final v = c - a;
-    if (u.magnitude < 1e-9 || v.magnitude < 1e-9) return false;
-    return _stableNormalize(u).cross(_stableNormalize(v)).magnitude >= 1e-9;
+    if (a.distanceTo(b) < 1e-9 || a.distanceTo(c) < 1e-9) return false;
+    final u = a.directionTo(b);
+    final v = a.directionTo(c);
+    if (u.magnitude == 0 || v.magnitude == 0) return false;
+    return u.cross(v).magnitude >= 1e-9;
   }
 
   static Vector3D _triangleUnitNormal(Point3D a, Point3D b, Point3D c) {
-    return _stableNormalize(
-      _stableNormalize(b - a).cross(_stableNormalize(c - a)),
+    return _stableNormalize(a.directionTo(b).cross(a.directionTo(c)));
+  }
+
+  static Vector3D? _reflectionPlaneNormal(Point3D a, Point3D b, Point3D c) {
+    final cross = _unitDirectionBetweenPoints(
+      a,
+      b,
+    ).cross(_unitDirectionBetweenPoints(a, c));
+    return cross.magnitude < 1e-9 ? null : _stableNormalize(cross);
+  }
+
+  static Point3D? _reflectPointAcrossPlane(
+    Point3D point,
+    Point3D planePoint,
+    Vector3D normal,
+  ) {
+    final deltaX = point.x - planePoint.x;
+    final deltaY = point.y - planePoint.y;
+    final deltaZ = point.z - planePoint.z;
+    final directDeltasAreFinite =
+        (normal.x == 0 || deltaX.isFinite) &&
+        (normal.y == 0 || deltaY.isFinite) &&
+        (normal.z == 0 || deltaZ.isFinite);
+    var offsetX = 0.0;
+    var offsetY = 0.0;
+    var offsetZ = 0.0;
+    if (directDeltasAreFinite) {
+      final signedDistance = _exactSum([
+        normal.x == 0 ? 0.0 : normal.x * deltaX,
+        normal.y == 0 ? 0.0 : normal.y * deltaY,
+        normal.z == 0 ? 0.0 : normal.z * deltaZ,
+      ]);
+      if (signedDistance.isFinite) {
+        offsetX = normal.x * signedDistance;
+        offsetY = normal.y * signedDistance;
+        offsetZ = normal.z * signedDistance;
+      } else {
+        final scaled = _scaledReflectionOffsets(point, planePoint, normal);
+        if (scaled == null) return null;
+        offsetX = scaled.x;
+        offsetY = scaled.y;
+        offsetZ = scaled.z;
+      }
+    } else {
+      final scaled = _scaledReflectionOffsets(point, planePoint, normal);
+      if (scaled == null) return null;
+      offsetX = scaled.x;
+      offsetY = scaled.y;
+      offsetZ = scaled.z;
+    }
+    if (!offsetX.isFinite || !offsetY.isFinite || !offsetZ.isFinite) {
+      return null;
+    }
+    final reflected = Point3D(
+      point.x - offsetX - offsetX,
+      point.y - offsetY - offsetY,
+      point.z - offsetZ - offsetZ,
     );
+    return _isFinitePoint(reflected) ? reflected : null;
+  }
+
+  static double _exactSum(Iterable<double> terms) {
+    final values = terms.toList();
+    for (final value in values) {
+      if (!value.isFinite) return double.nan;
+    }
+    // Sum exact integer units of the least subnormal so intermediate overflow
+    // cannot erase a small residual that remains after cancellation.
+    var exactUnits = BigInt.zero;
+    for (final value in values) {
+      exactUnits += _doubleSubnormalUnits(value);
+    }
+    return _doubleFromSubnormalUnits(exactUnits);
+  }
+
+  static BigInt _doubleSubnormalUnits(double value) {
+    final data = ByteData(8)..setFloat64(0, value, Endian.big);
+    final bytes = data.buffer.asUint8List();
+    var bits = BigInt.zero;
+    for (final byte in bytes) {
+      bits = (bits << 8) | BigInt.from(byte);
+    }
+    final negative = (bits >> 63) != BigInt.zero;
+    final exponent = ((bits >> 52) & BigInt.from(0x7ff)).toInt();
+    var significand = bits & ((BigInt.one << 52) - BigInt.one);
+    var shift = 0;
+    if (exponent != 0) {
+      significand |= BigInt.one << 52;
+      shift = exponent - 1;
+    }
+    final units = significand << shift;
+    return negative ? -units : units;
+  }
+
+  static bool _isCollinear(Point3D a, Point3D b, Point3D point) {
+    final ax = _doubleSubnormalUnits(a.x);
+    final ay = _doubleSubnormalUnits(a.y);
+    final az = _doubleSubnormalUnits(a.z);
+    final bx = _doubleSubnormalUnits(b.x);
+    final by = _doubleSubnormalUnits(b.y);
+    final bz = _doubleSubnormalUnits(b.z);
+    final px = _doubleSubnormalUnits(point.x);
+    final py = _doubleSubnormalUnits(point.y);
+    final pz = _doubleSubnormalUnits(point.z);
+    final ux = px - ax;
+    final uy = py - ay;
+    final uz = pz - az;
+    final vx = bx - ax;
+    final vy = by - ay;
+    final vz = bz - az;
+    return uy * vz == uz * vy && uz * vx == ux * vz && ux * vy == uy * vx;
+  }
+
+  static double _doubleFromSubnormalUnits(BigInt units) {
+    if (units == BigInt.zero) return 0.0;
+    final negative = units.isNegative;
+    final magnitude = units.abs();
+    final minNormalUnits = BigInt.one << 52;
+    BigInt encoded;
+    if (magnitude < minNormalUnits) {
+      encoded = magnitude;
+    } else {
+      var shift = magnitude.bitLength - 53;
+      var significand = magnitude >> shift;
+      if (shift > 0) {
+        final remainder = magnitude - (significand << shift);
+        final halfway = BigInt.one << (shift - 1);
+        if (remainder > halfway || remainder == halfway && significand.isOdd) {
+          significand += BigInt.one;
+        }
+      }
+      if (significand == BigInt.one << 53) {
+        significand >>= 1;
+        shift++;
+      }
+      final exponent = shift + 1;
+      if (exponent >= 0x7ff) {
+        return negative ? double.negativeInfinity : double.infinity;
+      }
+      final fraction = significand - (BigInt.one << 52);
+      encoded = (BigInt.from(exponent) << 52) | fraction;
+    }
+    if (negative) encoded |= BigInt.one << 63;
+    final data = ByteData(8);
+    for (var index = 0; index < 8; index++) {
+      final shift = (7 - index) * 8;
+      data.setUint8(index, ((encoded >> shift) & BigInt.from(0xff)).toInt());
+    }
+    return data.getFloat64(0, Endian.big);
+  }
+
+  static Vector3D? _scaledReflectionOffsets(
+    Point3D point,
+    Point3D planePoint,
+    Vector3D normal,
+  ) {
+    final directSignedDistance = _exactSum([
+      point.x * normal.x,
+      -planePoint.x * normal.x,
+      point.y * normal.y,
+      -planePoint.y * normal.y,
+      point.z * normal.z,
+      -planePoint.z * normal.z,
+    ]);
+    if (directSignedDistance.isFinite) {
+      return Vector3D(
+        normal.x * directSignedDistance,
+        normal.y * directSignedDistance,
+        normal.z * directSignedDistance,
+      );
+    }
+
+    var coordinateScale = 0.0;
+    if (normal.x != 0) {
+      coordinateScale = dart_math.max(
+        coordinateScale,
+        dart_math.max(point.x.abs(), planePoint.x.abs()),
+      );
+    }
+    if (normal.y != 0) {
+      coordinateScale = dart_math.max(
+        coordinateScale,
+        dart_math.max(point.y.abs(), planePoint.y.abs()),
+      );
+    }
+    if (normal.z != 0) {
+      coordinateScale = dart_math.max(
+        coordinateScale,
+        dart_math.max(point.z.abs(), planePoint.z.abs()),
+      );
+    }
+    if (coordinateScale == 0) return Vector3D.zero;
+    final scaledDistance = _exactSum([
+      normal.x == 0
+          ? 0.0
+          : (point.x / coordinateScale - planePoint.x / coordinateScale) *
+                normal.x,
+      normal.y == 0
+          ? 0.0
+          : (point.y / coordinateScale - planePoint.y / coordinateScale) *
+                normal.y,
+      normal.z == 0
+          ? 0.0
+          : (point.z / coordinateScale - planePoint.z / coordinateScale) *
+                normal.z,
+    ]);
+    return Vector3D(
+      normal.x * coordinateScale * scaledDistance,
+      normal.y * coordinateScale * scaledDistance,
+      normal.z * coordinateScale * scaledDistance,
+    );
+  }
+
+  static bool _isFiniteVector(Vector3D vector) =>
+      vector.x.isFinite && vector.y.isFinite && vector.z.isFinite;
+
+  static Vector3D _unitDirectionBetweenPoints(Point3D start, Point3D end) {
+    final difference = end - start;
+    if (_isFiniteVector(difference)) return _stableNormalize(difference);
+    final coordinateScale = dart_math
+        .max(
+          dart_math.max(start.x.abs(), end.x.abs()),
+          dart_math.max(
+            dart_math.max(start.y.abs(), end.y.abs()),
+            dart_math.max(start.z.abs(), end.z.abs()),
+          ),
+        )
+        .toDouble();
+    if (coordinateScale == 0) return Vector3D.zero;
+    return _stableNormalize(
+      Vector3D(
+        end.x / coordinateScale - start.x / coordinateScale,
+        end.y / coordinateScale - start.y / coordinateScale,
+        end.z / coordinateScale - start.z / coordinateScale,
+      ),
+    );
+  }
+
+  static double _scaledMagnitude(Vector3D vector) {
+    final scale = dart_math
+        .max(vector.x.abs(), dart_math.max(vector.y.abs(), vector.z.abs()))
+        .toDouble();
+    if (scale == 0 || !scale.isFinite) return scale;
+    return scale *
+        Vector3D(
+          vector.x / scale,
+          vector.y / scale,
+          vector.z / scale,
+        ).magnitude;
   }
 
   static Vector3D _stableNormalize(Vector3D vector) {
@@ -2032,10 +2631,10 @@ class ConstructionState {
   Object3D _createCircumcircleArc(Point3D a, Point3D b, Point3D c) {
     final center = _circumcenter(a, b, c);
     final normal = _triangleUnitNormal(a, b, c);
-    final u = (a - center).normalized();
+    final u = _stableNormalize(a - center);
     final v = normal.cross(u).normalized();
     double angleFor(Point3D point) {
-      final radial = point - center;
+      final radial = _stableNormalize(point - center);
       var angle = dart_math.atan2(radial.dot(v), radial.dot(u));
       if (angle < 0) angle += 2 * dart_math.pi;
       return angle;
@@ -2043,14 +2642,19 @@ class ConstructionState {
 
     final middleAngle = angleFor(b);
     final endAngle = angleFor(c);
-    final sweep =
-        middleAngle <= endAngle ? endAngle : endAngle - 2 * dart_math.pi;
-    final radius = center.distanceTo(a);
+    final sweep = middleAngle <= endAngle
+        ? endAngle
+        : endAngle - 2 * dart_math.pi;
+    final radius = _scaledMagnitude(a - center);
     final points = List.generate(49, (i) {
       final theta = sweep * i / 48;
-      return center +
-          u * (radius * dart_math.cos(theta)) +
-          v * (radius * dart_math.sin(theta));
+      final cosTheta = dart_math.cos(theta);
+      final sinTheta = dart_math.sin(theta);
+      return Point3D(
+        center.x + radius * (u.x * cosTheta + v.x * sinTheta),
+        center.y + radius * (u.y * cosTheta + v.y * sinTheta),
+        center.z + radius * (u.z * cosTheta + v.z * sinTheta),
+      );
     });
     return Object3D.curve(
       points: points,
@@ -2113,9 +2717,9 @@ class ConstructionState {
         origin: center,
         axisU: majorUnit,
         axisV: minorUnit,
-        quadraticX: 1 / (major.magnitude * major.magnitude),
+        quadraticX: (1 / major.magnitude) / major.magnitude,
         quadraticXY: 0,
-        quadraticY: 1 / (b * b),
+        quadraticY: (1 / b) / b,
         linearX: 0,
         linearY: 0,
         constant: -1,
@@ -2125,32 +2729,9 @@ class ConstructionState {
   }
 
   static ({Point3D origin, Vector3D u, Vector3D v, Vector3D normal})?
-      _conicPlane(List<Point3D> points) {
+  _conicPlane(List<Point3D> points) {
     if (points.length < 3) return null;
     final anchor = points.first;
-    var u = Vector3D.zero;
-    var normal = Vector3D.zero;
-    for (var i = 1; i < points.length && normal.magnitude < 1e-9; i++) {
-      final firstEdge = points[i] - anchor;
-      final firstDirection = firstEdge.normalized();
-      if (firstDirection.magnitude < 1e-9) continue;
-      for (var j = i + 1; j < points.length; j++) {
-        final secondDirection = (points[j] - anchor).normalized();
-        if (secondDirection.magnitude < 1e-9) continue;
-        final candidate = firstDirection.cross(secondDirection);
-        if (candidate.magnitude >= 1e-9) {
-          u = firstDirection;
-          normal = candidate.normalized();
-          break;
-        }
-      }
-    }
-    if (normal.magnitude < 1e-9) return null;
-    final extent = points.fold<double>(
-      0,
-      (maximum, point) =>
-          dart_math.max(maximum, anchor.distanceTo(point)).toDouble(),
-    );
     final coordinateScale = points.fold<double>(0, (maximum, point) {
       return dart_math
           .max(
@@ -2162,16 +2743,50 @@ class ConstructionState {
           )
           .toDouble();
     });
+    if (coordinateScale == 0 || !coordinateScale.isFinite) return null;
+
+    final anchorX = anchor.x / coordinateScale;
+    final anchorY = anchor.y / coordinateScale;
+    final anchorZ = anchor.z / coordinateScale;
+    final offsets = points
+        .map(
+          (point) => Vector3D(
+            point.x / coordinateScale - anchorX,
+            point.y / coordinateScale - anchorY,
+            point.z / coordinateScale - anchorZ,
+          ),
+        )
+        .toList();
+    var u = Vector3D.zero;
+    var normal = Vector3D.zero;
+    for (var i = 1; i < points.length && normal.magnitude < 1e-9; i++) {
+      final firstEdge = offsets[i];
+      final firstDirection = firstEdge.normalized();
+      if (firstDirection.magnitude < 1e-9) continue;
+      for (var j = i + 1; j < points.length; j++) {
+        final secondDirection = offsets[j].normalized();
+        if (secondDirection.magnitude < 1e-9) continue;
+        final candidate = firstDirection.cross(secondDirection);
+        if (candidate.magnitude >= 1e-9) {
+          u = firstDirection;
+          normal = candidate.normalized();
+          break;
+        }
+      }
+    }
+    if (normal.magnitude < 1e-9) return null;
+    final extent = offsets.fold<double>(
+      0,
+      (maximum, offset) => dart_math.max(maximum, offset.magnitude).toDouble(),
+    );
     const machineEpsilon = 2.220446049250313e-16;
-    final floatingPointTolerance = coordinateScale * machineEpsilon * 8;
+    final floatingPointTolerance = machineEpsilon * 8;
     // Reject inputs whose coordinate precision cannot resolve the local plane.
-    if (!extent.isFinite ||
-        !floatingPointTolerance.isFinite ||
-        floatingPointTolerance > extent * 1e-4) {
+    if (!extent.isFinite || floatingPointTolerance > extent * 1e-4) {
       return null;
     }
     final tolerance = dart_math.max(extent * 1e-7, floatingPointTolerance);
-    if (points.any((point) => (point - anchor).dot(normal).abs() > tolerance)) {
+    if (offsets.any((offset) => offset.dot(normal).abs() > tolerance)) {
       return null;
     }
     final v = normal.cross(u).normalized();
@@ -2201,16 +2816,32 @@ class ConstructionState {
     }).toList();
     final normalizedCoefficients = _nullSpaceVector(matrix);
     if (normalizedCoefficients == null) return null;
-    final scaleSquared = coordinateScale * coordinateScale;
     final coefficients = [
-      normalizedCoefficients[0] / scaleSquared,
-      normalizedCoefficients[1] / scaleSquared,
-      normalizedCoefficients[2] / scaleSquared,
+      for (var index = 0; index < 3; index++)
+        (normalizedCoefficients[index] / coordinateScale) / coordinateScale,
       normalizedCoefficients[3] / coordinateScale,
       normalizedCoefficients[4] / coordinateScale,
       normalizedCoefficients[5],
     ];
-    if (coefficients.any((coefficient) => !coefficient.isFinite)) return null;
+    // Match the null-space solver precision so only resolved terms are required.
+    const quadraticFitPrecision = 1e-10;
+    final quadraticCoefficientScale = normalizedCoefficients
+        .take(3)
+        .fold<double>(
+          0,
+          (maximum, coefficient) =>
+              dart_math.max(maximum, coefficient.abs()).toDouble(),
+        );
+    final lostQuadraticTerm = List.generate(3, (index) => index).any(
+      (index) =>
+          normalizedCoefficients[index].abs() >
+              quadraticCoefficientScale * quadraticFitPrecision &&
+          coefficients[index] == 0,
+    );
+    if (coefficients.any((coefficient) => !coefficient.isFinite) ||
+        lostQuadraticTerm) {
+      return null;
+    }
     final a = normalizedCoefficients[0];
     final b = normalizedCoefficients[1];
     final c = normalizedCoefficients[2];
@@ -2252,29 +2883,36 @@ class ConstructionState {
     final quadraticDiscriminant = coefficientScale == 0
         ? 0.0
         : (normalizedCoefficients[1] / coefficientScale) *
-                (normalizedCoefficients[1] / coefficientScale) -
-            4 *
-                (normalizedCoefficients[0] / coefficientScale) *
-                (normalizedCoefficients[2] / coefficientScale);
+                  (normalizedCoefficients[1] / coefficientScale) -
+              4 *
+                  (normalizedCoefficients[0] / coefficientScale) *
+                  (normalizedCoefficients[2] / coefficientScale);
     // A positive discriminant means an indefinite quadratic form. Avoid a
     // fixed tolerance here so very elongated hyperbolas keep both branches.
     final isHyperbola = quadraticDiscriminant > 0;
+    final isParabola =
+        !isHyperbola &&
+        quadraticDiscriminant.abs() <= 8 * 2.220446049250313e-16;
     final hyperbolaPaths = List.generate(2, (_) => <List<Point3D>>[]);
     final activeHyperbolaPaths = List<List<Point3D>?>.filled(2, null);
     double? previousScaledRadius;
+    int? previousRootIndex;
+    int? rootAfterAsymptote;
     final coefficientMagnitude = normalizedCoefficients.fold<double>(
       0,
       (maximum, coefficient) =>
           dart_math.max(maximum, coefficient.abs()).toDouble(),
     );
     const coefficientPrecision = 32 * 2.220446049250313e-16;
-    final originOnConic = normalizedCoefficients[5].abs() <=
+    final originOnConic =
+        normalizedCoefficients[5].abs() <=
         coefficientMagnitude * coefficientPrecision;
 
     double radialDiscriminantAt(double theta) {
       final cosine = dart_math.cos(theta);
       final sine = dart_math.sin(theta);
-      final quadratic = normalizedCoefficients[0] * cosine * cosine +
+      final quadratic =
+          normalizedCoefficients[0] * cosine * cosine +
           normalizedCoefficients[1] * cosine * sine +
           normalizedCoefficients[2] * sine * sine;
       final linear =
@@ -2287,6 +2925,17 @@ class ConstructionState {
     final sampleSpan = isHyperbola ? dart_math.pi : 2 * dart_math.pi;
     for (var i = 0; i <= baseSampleCount; i++) {
       sampleAngles.add(sampleSpan * i / baseSampleCount);
+    }
+    // Include the null direction of a parabolic quadratic form so a root
+    // diverging between regular samples can be separated from its finite peer.
+    if (isParabola) {
+      final phase = dart_math.atan2(b, a - c);
+      final mean = (a + c) / 2;
+      var boundary = (phase + (mean >= 0 ? dart_math.pi : 0)) / 2;
+      boundary %= dart_math.pi;
+      if (boundary < 0) boundary += dart_math.pi;
+      sampleAngles.add(boundary);
+      sampleAngles.add(boundary + dart_math.pi);
     }
     if (isHyperbola) {
       // Close the diverging root's path at each radial asymptote.
@@ -2315,13 +2964,13 @@ class ConstructionState {
       final constant = normalizedCoefficients[5];
       final discriminantX =
           normalizedCoefficients[3] * normalizedCoefficients[3] -
-              4 * constant * normalizedCoefficients[0];
+          4 * constant * normalizedCoefficients[0];
       final discriminantXY =
           2 * normalizedCoefficients[3] * normalizedCoefficients[4] -
-              4 * constant * normalizedCoefficients[1];
+          4 * constant * normalizedCoefficients[1];
       final discriminantY =
           normalizedCoefficients[4] * normalizedCoefficients[4] -
-              4 * constant * normalizedCoefficients[2];
+          4 * constant * normalizedCoefficients[2];
       final mean = (discriminantX + discriminantY) / 2;
       final cosineCoefficient = (discriminantX - discriminantY) / 2;
       final sineCoefficient = discriminantXY / 2;
@@ -2391,7 +3040,9 @@ class ConstructionState {
       final constant = normalizedCoefficients[5];
       final candidates = <({int index, double radius})>[];
       final quadraticIsNearZero =
-          quadraticScale == 0 || quadratic.abs() <= quadraticScale * 1e-12;
+          quadraticScale == 0 ||
+          quadratic.abs() <=
+              (isParabola ? coefficientScale : quadraticScale) * 1e-12;
       if (originOnConic && isHyperbola) {
         // With a zero constant, the root at radius zero is present at every
         // angle. Follow only the other root, keeping its identity through the
@@ -2416,8 +3067,9 @@ class ConstructionState {
           final stableRoot = stableNumerator == 0
               ? -linear / (2 * quadratic)
               : stableNumerator / quadratic;
-          final complementaryRoot =
-              stableNumerator == 0 ? stableRoot : constant / stableNumerator;
+          final complementaryRoot = stableNumerator == 0
+              ? stableRoot
+              : constant / stableNumerator;
           final roots = linear >= 0
               ? [
                   (index: 0, radius: complementaryRoot),
@@ -2462,19 +3114,30 @@ class ConstructionState {
       }
 
       double? scaledRadius;
+      if (!quadraticIsNearZero && rootAfterAsymptote != null) {
+        previousRootIndex = rootAfterAsymptote;
+        rootAfterAsymptote = null;
+        previousScaledRadius = null;
+      }
       if (candidates.isNotEmpty) {
-        var selected = candidates.first;
-        for (final candidate in candidates.skip(1)) {
-          if (previousScaledRadius != null &&
-              (candidate.radius - previousScaledRadius).abs() <
-                  (selected.radius - previousScaledRadius).abs()) {
-            selected = candidate;
+        final matchingIndex = candidates.indexWhere(
+          (candidate) => candidate.index == previousRootIndex,
+        );
+        final selected = matchingIndex < 0
+            ? candidates.first
+            : candidates[matchingIndex];
+        if (previousRootIndex != null && matchingIndex < 0) {
+          if (isParabola && quadraticIsNearZero) {
+            rootAfterAsymptote = previousRootIndex;
           }
+          previousScaledRadius = null;
         }
+        previousRootIndex = selected.index;
         scaledRadius = selected.radius;
       }
       if (scaledRadius == null || !scaledRadius.isFinite) {
         previousScaledRadius = null;
+        previousRootIndex = null;
         continue;
       }
       final startsNewBranch =
@@ -2482,6 +3145,7 @@ class ConstructionState {
       final radius = scaledRadius * coordinateScale;
       if (!radius.isFinite) {
         previousScaledRadius = null;
+        previousRootIndex = null;
         continue;
       }
       if (startsNewBranch) curveStarts.add(samples.length);
@@ -2559,30 +3223,62 @@ class ConstructionState {
     return solution.every((value) => value.isFinite) ? solution : null;
   }
 
-  Object3D _createParabola(
+  Object3D? _createParabola(
     Point3D focus,
     Point3D directrixA,
     Point3D directrixB,
   ) {
-    final directrix = directrixB - directrixA;
-    final lengthSquared = directrix.dot(directrix);
-    if (directrix.magnitude < 1e-9)
-      return Object3D.curve(points: [focus, directrixA]);
-    final t = (focus - directrixA).dot(directrix) / lengthSquared;
-    final foot = directrixA + directrix * t;
-    final normal = (focus - foot).normalized();
-    final axis = directrix.normalized();
-    final p = focus.distanceTo(foot) / 2;
-    if (p <= 0 || !p.isFinite) {
-      return Object3D.curve(points: [focus, directrixA]);
+    final directrixLength = directrixA.distanceTo(directrixB);
+    if (directrixLength < 1e-9) return null;
+    final axis = _unitDirectionBetweenPoints(directrixA, directrixB);
+    if (!_isFiniteVector(axis) || axis.magnitude == 0) return null;
+    if (_isCollinear(directrixA, directrixB, focus)) {
+      return null;
+    }
+
+    double projectedCoordinate(double base, double axisComponent) => _exactSum([
+      base,
+      focus.x * (axisComponent * axis.x),
+      focus.y * (axisComponent * axis.y),
+      focus.z * (axisComponent * axis.z),
+      -directrixA.x * (axisComponent * axis.x),
+      -directrixA.y * (axisComponent * axis.y),
+      -directrixA.z * (axisComponent * axis.z),
+    ]);
+
+    final foot = Point3D(
+      projectedCoordinate(directrixA.x, axis.x),
+      projectedCoordinate(directrixA.y, axis.y),
+      projectedCoordinate(directrixA.z, axis.z),
+    );
+    if (!_isFinitePoint(foot)) return null;
+
+    final focusToFoot = focus - foot;
+    final normal = _stableNormalize(focusToFoot);
+    final p = _scaledMagnitude(focusToFoot) / 2;
+    if (!_isFiniteVector(normal) ||
+        normal.magnitude == 0 ||
+        p <= 0 ||
+        !p.isFinite) {
+      return null;
     }
     final vertex = foot + normal * p;
     final range = p * 6;
+    final coefficientDenominator = 4 * p;
+    if (!_isFinitePoint(vertex) ||
+        !range.isFinite ||
+        !coefficientDenominator.isFinite ||
+        coefficientDenominator == 0) {
+      return null;
+    }
     final samples = List.generate(97, (i) {
-      final y = -range + 2 * range * i / 96;
-      final x = y * y / (4 * p);
+      final y = range * (2 * i / 96 - 1);
+      final x = (y / p) * (y / 4);
       return vertex + normal * x + axis * y;
     });
+    if (!samples.every(_isFinitePoint)) return null;
+    final quadraticY = -1 / coefficientDenominator;
+    if (!quadraticY.isFinite) return null;
     return Object3D.curve(
       points: samples,
       conic: Conic3D(
@@ -2591,7 +3287,7 @@ class ConstructionState {
         axisV: axis,
         quadraticX: 0,
         quadraticXY: 0,
-        quadraticY: -1 / (4 * p),
+        quadraticY: quadraticY,
         linearX: 1,
         linearY: 0,
         constant: 0,
@@ -2600,7 +3296,7 @@ class ConstructionState {
     );
   }
 
-  Object3D _createHyperbola(
+  Object3D? _createHyperbola(
     Point3D center,
     Point3D realPoint,
     Point3D otherPoint,
@@ -2611,6 +3307,16 @@ class ConstructionState {
     final transverse = other - realUnit * other.dot(realUnit);
     final a = real.magnitude;
     final b = transverse.magnitude;
+    final quadraticX = (1 / a) / a;
+    final quadraticY = -((1 / b) / b);
+    if (!a.isFinite ||
+        !b.isFinite ||
+        !quadraticX.isFinite ||
+        quadraticX == 0 ||
+        !quadraticY.isFinite ||
+        quadraticY == 0) {
+      return null;
+    }
     final transverseUnit = transverse.normalized();
     final samples = <Point3D>[];
     final curveStarts = <int>[];
@@ -2630,6 +3336,7 @@ class ConstructionState {
         );
       }
     }
+    if (!samples.every(_isFinitePoint)) return null;
     return Object3D.curve(
       points: samples,
       curveStarts: curveStarts,
@@ -2637,9 +3344,9 @@ class ConstructionState {
         origin: center,
         axisU: realUnit,
         axisV: transverseUnit,
-        quadraticX: 1 / (a * a),
+        quadraticX: quadraticX,
         quadraticXY: 0,
-        quadraticY: -1 / (b * b),
+        quadraticY: quadraticY,
         linearX: 0,
         linearY: 0,
         constant: -1,
@@ -2655,7 +3362,7 @@ class ConstructionState {
     Point3D profileStart,
     Point3D profileEnd,
   ) {
-    final axis = (axisEnd - axisStart).normalized();
+    final axis = _unitDirectionBetweenPoints(axisStart, axisEnd);
     if (axis.magnitude < 1e-9) {
       return Object3D.curve(points: [profileStart, profileEnd]);
     }
@@ -2698,15 +3405,52 @@ class ConstructionState {
     );
   }
 
-  static double _polygonArea(List<Point3D> points) {
-    final origin = points.first.toVector();
+  static String _formatPolygonArea(List<Point3D> points) {
+    var coordinateScale = 0.0;
+    for (final point in points) {
+      coordinateScale = dart_math
+          .max(
+            coordinateScale,
+            dart_math.max(
+              point.x.abs(),
+              dart_math.max(point.y.abs(), point.z.abs()),
+            ),
+          )
+          .toDouble();
+    }
+    if (coordinateScale == 0 || !coordinateScale.isFinite) return '0.000';
+
+    final origin = points.first;
+    final originX = origin.x / coordinateScale;
+    final originY = origin.y / coordinateScale;
+    final originZ = origin.z / coordinateScale;
     var sum = Vector3D.zero;
     for (var i = 0; i < points.length; i++) {
-      final start = points[i].toVector() - origin;
-      final end = points[(i + 1) % points.length].toVector() - origin;
+      final startPoint = points[i];
+      final endPoint = points[(i + 1) % points.length];
+      final start = Vector3D(
+        startPoint.x / coordinateScale - originX,
+        startPoint.y / coordinateScale - originY,
+        startPoint.z / coordinateScale - originZ,
+      );
+      final end = Vector3D(
+        endPoint.x / coordinateScale - originX,
+        endPoint.y / coordinateScale - originY,
+        endPoint.z / coordinateScale - originZ,
+      );
       sum = sum + start.cross(end);
     }
-    return sum.magnitude / 2;
+    final normalizedArea = sum.magnitude / 2;
+    final area = normalizedArea * coordinateScale * coordinateScale;
+    if (area.isFinite) return area.toStringAsFixed(3);
+    if (normalizedArea == 0 || !normalizedArea.isFinite) return '0.000';
+
+    final log10Area =
+        (dart_math.log(normalizedArea) + 2 * dart_math.log(coordinateScale)) /
+        dart_math.log(10);
+    final exponent = log10Area.floor();
+    final mantissa = dart_math.pow(10, log10Area - exponent).toDouble();
+    return '${mantissa.toStringAsFixed(3)}e$exponent';
   }
 
   double _closureTolerance() => 1e-9;
@@ -2724,19 +3468,34 @@ class ConstructionState {
 
   static Point3D _centroid(List<Point3D> points) {
     if (points.isEmpty) return Point3D.origin;
-    final anchor = points.first;
+    var coordinateScale = 0.0;
+    for (final point in points) {
+      coordinateScale = dart_math
+          .max(
+            coordinateScale,
+            dart_math.max(
+              point.x.abs(),
+              dart_math.max(point.y.abs(), point.z.abs()),
+            ),
+          )
+          .toDouble();
+    }
+    if (coordinateScale == 0 || !coordinateScale.isFinite) {
+      return points.first;
+    }
+
     var x = 0.0;
     var y = 0.0;
     var z = 0.0;
     for (final point in points) {
-      x += point.x - anchor.x;
-      y += point.y - anchor.y;
-      z += point.z - anchor.z;
+      x += point.x / coordinateScale;
+      y += point.y / coordinateScale;
+      z += point.z / coordinateScale;
     }
     return Point3D(
-      anchor.x + x / points.length,
-      anchor.y + y / points.length,
-      anchor.z + z / points.length,
+      x / points.length * coordinateScale,
+      y / points.length * coordinateScale,
+      z / points.length * coordinateScale,
     );
   }
 
@@ -2744,10 +3503,47 @@ class ConstructionState {
     final plane = _conicPlane(points);
     if (plane == null) return _centroid(points);
 
+    final coordinateScale = points.fold<double>(0, (maximum, point) {
+      return dart_math
+          .max(
+            maximum,
+            dart_math.max(
+              point.x.abs(),
+              dart_math.max(point.y.abs(), point.z.abs()),
+            ),
+          )
+          .toDouble();
+    });
+    if (coordinateScale == 0 || !coordinateScale.isFinite) {
+      return _centroid(points);
+    }
+    final originX = plane.origin.x / coordinateScale;
+    final originY = plane.origin.y / coordinateScale;
+    final originZ = plane.origin.z / coordinateScale;
+    double normalizedOffset(
+      double coordinate,
+      double origin,
+      double scaledOrigin,
+    ) {
+      final offset = coordinate - origin;
+      return offset.isFinite
+          ? offset / coordinateScale
+          : coordinate / coordinateScale - scaledOrigin;
+    }
+
     final coordinates = points.map((point) {
-      final relative = point - plane.origin;
+      final relative = Vector3D(
+        normalizedOffset(point.x, plane.origin.x, originX),
+        normalizedOffset(point.y, plane.origin.y, originY),
+        normalizedOffset(point.z, plane.origin.z, originZ),
+      );
       return [relative.dot(plane.u), relative.dot(plane.v)];
     }).toList();
+    Point3D pointAt(double x, double y) => Point3D(
+      (originX + plane.u.x * x + plane.v.x * y) * coordinateScale,
+      (originY + plane.u.y * x + plane.v.y * y) * coordinateScale,
+      (originZ + plane.u.z * x + plane.v.z * y) * coordinateScale,
+    );
     var centerX = 0.0;
     var centerY = 0.0;
     for (final coordinate in coordinates) {
@@ -2757,7 +3553,7 @@ class ConstructionState {
     centerX /= coordinates.length;
     centerY /= coordinates.length;
     if (_containsPoint2D(centerX, centerY, coordinates)) {
-      return plane.origin + plane.u * centerX + plane.v * centerY;
+      return pointAt(centerX, centerY);
     }
 
     var interiorX = centerX;
@@ -2789,7 +3585,7 @@ class ConstructionState {
       }
     }
     if (widestInterior > 0) {
-      return plane.origin + plane.u * interiorX + plane.v * interiorY;
+      return pointAt(interiorX, interiorY);
     }
     return _centroid(points);
   }
@@ -2831,8 +3627,8 @@ class ConstructionState {
     final axis = unit.x.abs() <= unit.y.abs() && unit.x.abs() <= unit.z.abs()
         ? Vector3D.unitX
         : unit.y.abs() <= unit.z.abs()
-            ? Vector3D.unitY
-            : Vector3D.unitZ;
+        ? Vector3D.unitY
+        : Vector3D.unitZ;
     return unit.cross(axis).normalized();
   }
 
@@ -2849,6 +3645,45 @@ class ConstructionState {
   ConstructionAction _reject(String message) {
     _validationMessage = message;
     return ConstructionAction.awaitInput;
+  }
+
+  ConstructionAction _rejectLastPlanePoint() {
+    _points.removeLast();
+    _stepIndex = _points.length < totalSteps ? _points.length : totalSteps - 1;
+    _updatePreview();
+    return _reject('无法表示平面坐标，请重新选择点');
+  }
+
+  ConstructionAction _rejectLastConstructionPoint(String message) {
+    _points.removeLast();
+    _stepIndex = _points.length < totalSteps ? _points.length : totalSteps - 1;
+    _updatePreview();
+    return _reject(message);
+  }
+
+  ConstructionAction _rejectLastRoundSolidPoint() {
+    _points.removeLast();
+    _stepIndex = _points.length < totalSteps ? _points.length : totalSteps - 1;
+    _updatePreview();
+    return _reject('高度必须大于 0 且半径方向不能与高度方向平行，请重新选择顶部位置');
+  }
+
+  // Circle conics can scale their coefficients when radius-squared overflows;
+  // still check the radius and coordinate bounds before creating geometry.
+  static bool _representableRoundRadius(Point3D center, Point3D point) {
+    final radius = center.distanceTo(point);
+    return radius.isFinite &&
+        (center.x + radius).isFinite &&
+        (center.x - radius).isFinite &&
+        (center.y + radius).isFinite &&
+        (center.y - radius).isFinite &&
+        (center.z + radius).isFinite &&
+        (center.z - radius).isFinite;
+  }
+
+  static bool _finiteRoundRadiusSquared(Point3D center, Point3D point) {
+    final radius = center.distanceTo(point);
+    return radius.isFinite && (radius * radius).isFinite;
   }
 
   static bool _isFinitePoint(Point3D point) =>

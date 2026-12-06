@@ -1,7 +1,7 @@
 import 'dart:math' as dart_math;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
@@ -36,7 +36,173 @@ void main() {
     return key.currentState!;
   }
 
+  testWidgets('restores a zoomed-out camera from a .vm document', (
+    tester,
+  ) async {
+    final state = await setupCanvas(tester);
+    for (var i = 0; i < 30; i++) {
+      state.zoomOut();
+    }
+    final savedCamera = state.camera;
+    expect(savedCamera.distance, greaterThan(1000));
+    final document = MathDrawingDocument(
+      name: 'zoomed out',
+      drawing: MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode3D,
+        activeTool: ConstructionTool.move,
+        viewport2D: const Viewport(xMin: -5, yMin: -5, xMax: 5, yMax: 5),
+        camera3D: savedCamera,
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      ),
+    );
+    final restored = MathDrawingDocument.decode(document.encode())
+        .drawing
+        .camera3D;
+    state.resetView();
+    state.setCamera(restored);
+    await tester.pump();
+    expect(state.camera.distance, savedCamera.distance);
+  });
+
   group('MathCanvas3D - gesture direction fixes', () {
+    testWidgets('snapping overlapping points chooses the frontmost point', (
+      tester,
+    ) async {
+      final state = await setupCanvas(tester, tool: ConstructionTool.segment);
+      state.setCamera(
+        const Camera3D(target: Point3D.origin, distance: 10, theta: 0, phi: 0),
+      );
+      state.setProjectionType(ProjectionType.perspective);
+      const farther = Point3D(0, -7, 0);
+      const nearer = Point3D(0, 3, 0);
+      state.setObjects([Object3D.point(farther), Object3D.point(nearer)]);
+      await tester.pump();
+
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+
+      expect(state.constructionState!.points, [nearer]);
+    });
+
+    testWidgets('snapping origin over a farther point chooses the origin', (
+      tester,
+    ) async {
+      final state = await setupCanvas(tester, tool: ConstructionTool.segment);
+      state.setCamera(
+        const Camera3D(target: Point3D.origin, distance: 10, theta: 0, phi: 0),
+      );
+      state.setProjectionType(ProjectionType.perspective);
+      const farther = Point3D(0, -2, 0);
+      state.setObjects([Object3D.point(farther)]);
+      await tester.pump();
+
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+
+      expect(state.constructionState!.points, [Point3D.origin]);
+    });
+
+    for (final projection in ProjectionType.values) {
+      testWidgets(
+        'snapping an overlapping line endpoint chooses the nearer candidate '
+        '($projection)',
+        (tester) async {
+          final state = await setupCanvas(
+            tester,
+            tool: ConstructionTool.segment,
+          );
+          state.setCamera(
+            const Camera3D(
+              target: Point3D.origin,
+              distance: 10,
+              theta: 0,
+              phi: 0,
+            ),
+          );
+          state.setProjectionType(projection);
+          const fartherPoint = Point3D(0, -2, 0);
+          const nearerEndpoint = Point3D(0, 3, 0);
+          state.setObjects([
+            Object3D.point(fartherPoint),
+            Object3D.line(nearerEndpoint, Point3D(1, 3, 0)),
+          ]);
+          await tester.pump();
+
+          await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+          await tester.pump();
+
+          expect(state.constructionState!.points, [nearerEndpoint]);
+        },
+      );
+
+      testWidgets(
+        'snapping overlapping mesh vertices chooses the nearer vertex '
+        '($projection)',
+        (tester) async {
+          final state = await setupCanvas(
+            tester,
+            tool: ConstructionTool.segment,
+          );
+          state.setCamera(
+            const Camera3D(
+              target: Point3D.origin,
+              distance: 10,
+              theta: 0,
+              phi: 0,
+            ),
+          );
+          state.setProjectionType(projection);
+          const fartherVertex = Point3D(0, -2, 0);
+          const nearerVertex = Point3D(0, 3, 0);
+          state.setObjects([
+            Object3D.polyhedron(vertices: [fartherVertex], indices: const []),
+            Object3D.polyhedron(vertices: [nearerVertex], indices: const []),
+          ]);
+          await tester.pump();
+
+          await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+          await tester.pump();
+
+          expect(state.constructionState!.points, [nearerVertex]);
+        },
+      );
+
+      testWidgets(
+        'snapping an overlapping curve vertex chooses the nearer candidate '
+        '($projection)',
+        (tester) async {
+          final state = await setupCanvas(
+            tester,
+            tool: ConstructionTool.segment,
+          );
+          state.setCamera(
+            const Camera3D(
+              target: Point3D.origin,
+              distance: 10,
+              theta: 0,
+              phi: 0,
+            ),
+          );
+          state.setProjectionType(projection);
+          const fartherPoint = Point3D(0, -2, 0);
+          const nearerCurveVertex = Point3D(0, 3, 0);
+          state.setObjects([
+            Object3D.point(fartherPoint),
+            Object3D.curve(points: [nearerCurveVertex, Point3D(1, 3, 0)]),
+          ]);
+          await tester.pump();
+
+          await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+          await tester.pump();
+
+          expect(state.constructionState!.points, [nearerCurveVertex]);
+        },
+      );
+    }
+
     testWidgets('dragging right increases the orbit angle', (tester) async {
       final state = await setupCanvas(tester);
       final initialTheta = state.camera.theta;

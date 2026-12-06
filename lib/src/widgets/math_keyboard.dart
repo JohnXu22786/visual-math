@@ -18,6 +18,7 @@ class MathKeyboard extends StatefulWidget {
   final VoidCallback onPlot;
   final String activeLabel;
   final bool enabled;
+  final bool supportsStructuralNavigation;
   final bool supportsStructuredEditing;
   final String location;
   final bool persistenceEnabled;
@@ -37,6 +38,7 @@ class MathKeyboard extends StatefulWidget {
     required this.onPlot,
     required this.activeLabel,
     this.enabled = true,
+    this.supportsStructuralNavigation = true,
     this.supportsStructuredEditing = true,
     this.location = '公式',
     this.persistenceEnabled = true,
@@ -55,7 +57,10 @@ class _MathKeyboardState extends State<MathKeyboard> {
   double _keyHeight = 44;
   String _category = '常用';
   List<String> _categoryOrder = _defaultCategoryOrder;
-  late final Future<void> _categoryOrderLoad;
+  late Future<void> _categoryOrderLoad;
+  int _categoryOrderLoadGeneration = 0;
+  bool _categoryOrderReloading = false;
+  StateSetter? _setCategoryOrderDialogState;
   int _page = 0;
   bool _shifted = false;
   final _categoryScrollController = ScrollController();
@@ -81,6 +86,19 @@ class _MathKeyboardState extends State<MathKeyboard> {
   }
 
   @override
+  void didUpdateWidget(covariant MathKeyboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.preferenceNamespace != widget.preferenceNamespace ||
+        oldWidget.persistenceEnabled != widget.persistenceEnabled) {
+      _categoryOrderLoadGeneration++;
+      _categoryOrder = _defaultCategoryOrder;
+      _categoryOrderReloading = widget.persistenceEnabled;
+      _refreshCategoryOrderDialog();
+      _categoryOrderLoad = _loadCategoryOrder();
+    }
+  }
+
+  @override
   void dispose() {
     _categoryScrollController.dispose();
     _keyScrollController.dispose();
@@ -100,11 +118,29 @@ class _MathKeyboardState extends State<MathKeyboard> {
 
   Future<void> _loadCategoryOrder() async {
     if (!widget.persistenceEnabled) return;
+    final generation = _categoryOrderLoadGeneration;
+    final preferenceKey = _categoryOrderPreferenceKey;
     final preferences = await SharedPreferences.getInstance();
-    final storedOrder = preferences.getStringList(_categoryOrderPreferenceKey);
-    if (!mounted) return;
-    setState(() => _categoryOrder = _mergeCategoryOrder(storedOrder));
+    final storedOrder = preferences.getStringList(preferenceKey);
+    if (!mounted || generation != _categoryOrderLoadGeneration) return;
+    setState(() {
+      _categoryOrder = _mergeCategoryOrder(storedOrder);
+      _categoryOrderReloading = false;
+    });
+    _refreshCategoryOrderDialog();
     _ensureCategoryVisible(_category);
+  }
+
+  void _refreshCategoryOrderDialog() {
+    final setDialogState = _setCategoryOrderDialogState;
+    if (setDialogState == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(_setCategoryOrderDialogState, setDialogState)) {
+        return;
+      }
+      setDialogState(() {});
+    });
   }
 
   List<String> _mergeCategoryOrder(List<String>? storedOrder) {
@@ -125,11 +161,10 @@ class _MathKeyboardState extends State<MathKeyboard> {
 
   Future<void> _saveCategoryOrder() async {
     if (!widget.persistenceEnabled) return;
+    final preferenceKey = _categoryOrderPreferenceKey;
+    final categoryOrder = List<String>.of(_categoryOrder);
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setStringList(
-      _categoryOrderPreferenceKey,
-      _categoryOrder,
-    );
+    await preferences.setStringList(preferenceKey, categoryOrder);
   }
 
   void _ensureCategoryVisible(String category) {
@@ -152,7 +187,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
     int newIndex,
     StateSetter setDialogState,
   ) {
-    if (oldIndex == newIndex) return;
+    if (_categoryOrderReloading || oldIndex == newIndex) return;
     final nextOrder = List<String>.of(_categoryOrder);
     final category = nextOrder.removeAt(oldIndex);
     nextOrder.insert(newIndex, category);
@@ -171,6 +206,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
         dialogContext,
         StatefulBuilder(
           builder: (context, setDialogState) {
+            _setCategoryOrderDialogState = setDialogState;
             final cs = Theme.of(context).colorScheme;
             return AlertDialog(
               title: Text(_label('选择符号分类')),
@@ -209,13 +245,18 @@ class _MathKeyboardState extends State<MathKeyboard> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () {
-                    final defaults = List<String>.of(_defaultCategoryOrder);
-                    setState(() => _categoryOrder = defaults);
-                    setDialogState(() {});
-                    _ensureCategoryVisible(_category);
-                    unawaited(_saveCategoryOrder());
-                  },
+                  onPressed: _categoryOrderReloading
+                      ? null
+                      : () {
+                          if (_categoryOrderReloading) return;
+                          final defaults = List<String>.of(
+                            _defaultCategoryOrder,
+                          );
+                          setState(() => _categoryOrder = defaults);
+                          setDialogState(() {});
+                          _ensureCategoryVisible(_category);
+                          unawaited(_saveCategoryOrder());
+                        },
                   child: Text(_label('恢复默认')),
                 ),
                 TextButton(
@@ -228,6 +269,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
         ),
       ),
     );
+    _setCategoryOrderDialogState = null;
   }
 
   void _changePage(int pageCount, int direction) {
@@ -279,9 +321,29 @@ class _MathKeyboardState extends State<MathKeyboard> {
 
   static const _latinRows = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
 
+  static const _greekUpperLatin = {
+    'Alpha': 'A',
+    'Beta': 'B',
+    'Epsilon': 'E',
+    'Zeta': 'Z',
+    'Eta': 'H',
+    'Iota': 'I',
+    'Kappa': 'K',
+    'Mu': 'M',
+    'Nu': 'N',
+    'Omicron': 'O',
+    'Rho': 'P',
+    'Tau': 'T',
+    'Chi': 'X',
+  };
+
   static final _greekUpperKeys = [
     for (final name in mathGreekUpperNames)
-      _MathKey('\\$name', '\\$name', description: name),
+      _MathKey(
+        _greekUpperLatin[name] ?? '\\$name',
+        _greekUpperLatin[name] ?? '\\$name',
+        description: name,
+      ),
   ];
 
   @override
@@ -794,7 +856,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
           style: IconButton.styleFrom(
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-          onPressed: widget.enabled
+          onPressed: widget.enabled && widget.supportsStructuralNavigation
               ? () => widget.onCommand('navigate', direction)
               : null,
         ),
@@ -942,75 +1004,77 @@ class MathNumericKeyboard extends StatelessWidget {
       color: colors.surfaceContainer,
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                height: 44,
-                child: Row(
-                  children: [
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '$activeLabel · ${label('数学键盘（仅数值）')}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  height: 44,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '$activeLabel · ${label('数学键盘（仅数值）')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: onDismiss,
-                      tooltip: label('收起数学键盘'),
-                      icon: const Icon(Icons.keyboard_hide),
-                    ),
-                  ],
+                      IconButton(
+                        onPressed: onDismiss,
+                        tooltip: label('收起数学键盘'),
+                        icon: const Icon(Icons.keyboard_hide),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              for (final row in _rows)
-                Row(
-                  children: [
-                    for (final key in row)
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: SizedBox(
-                            height: 44,
-                            child: Tooltip(
-                              message: label(key.description ?? key.label),
-                              child: FilledButton.tonal(
-                                style: FilledButton.styleFrom(
-                                  padding: const EdgeInsets.all(2),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      MathUiTokens.cornerRadius,
+                for (final row in _rows)
+                  Row(
+                    children: [
+                      for (final key in row)
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: SizedBox(
+                              height: 44,
+                              child: Tooltip(
+                                message: label(key.description ?? key.label),
+                                child: FilledButton.tonal(
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.all(2),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        MathUiTokens.cornerRadius,
+                                      ),
                                     ),
                                   ),
+                                  onPressed: () => _press(key),
+                                  child:
+                                      key.action == _NumericMathAction.backspace
+                                      ? const Icon(
+                                          Icons.backspace_outlined,
+                                          size: 20,
+                                        )
+                                      : Text(
+                                          key.label,
+                                          maxLines: 1,
+                                          style: const TextStyle(fontSize: 18),
+                                        ),
                                 ),
-                                onPressed: () => _press(key),
-                                child:
-                                    key.action == _NumericMathAction.backspace
-                                    ? const Icon(
-                                        Icons.backspace_outlined,
-                                        size: 20,
-                                      )
-                                    : Text(
-                                        key.label,
-                                        maxLines: 1,
-                                        style: const TextStyle(fontSize: 18),
-                                      ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-            ],
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1173,7 +1237,9 @@ final Map<String, List<_MathKey>> _groups = {
     for (final input in mathBinaryInputs)
       if (!['log', 'pow'].contains(input.name))
         _MathKey(input.label, input.latex, description: input.name),
-    for (final name in ['min', 'max', 'det', 'gcd', 'arg', 'Re', 'Im'])
+    for (final name in ['min', 'max', 'gcd'])
+      _MathKey('\\$name', '\\$name\\left(#0,#?\\right)'),
+    for (final name in ['arg', 'Re', 'Im'])
       _MathKey('\\$name', '\\$name\\left(#0\\right)'),
     for (final name in [
       'arccot',

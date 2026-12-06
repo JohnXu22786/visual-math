@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../models/math_expression.dart';
+import 'math_canvas_webview_loader.dart'
+    if (dart.library.html) 'math_canvas_webview_loader_web.dart';
 
 /// Callback types for WebView → Flutter communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, dynamic>> points);
@@ -74,10 +76,13 @@ class MathCanvasWebView extends StatefulWidget {
   }) {
     _boardIdCounter++;
     final boardId = 'jxgbox_$_boardIdCounter';
-    final escapedExpr = jsExpression.replaceAll("'", "\\'");
+    final encodedExpression = jsonEncode(jsExpression)
+        .replaceAll('<', r'\u003c')
+        .replaceAll('\u2028', r'\u2028')
+        .replaceAll('\u2029', r'\u2029');
     final safeInitialParameters = <String, double>{
       for (final entry in initialParameters.entries)
-        if (RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+        if (RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
             entry.value.isFinite)
           entry.key: entry.value,
     };
@@ -156,29 +161,18 @@ class MathCanvasWebView extends StatefulWidget {
     // ==================================================================
 
     function sendToFlutter(message) {
+      var payload = JSON.stringify(message);
       try {
-        if (window.flutter_inappwebview) {
-          window.flutter_inappwebview.callHandler('MathCanvasChannel', JSON.stringify(message));
+        if (window.flutter_inappwebview &&
+            typeof window.flutter_inappwebview.callHandler === 'function') {
+          window.flutter_inappwebview.callHandler('MathCanvasChannel', payload);
+          return;
         }
       } catch(e) {
         console.error('Flutter bridge error:', e);
       }
-    }
-
-    var readyMessageSent = false;
-    function notifyFlutterReady() {
-      if (readyMessageSent) return;
-      readyMessageSent = true;
-      sendToFlutter({ type: 'ready' });
-    }
-    if (window.flutter_inappwebview) {
-      notifyFlutterReady();
-    } else {
-      window.addEventListener(
-        'flutterInAppWebViewPlatformReady',
-        notifyFlutterReady,
-        { once: true }
-      );
+      // The web implementation forwards same-origin iframe console messages.
+      console.log('MATH_CANVAS_MESSAGE:' + payload);
     }
 
     // ==================================================================
@@ -195,11 +189,12 @@ class MathCanvasWebView extends StatefulWidget {
         try {
           if (!board || !expression) return;
           var bbox = board.getBoundingBox();
-          var xMin = bbox[0], yMin = bbox[1], xMax = bbox[2], yMax = bbox[3];
-          var step = (xMax - xMin) / 50;
+          var xMin = bbox[0], yMin = bbox[3], xMax = bbox[2], yMax = bbox[1];
           var points = [];
-          for (var x = xMin; x <= xMax; x += step) {
-            var func = new Function('x', paramStr + 'return ' + expression + ';');
+          for (var i = 0; i <= 50; i++) {
+            var fraction = i / 50;
+            var x = xMin * (1 - fraction) + xMax * fraction;
+            var func = new Function('x', paramStr + 'return (' + expression + String.fromCharCode(10) + ');');
             try {
               var y = func(x);
               if (isFinite(y) && y >= yMin - 1 && y <= yMax + 1) {
@@ -231,28 +226,48 @@ class MathCanvasWebView extends StatefulWidget {
     // ==================================================================
 
     var lastViewportReport = 0;
-    board.on('boundingbox', function() {
-      var now = Date.now();
-      if (now - lastViewportReport < 300) return; // Throttle
-      lastViewportReport = now;
+    var viewportReportTimer = null;
+    function reportViewport() {
       try {
         var bbox = board.getBoundingBox();
         sendToFlutter({
           type: 'viewportChange',
           xMin: bbox[0],
-          yMin: bbox[1],
+          yMin: bbox[3],
           xMax: bbox[2],
-          yMax: bbox[3]
+          yMax: bbox[1]
         });
       } catch(e) {}
+    }
+
+    board.on('boundingbox', function() {
+      var now = Date.now();
+      if (now - lastViewportReport >= 300) {
+        lastViewportReport = now;
+        if (viewportReportTimer !== null) {
+          clearTimeout(viewportReportTimer);
+          viewportReportTimer = null;
+        }
+        reportViewport();
+        return;
+      }
+
+      if (viewportReportTimer === null) {
+        viewportReportTimer = setTimeout(function() {
+          viewportReportTimer = null;
+          lastViewportReport = Date.now();
+          reportViewport();
+        }, 300 - (now - lastViewportReport));
+      }
     });
 
     // ==================================================================
     // Plot Function
     // ==================================================================
 
-    var currentExpression = '$escapedExpr';
+    var currentExpression = $encodedExpression;
     var initialParameters = $encodedInitialParameters;
+    var currentParameters = initialParameters || {};
 
     function plotFunction(expression, parameters) {
       try {
@@ -263,16 +278,25 @@ class MathCanvasWebView extends StatefulWidget {
         }
 
         if (!expression || expression.trim() === '') {
+          currentExpression = expression;
           stopCoordinateTracking();
+          hideError();
           return;
         }
 
         // Build the parameter scope
-        var paramStr = '';
+        var paramStr = 'var __vmParams = ' + JSON.stringify(parameters || {}) + '; ';
         if (parameters) {
           for (var key in parameters) {
-            if (parameters.hasOwnProperty(key)) {
-              paramStr += 'var ' + key + ' = ' + parameters[key] + '; ';
+            if (Object.prototype.hasOwnProperty.call(parameters, key) &&
+                key !== '__vmParams' && key !== 'Math' && key !== 'Number' &&
+                key !== 'NaN' && key !== 'x') {
+              try {
+                new Function('var ' + key + ';');
+                paramStr += 'var ' + key + ' = ' + parameters[key] + '; ';
+              } catch (_) {
+                // Reserved JavaScript words are accessed through __vmParams.
+              }
             }
           }
         }
@@ -280,7 +304,7 @@ class MathCanvasWebView extends StatefulWidget {
         // Create a function that evaluates the expression
         var func = null;
         try {
-          func = new Function('x', paramStr + 'return ' + expression + ';');
+          func = new Function('x', paramStr + 'return (' + expression + String.fromCharCode(10) + ');');
           // Test with a few values
           func(0);
           func(1);
@@ -340,9 +364,11 @@ class MathCanvasWebView extends StatefulWidget {
     // Set/update the expression to plot
     window.setExpression = function(expression, parameters) {
       try {
-        plotFunction(expression, parameters ? JSON.parse(parameters) : null);
+        currentParameters = parameters ? JSON.parse(parameters) : {};
+        plotFunction(expression, currentParameters);
       } catch(e) {
-        plotFunction(expression, null);
+        currentParameters = {};
+        plotFunction(expression, currentParameters);
       }
     };
 
@@ -350,7 +376,8 @@ class MathCanvasWebView extends StatefulWidget {
     window.updateParameters = function(parametersJson) {
       try {
         var params = JSON.parse(parametersJson);
-        plotFunction(currentExpression, params);
+        currentParameters = Object.assign({}, currentParameters, params);
+        plotFunction(currentExpression, currentParameters);
       } catch(e) {
         console.error('updateParameters error:', e);
       }
@@ -365,7 +392,7 @@ class MathCanvasWebView extends StatefulWidget {
     window.setViewport = function(xMin, yMin, xMax, yMax) {
       if (![xMin, yMin, xMax, yMax].every(Number.isFinite) ||
           xMax <= xMin || yMax <= yMin) return;
-      board.setBoundingBox([xMin, yMin, xMax, yMax]);
+      board.setBoundingBox([xMin, yMax, xMax, yMin]);
     };
 
     // ==================================================================
@@ -376,6 +403,7 @@ class MathCanvasWebView extends StatefulWidget {
     if (currentExpression) {
       plotFunction(currentExpression, initialParameters);
     }
+    window.mathCanvasInitialized = true;
   </script>
 </body>
 </html>
@@ -388,19 +416,163 @@ class MathCanvasWebView extends StatefulWidget {
 
 /// The state class for [MathCanvasWebView], exposing methods that can be
 /// called from the parent widget to control the canvas.
+class _CanvasCommand {
+  _CanvasCommand(this.source, this.completer, [this.onApplied]);
+  final String source;
+  final Completer<void>? completer;
+  final VoidCallback? onApplied;
+}
+
 class MathCanvasWebViewState extends State<MathCanvasWebView> {
   InAppWebViewController? _webViewController;
-  bool _isReady = false;
+  final _htmlLoader = MathCanvasHtmlLoader();
+  bool _loadFinished = false;
   Set<String> _allowedParameters = {};
+  final List<_CanvasCommand> _pendingCommands = [];
+  String? _loadedInitialExpression;
+  String? _appliedExpression;
+  final Map<String, double> _appliedParameters = {};
+  bool _pageReady = false;
+  bool _startupComplete = false;
+  InAppWebViewController? _drainingController;
+
+  @override
+  void initState() {
+    super.initState();
+    final parsed = MathExpression.fromInput(widget.initialExpression);
+    _allowedParameters =
+        parsed.isValid && parsed.type == MathExpressionType.explicit
+        ? parsed.parameters
+        : {};
+  }
+
+  Future<void> _enqueue(String source, [VoidCallback? onApplied]) async {
+    final completer = _pageReady ? Completer<void>() : null;
+    _pendingCommands.add(_CanvasCommand(source, completer, onApplied));
+    unawaited(_drainCommands());
+    if (completer != null) await completer.future;
+  }
+
+  Future<void> _drainCommands() async {
+    if (!_pageReady ||
+        _webViewController == null ||
+        _drainingController == _webViewController)
+      return;
+    final ctrl = _webViewController!;
+    _drainingController = ctrl;
+    try {
+      while (mounted &&
+          _pageReady &&
+          ctrl == _webViewController &&
+          _pendingCommands.isNotEmpty) {
+        final command = _pendingCommands.first;
+        try {
+          await ctrl.evaluateJavascript(source: command.source);
+          if (!mounted || !_pageReady || ctrl != _webViewController) break;
+          command.onApplied?.call();
+          if (command.completer != null && !command.completer!.isCompleted) {
+            command.completer!.complete();
+          }
+        } catch (e, stack) {
+          if (!mounted || !_pageReady || ctrl != _webViewController) break;
+          if (command.completer != null && !command.completer!.isCompleted) {
+            command.completer!.completeError(e, stack);
+          } else {
+            debugPrint('[MathCanvas] Command failed: $e');
+          }
+        }
+        _pendingCommands.removeAt(0);
+      }
+    } finally {
+      if (_drainingController == ctrl) _drainingController = null;
+    }
+  }
+
+  void _cancelPendingFutures() {
+    for (final command in _pendingCommands) {
+      if (command.completer != null && !command.completer!.isCompleted) {
+        command.completer!.completeError(
+          StateError('WebView was replaced or disposed'),
+        );
+      }
+    }
+    _pendingCommands.clear();
+  }
+
+  @override
+  void didUpdateWidget(covariant MathCanvasWebView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialShowWebView && !widget.initialShowWebView) {
+      _cancelPendingFutures();
+      _webViewController = null;
+      _loadFinished = false;
+      _pageReady = false;
+      _startupComplete = false;
+    }
+    if (!_startupComplete &&
+        oldWidget.initialExpression != widget.initialExpression) {
+      if (_webViewController != null || _pendingCommands.isNotEmpty) {
+        if (_webViewController != null) {
+          _loadedInitialExpression = widget.initialExpression;
+        }
+        unawaited(
+          setExpression(widget.initialExpression, null).catchError((Object e) {
+            debugPrint('[MathCanvas] Initial expression update failed: $e');
+          }),
+        );
+      } else {
+        final parsed = MathExpression.fromInput(widget.initialExpression);
+        _allowedParameters =
+            parsed.isValid && parsed.type == MathExpressionType.explicit
+            ? parsed.parameters
+            : {};
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _cancelPendingFutures();
     _webViewController = null;
+    _pageReady = false;
+    _startupComplete = false;
+    _pendingCommands.clear();
+    _htmlLoader.dispose();
     super.dispose();
   }
 
   void _onWebViewCreated(InAppWebViewController controller) {
+    if (_webViewController != null) _cancelPendingFutures();
+    if (_loadedInitialExpression == widget.initialExpression) {
+      final replay = <_CanvasCommand>[];
+      final expression = _appliedExpression;
+      final parameters = Map<String, double>.of(_appliedParameters);
+      if (expression != null) {
+        replay.add(
+          _CanvasCommand(expression, null, () {
+            _appliedExpression = expression;
+            _appliedParameters.clear();
+          }),
+        );
+      }
+      if (parameters.isNotEmpty) {
+        replay.add(
+          _CanvasCommand(
+            'window.updateParameters(${jsonEncode(jsonEncode(parameters))});',
+            null,
+            () => _appliedParameters.addAll(parameters),
+          ),
+        );
+      }
+      _pendingCommands.insertAll(0, replay);
+    }
+    _loadedInitialExpression = widget.initialExpression;
+    _appliedExpression = null;
+    _appliedParameters.clear();
     _webViewController = controller;
+    _loadFinished = false;
+    _pageReady = false;
+    _startupComplete = false;
 
     // Set up JavaScript channel for WebView → Flutter communication.
     // The web platform of flutter_inappwebview does not implement
@@ -427,11 +599,16 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
 
     // Load initial HTML
     final initialParsed = MathExpression.fromInput(widget.initialExpression);
-    _allowedParameters =
+    final initialAllowedParameters =
         initialParsed.isValid &&
             initialParsed.type == MathExpressionType.explicit
         ? initialParsed.parameters
-        : {};
+        : <String>{};
+    if (!_pendingCommands.any(
+      (command) => command.source.startsWith('window.setExpression('),
+    )) {
+      _allowedParameters = initialAllowedParameters;
+    }
     final initialExpression =
         widget.initialExpression.isNotEmpty &&
             initialParsed.isValid &&
@@ -439,24 +616,18 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
         ? MathExpression.toJsExpression(widget.initialExpression)
         : '';
     final initialParameters = {
-      for (final name in _allowedParameters) name: 1.0,
+      for (final name in initialAllowedParameters) name: 1.0,
     };
     final html = MathCanvasWebView.buildMathHtml(
       initialExpression,
       initialParameters: initialParameters,
     );
-    controller.loadData(data: html, mimeType: 'text/html', encoding: 'utf8');
+    _htmlLoader.load(controller, html);
   }
 
   void _handleWebViewMessage(Map<String, dynamic> message) {
     final type = message['type'] as String?;
     switch (type) {
-      case 'ready':
-        if (!_isReady && mounted) {
-          setState(() => _isReady = true);
-          widget.onReady?.call();
-        }
-        break;
       case 'coordinateUpdate':
         final points =
             (message['points'] as List<dynamic>?)
@@ -485,9 +656,6 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     String expression,
     Map<String, double>? parameters,
   ) async {
-    final ctrl = _webViewController;
-    if (ctrl == null) return;
-
     final parsed = MathExpression.fromInput(expression);
     final isSafeExpression =
         parsed.isValid && parsed.type == MathExpressionType.explicit;
@@ -502,7 +670,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     if (parameters != null) {
       for (final entry in parameters.entries) {
         if (allowedParameters.contains(entry.key) &&
-            RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+            RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
             entry.value.isFinite) {
           safeParameters[entry.key] = entry.value;
         }
@@ -511,36 +679,35 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     final paramsJson = safeParameters.isNotEmpty
         ? jsonEncode(safeParameters)
         : null;
-    await ctrl.evaluateJavascript(
-      source:
-          'window.setExpression(${jsonEncode(jsExpression)}, ${jsonEncode(paramsJson)});',
+    await _enqueue(
+      'window.setExpression(${jsonEncode(jsExpression)}, ${jsonEncode(paramsJson)});',
+      () {
+        _appliedExpression =
+            'window.setExpression(${jsonEncode(jsExpression)}, ${jsonEncode(paramsJson)});';
+        _appliedParameters.clear();
+      },
     );
   }
 
   /// Update parameter values without changing the expression.
   Future<void> updateParameters(Map<String, double> parameters) async {
-    final ctrl = _webViewController;
-    if (ctrl == null) return;
-
     final safeParameters = <String, double>{};
     for (final entry in parameters.entries) {
       if (_allowedParameters.contains(entry.key) &&
-          RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+          RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
           entry.value.isFinite) {
         safeParameters[entry.key] = entry.value;
       }
     }
     final paramsJson = jsonEncode(safeParameters);
-    await ctrl.evaluateJavascript(
-      source: 'window.updateParameters(${jsonEncode(paramsJson)});',
-    );
+    await _enqueue('window.updateParameters(${jsonEncode(paramsJson)});', () {
+      _appliedParameters.addAll(safeParameters);
+    });
   }
 
   /// Reset the viewport to the default bounds.
   Future<void> resetView() async {
-    final ctrl = _webViewController;
-    if (ctrl == null) return;
-    await ctrl.evaluateJavascript(source: 'window.resetView();');
+    await _enqueue('window.resetView();');
   }
 
   /// Set the viewport to specific bounds.
@@ -550,8 +717,6 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     double xMax,
     double yMax,
   ) async {
-    final ctrl = _webViewController;
-    if (ctrl == null) return;
     if (!xMin.isFinite ||
         !yMin.isFinite ||
         !xMax.isFinite ||
@@ -560,9 +725,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
         yMax <= yMin) {
       return;
     }
-    await ctrl.evaluateJavascript(
-      source: 'window.setViewport($xMin, $yMin, $xMax, $yMax);',
-    );
+    await _enqueue('window.setViewport($xMin, $yMin, $xMax, $yMax);');
   }
 
   @override
@@ -585,25 +748,62 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
             supportZoom: false,
           ),
           onWebViewCreated: _onWebViewCreated,
-          onLoadStop: (ctrl, url) {
-            // The web implementation has no JS handler bridge, so it cannot
-            // deliver the JavaScript ready message.
-            if (mounted && !_isReady) {
-              setState(() => _isReady = true);
-              widget.onReady?.call();
+          onConsoleMessage: (ctrl, consoleMessage) {
+            if (ctrl.platform != _webViewController?.platform) return;
+            const prefix = 'MATH_CANVAS_MESSAGE:';
+            if (!consoleMessage.message.startsWith(prefix)) return;
+            try {
+              final message = jsonDecode(
+                consoleMessage.message.substring(prefix.length),
+              ) as Map<String, dynamic>;
+              _handleWebViewMessage(message);
+            } catch (e) {
+              debugPrint('[MathCanvas] Failed to parse WebView message: $e');
+            }
+          },
+          onLoadStop: (ctrl, url) async {
+            if (_loadFinished || ctrl.platform != _webViewController?.platform)
+              return;
+            var initialized = false;
+            try {
+              initialized =
+                  await ctrl.evaluateJavascript(
+                    source: 'window.mathCanvasInitialized === true',
+                  ) ==
+                  true;
+            } catch (e) {
+              debugPrint('[MathCanvas] Initialization check failed: $e');
+            }
+            if (!mounted ||
+                _loadFinished ||
+                ctrl.platform != _webViewController?.platform)
+              return;
+            setState(() {
+              _loadFinished = true;
+            });
+            if (initialized) {
+              _pageReady = true;
+              await _drainCommands();
+              if (mounted && ctrl.platform == _webViewController?.platform) {
+                _startupComplete = true;
+                widget.onReady?.call();
+              }
+            } else {
+              widget.onError?.call('绘图引擎初始化失败');
             }
           },
           onReceivedError: (ctrl, request, error) {
-            if (request.isForMainFrame == false) return;
+            if (request.isForMainFrame == false ||
+                _loadFinished ||
+                ctrl.platform != _webViewController?.platform)
+              return;
             debugPrint('[MathCanvas] Load error: ${error.description}');
+            if (mounted) setState(() => _loadFinished = true);
             widget.onError?.call('WebView加载失败: ${error.description}');
-            if (mounted && !_isReady) {
-              setState(() => _isReady = true);
-            }
           },
         ),
         // Loading overlay
-        if (!_isReady)
+        if (!_loadFinished)
           Positioned.fill(
             child: Container(
               color: cs.surface,

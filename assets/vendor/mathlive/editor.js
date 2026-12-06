@@ -13,6 +13,14 @@
   field.smartFence = false;
   field.defaultMode = 'math';
   let revision = -1, sequence = 0, original = '', canonical = '', selection = '', edited = false, importing = false;
+  let openPaused = false, resumeOpenInput, openInputResumed;
+  let composingRevision = null, deferredPauseToken = null;
+  let sourceReadOnly = false;
+  let openBlurPending = false;
+  let latestPauseToken = -1, pauseRetired = false;
+  const pendingInputs = new Map();
+  let inputVersion = 0;
+  let formattingDeadline = 0;
   // Literal names and roman identifier namespaces are not ordinary math runs.
   function mapMath(source, transform, literal = text => text,
     groups = /\\(?:text[a-zA-Z]*|operatorname|mathrm|begin|end)\*?\s*\{/g) {
@@ -166,22 +174,197 @@
     // Plot/toggle immediately after an insertion still sees that insertion.
     observeChanges();
     return {revision, sequence, latex: edited ? editedLatex(field.getValue('latex')) : original,
-      edited, location:navigation.location(),
+      edited, sourceReadOnly, openPaused, inputVersion, pendingInput: pendingInputs.has(revision),
+      openPauseToken: openPaused && !pauseRetired ? latestPauseToken : null,
+      formattingDelay: formattingDeadline
+        ? Math.max(1, Math.ceil(formattingDeadline - performance.now()))
+        : 0,
+      location:navigation.location(),
       errors: field.errors.map(e => e.code), canUndo: field.canUndo(), canRedo: field.canRedo()};
+  }
+  function captureCutSelection() {
+    return {
+      latex: editedLatex(field.getValue(field.selection, 'latex')),
+      selection: JSON.stringify(field.selection),
+    };
   }
   function send(type) {
     if (window.flutter_inappwebview) {
       window.flutter_inappwebview.callHandler('StroomMathEditor', {type, ...snapshot()});
     }
   }
-  function updateReadOnly() {
-    field.readOnly = field.errors.length > 0;
+  function updateInputAvailability() {
+    field.inert = openPaused || revision < 0;
+    field.readOnly = field.inert || sourceReadOnly;
+  }
+  function notifyOpenInputChanged() {
+    resumeOpenInput?.();
+    resumeOpenInput = null;
+    openInputResumed = openPaused
+      ? new Promise(resolve => { resumeOpenInput = resolve; })
+      : null;
+  }
+  function beginNativeInput() {
+    const sourceRevision = revision;
+    inputVersion++;
+    pendingInputs.set(sourceRevision, (pendingInputs.get(sourceRevision) || 0) + 1);
+    return sourceRevision;
+  }
+  function endNativeInput(sourceRevision) {
+    inputVersion++;
+    const remaining = pendingInputs.get(sourceRevision) - 1;
+    if (remaining) pendingInputs.set(sourceRevision, remaining);
+    else {
+      pendingInputs.delete(sourceRevision);
+      if (sourceRevision === revision) send('native-input-settled');
+    }
+  }
+  // MathLive can rewrite numeric keystrokes after its shortcut timeout.
+  // Schedule the settle marker after the library has registered its timer.
+  function trackScientificFormatting(mathfield) {
+    let timer = mathfield.scientificNotationTimer;
+    let settled;
+    let formattingRevision = null;
+    Object.defineProperty(mathfield, 'scientificNotationTimer', {
+      configurable: true,
+      enumerable: true,
+      get: () => timer,
+      set: value => {
+        timer = value;
+        clearTimeout(settled);
+        const previousRevision = formattingRevision;
+        formattingRevision = value ? beginNativeInput() : null;
+        const timeout = mathfield.options.inlineShortcutTimeout || 1000;
+        formattingDeadline = value ? performance.now() + timeout : 0;
+        if (value) settled = setTimeout(() => {
+          formattingDeadline = 0;
+          const sourceRevision = formattingRevision;
+          formattingRevision = null;
+          endNativeInput(sourceRevision);
+        }, timeout);
+        if (previousRevision !== null) endNativeInput(previousRevision);
+      }
+    });
+    if (timer) mathfield.scientificNotationTimer = timer;
+  }
+  // MathLive waits for its menu selection animation before dispatching the
+  // item. Track that interval too, before the eventual command or paste.
+  function trackMenuEdits(menu) {
+    for (const item of menu.children) {
+      if (item.submenu) {
+        if (item.menuItem.id !== 'copy') trackMenuEdits(item.submenu);
+        continue;
+      }
+      if (typeof item.menuItem.onMenuSelect !== 'function' ||
+        item.menuItem.id === 'select-all') continue;
+
+      const pending = [];
+      const select = item.select.bind(item);
+      const dispatch = item.dispatchSelect.bind(item);
+      item.select = () => {
+        if (openPaused || revision < 0) return;
+        pending.push(beginNativeInput());
+        select();
+      };
+      item.dispatchSelect = async () => {
+        const sourceRevision = pending.shift();
+        if (sourceRevision === undefined) {
+          dispatch();
+          return;
+        }
+        try {
+          const asyncPaste = item.menuItem.id === 'paste' &&
+            typeof clipboard?.readText === 'function' &&
+            !document.queryCommandSupported?.('paste');
+          if (openPaused && sourceRevision === revision && asyncPaste) {
+            // Start the read on schedule. The clipboard wrapper holds the
+            // value, and the field stays inert with beforeinput guarded.
+            field.readOnly = sourceReadOnly;
+            try { dispatch(); }
+            finally { field.readOnly = true; }
+            return;
+          }
+          while (openPaused && sourceRevision === revision) await openInputResumed;
+          if (sourceRevision === revision) dispatch();
+        } finally {
+          endNativeInput(sourceRevision);
+        }
+      };
+    }
+  }
+  // Let MathLive keep its normal paste and undo behavior. Only delay delivery
+  // of its asynchronous fallback clipboard reads while Open owns native input.
+  const clipboard = navigator.clipboard;
+  if (typeof clipboard?.readText === 'function') {
+    const readText = clipboard.readText.bind(clipboard);
+    clipboard.readText = async () => {
+      const sourceRevision = beginNativeInput();
+      try {
+        const value = await readText();
+        if (!value) return '';
+        while (openPaused && sourceRevision === revision) await openInputResumed;
+        return sourceRevision === revision ? value : '';
+      } finally {
+        // MathLive consumes the resolved promise in its next microtask.
+        queueMicrotask(() => queueMicrotask(() => endNativeInput(sourceRevision)));
+      }
+    };
+  }
+  function blurForOpen() {
+    if (composingRevision === revision) return;
+    if (field.hasFocus()) openBlurPending = true;
+    field.blur();
+  }
+  function setOpenPaused(paused) {
+    if (paused && composingRevision === revision) {
+      deferredPauseToken = latestPauseToken;
+      return false;
+    }
+    deferredPauseToken = null;
+    const changed = openPaused !== paused;
+    openPaused = paused;
+    updateInputAvailability();
+    if (changed) notifyOpenInputChanged();
+    if (changed && paused) blurForOpen();
+    return !openPaused;
+  }
+  function trackComposition(mathfield) {
+    const start = mathfield.onCompositionStart.bind(mathfield);
+    const update = mathfield.onCompositionUpdate.bind(mathfield);
+    const end = mathfield.onCompositionEnd.bind(mathfield);
+    mathfield.onCompositionStart = value => {
+      if (field.readOnly) return;
+      if (composingRevision !== revision) {
+        if (composingRevision !== null) endNativeInput(composingRevision);
+        composingRevision = beginNativeInput();
+      }
+      start(value);
+    };
+    mathfield.onCompositionUpdate = value => {
+      if (composingRevision === revision) update(value);
+    };
+    mathfield.onCompositionEnd = value => {
+      const sourceRevision = composingRevision;
+      if (sourceRevision === null) return;
+      composingRevision = null;
+      try {
+        end(sourceRevision === revision ? value : '');
+      } finally {
+        if (deferredPauseToken === latestPauseToken && !pauseRetired) {
+          setOpenPaused(true);
+        }
+        endNativeInput(sourceRevision);
+      }
+    };
   }
   window.stroomMath = {
-    setSource(source, version) {
+    setSource(source, version, onlyIfNewer = false) {
+      if (onlyIfNewer && revision >= version) return snapshot();
       importing = true;
       const unchanged = source === snapshot().latex;
+      const revisionChanged = revision !== version;
       revision = version; original = source;
+      if (openPaused && revisionChanged) notifyOpenInputChanged();
       if (!unchanged) {
         edited = false;
         field.setValue(plainToLatex(source), {silenceNotifications:true});
@@ -189,19 +372,19 @@
         if (version === 0) field.resetUndo();
       }
       importing = false;
-      updateReadOnly();
+      sourceReadOnly = field.errors.length > 0;
+      updateInputAvailability();
       return snapshot();
     },
     snapshot,
+    withCutSelection(state) {
+      return {...state, cutSelection: captureCutSelection()};
+    },
     selectedLatex() { return editedLatex(field.getValue(field.selection, 'latex')); },
     cutSelection() {
-      return JSON.stringify({
-        latex: editedLatex(field.getValue(field.selection, 'latex')),
-        selection: JSON.stringify(field.selection),
-      });
+      return JSON.stringify(captureCutSelection());
     },
     deleteSelection(selection, latex) {
-      field.focus();
       if (
         field.readOnly ||
         selection !== JSON.stringify(field.selection) ||
@@ -209,6 +392,7 @@
       ) {
         return snapshot();
       }
+      field.focus();
       field.executeCommand('deleteBackward');
       return snapshot();
     },
@@ -236,8 +420,24 @@
       field.insert(value, {format:'latex', selectionMode:'placeholder'});
       return snapshot();
     },
-    activate() { field.focus(); return snapshot(); },
-    blur() { field.blur(); return snapshot(); },
+    acceptOpenPause(token, paused) {
+      if (token < latestPauseToken || (paused && token === latestPauseToken && pauseRetired)) {
+        return false;
+      }
+      latestPauseToken = token;
+      pauseRetired = !paused;
+      return true;
+    },
+    hasOpenPause(token) {
+      return openPaused && latestPauseToken === token && !pauseRetired;
+    },
+    setOpenPaused,
+    activate() { if (!field.inert) field.focus(); return snapshot(); },
+    blur(forOpen = false) {
+      if (forOpen) blurForOpen();
+      else field.blur();
+      return snapshot();
+    },
     theme(ink, accent) {
       document.documentElement.style.setProperty('--ink', ink);
       document.documentElement.style.setProperty('--accent', accent);
@@ -252,23 +452,45 @@
       return snapshot();
     }
   };
+  field.addEventListener('beforeinput', event => {
+    if (field.inert && !importing) event.preventDefault();
+  });
   field.addEventListener('input', () => {
     if (importing) return;
     observeChanges();
     send('input');
   });
-  field.addEventListener('focus', () => send('focus'));
+  field.addEventListener('focus', () => {
+    openBlurPending = false;
+    send('focus');
+  });
+  field.addEventListener('blur', () => {
+    const type = openBlurPending ? 'open-blur' : 'blur';
+    openBlurPending = false;
+    send(type);
+  });
   field.addEventListener('pointerdown', event => {
     if (event.button === 0) send('tap');
   });
   field.addEventListener('selection-change', () => send('selection'));
   field.addEventListener('move-out', event => event.preventDefault());
-  field.addEventListener('mount', () => {
+  const trackedMathfields = new WeakSet();
+  function installNativeTracking() {
+    const mathfield = field._mathfield;
+    if (!mathfield || trackedMathfields.has(mathfield)) return;
+    trackedMathfields.add(mathfield);
+
     // MathLive's hidden textarea must never summon the system IME here.
-    const keyboardSink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    const keyboardSink = field.shadowRoot?.querySelector('[part=keyboard-sink]');
     if (keyboardSink) keyboardSink.setAttribute('inputmode','none');
+    trackComposition(mathfield);
+    trackMenuEdits(mathfield.menu);
+    trackScientificFormatting(mathfield);
     send('ready');
-  });
+  }
+  field.addEventListener('mount', installNativeTracking);
+  installNativeTracking();
+  updateInputAvailability();
   field.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); send('submit'); }
   });

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' as foundation;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
@@ -23,48 +22,58 @@ Future<void> _withTargetPlatformOverride(
 }
 
 void main() {
-  testWidgets('long formula previews drag horizontally with a mouse', (
+  testWidgets('fallback preview follows edits and controller replacement', (
     tester,
   ) async {
-    final source = TextEditingController(text: List.filled(24, 'x').join('+'));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 180,
-              child: MathFormulaField(
-                controller: source,
-                showWebView: false,
-                mathematical: true,
-                label: '公式 1',
-                onModeChanged: (_) {},
-                onActivate: () {},
-                onChanged: () {},
-                onSubmitted: () {},
-              ),
+    final original = TextEditingController(text: 'x');
+    final replacement = TextEditingController(text: 'y');
+    Widget app(TextEditingController controller, {bool mathematical = true}) =>
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              controller: controller,
+              showWebView: false,
+              mathematical: mathematical,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'invalid formula',
             ),
           ),
-        ),
-      ),
+        );
+
+    await tester.pumpWidget(app(original));
+    expect(tester.widget<Math>(find.byType(Math)).parseError, isNull);
+    original.text = r'\invalidcommand';
+    await tester.pump();
+    expect(tester.widget<Math>(find.byType(Math)).parseError, isNotNull);
+    expect(find.text('invalid formula'), findsOneWidget);
+
+    await tester.pumpWidget(app(replacement, mathematical: false));
+    expect(
+      tester.widget<Math>(find.byType(Math, skipOffstage: false)).parseError,
+      isNull,
+    );
+    original.text = 'old';
+    await tester.enterText(find.byType(TextField), r'\invalidcommand');
+    await tester.pump();
+    expect(
+      tester.widget<Math>(find.byType(Math, skipOffstage: false)).parseError,
+      isNotNull,
+    );
+    replacement.text = '';
+    await tester.pump();
+    expect(
+      tester.widget<Math>(find.byType(Math, skipOffstage: false)).parseError,
+      isNull,
     );
 
-    final scrollable = find.byWidgetPredicate(
-      (widget) =>
-          widget is Scrollable && widget.axisDirection == AxisDirection.right,
-    );
-    final position = tester.state<ScrollableState>(scrollable).position;
-    expect(position.maxScrollExtent, greaterThan(0));
-    await tester.drag(
-      scrollable,
-      const Offset(-100, 0),
-      kind: PointerDeviceKind.mouse,
-    );
-    await tester.pumpAndSettle();
-    expect(position.pixels, greaterThan(0));
-    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-    source.dispose();
+    replacement.text = 'after disposal';
+    original.dispose();
+    replacement.dispose();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -654,6 +663,88 @@ void main() {
     },
   );
 
+  testWidgets('replacing the native editor resets its lifecycle', (
+    tester,
+  ) async {
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      final originalPlatform = InAppWebViewPlatform.instance;
+      final platform = _EditorPlatform();
+      InAppWebViewPlatform.instance = platform;
+      addTearDown(
+        () => InAppWebViewPlatform.instance =
+            originalPlatform ?? _EditorPlatform(),
+      );
+      final source = TextEditingController(text: 'x');
+      final key = GlobalKey<MathFormulaFieldState>();
+      var readinessNotifications = 0;
+      Widget app(bool showWebView) => MaterialApp(
+        home: Scaffold(
+          body: MathFormulaField(
+            key: key,
+            controller: source,
+            showWebView: showWebView,
+            onReadyChanged: () => readinessNotifications++,
+            mathematical: true,
+            onModeChanged: (_) {},
+            onActivate: () {},
+            onChanged: () {},
+            onSubmitted: () {},
+            label: 'formula',
+          ),
+        ),
+      );
+      await tester.pumpWidget(app(true));
+      final old = platform.editor!;
+      final oldController = old.controllerFromPlatform<InAppWebViewController>(
+        old.controller,
+      );
+      old.params.onWebViewCreated!(oldController);
+      old.params.onLoadStop!(oldController, null);
+      await tester.pump();
+      final pending = Completer<dynamic>();
+      old.controller.commandResult = pending;
+      final command = key.currentState!.command('insert', 'z');
+      await tester.pump();
+      final oldScriptCount = old.controller.scripts.length;
+      final notificationsBeforeToggle = readinessNotifications;
+      await tester.pumpWidget(app(false));
+      expect(readinessNotifications, notificationsBeforeToggle + 1);
+      source.text = 'y';
+      await tester.pump();
+      expect(old.controller.scripts.length, oldScriptCount);
+      await tester.pumpWidget(app(true));
+      expect(readinessNotifications, notificationsBeforeToggle + 2);
+      expect(key.currentState!.ready, isFalse);
+      final current = platform.editor!;
+      final currentController = current
+          .controllerFromPlatform<InAppWebViewController>(current.controller);
+      current.params.onWebViewCreated!(currentController);
+      current.params.onLoadStop!(
+        current.controllerFromPlatform<InAppWebViewController>(
+          current.controller,
+        ),
+        null,
+      );
+      current.controller.sendMessage({'type': 'ready', 'revision': -1});
+      await tester.pump();
+      expect(key.currentState!.ready, isTrue);
+      pending.complete({
+        'revision': key.currentState!.revision,
+        'sequence': 1,
+        'edited': true,
+        'latex': 'stale',
+      });
+      await command;
+      expect(source.text, 'y');
+      expect(
+        current.controller.scripts.any((s) => s.contains('setSource("y"')),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      source.dispose();
+    });
+  });
+
   testWidgets('native clipboard writer errors leave MathLive ready', (
     tester,
   ) async {
@@ -706,6 +797,145 @@ void main() {
       expect(editor.ready, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
       source.dispose();
+    });
+  });
+
+  testWidgets('queued native cut does not delete from an inactive formula', (
+    tester,
+  ) async {
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      final originalPlatform = InAppWebViewPlatform.instance;
+      final platform = _EditorPlatform();
+      InAppWebViewPlatform.instance = platform;
+      addTearDown(
+        () => InAppWebViewPlatform.instance =
+            originalPlatform ?? _EditorPlatform(),
+      );
+      final source = TextEditingController(text: 'x');
+      final key = GlobalKey<MathFormulaFieldState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              key: key,
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: '公式 1',
+            ),
+          ),
+        ),
+      );
+      final native = platform.editor!;
+      final controller = native.controllerFromPlatform<InAppWebViewController>(
+        native.controller,
+      );
+      native.controller.cutSelectionResponse =
+          '{"latex":"x","selection":"selection-1"}';
+      native.params.onWebViewCreated!(controller);
+      native.params.onLoadStop!(controller, null);
+      native.controller.sendMessage({'type': 'ready', 'revision': -1});
+      await tester.pumpAndSettle();
+
+      final block = Completer<void>();
+      var active = true;
+      late Future<void> flush;
+      final cut = key.currentState!.clipboard(
+        'cut',
+        isTargetActive: () => active,
+        clipboardWriter: (_) async {
+          native.controller.snapshotBlock = block.future;
+          flush = key.currentState!.flush();
+        },
+      );
+      await tester.pump();
+      expect(native.controller.scripts.last, contains('snapshot()'));
+      active = false;
+      block.complete();
+      await flush;
+      await cut;
+      expect(
+        native.controller.scripts.where((s) => s.contains('deleteSelection')),
+        isEmpty,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      source.dispose();
+    });
+  });
+
+  testWidgets('native cut does not delete from a replacement controller', (
+    tester,
+  ) async {
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      final originalPlatform = InAppWebViewPlatform.instance;
+      final platform = _EditorPlatform();
+      InAppWebViewPlatform.instance = platform;
+      addTearDown(
+        () => InAppWebViewPlatform.instance =
+            originalPlatform ?? _EditorPlatform(),
+      );
+      final initialValue = const TextEditingValue(
+        text: 'x+y',
+        selection: TextSelection(baseOffset: 0, extentOffset: 1),
+      );
+      final original = TextEditingController.fromValue(initialValue);
+      final replacement = TextEditingController.fromValue(initialValue);
+      final key = GlobalKey<MathFormulaFieldState>();
+      Widget app(TextEditingController controller) => MaterialApp(
+        home: Scaffold(
+          body: MathFormulaField(
+            key: key,
+            controller: controller,
+            mathematical: true,
+            onModeChanged: (_) {},
+            onActivate: () {},
+            onChanged: () {},
+            onSubmitted: () {},
+            label: '公式 1',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(app(original));
+      final native = platform.editor!;
+      final controller = native.controllerFromPlatform<InAppWebViewController>(
+        native.controller,
+      );
+      native.controller.cutSelectionResponse =
+          '{"latex":"x","selection":"selection-1"}';
+      native.params.onWebViewCreated!(controller);
+      native.params.onLoadStop!(controller, null);
+      native.controller.sendMessage({'type': 'ready', 'revision': -1});
+      await tester.pumpAndSettle();
+
+      final clipboardWrite = Completer<void>();
+      final copied = <String>[];
+      final cut = key.currentState!.clipboard(
+        'cut',
+        clipboardWriter: (text) async {
+          copied.add(text);
+          await clipboardWrite.future;
+        },
+      );
+      await tester.pump();
+      expect(copied, ['x']);
+
+      await tester.pumpWidget(app(replacement));
+      clipboardWrite.complete();
+      await cut;
+
+      expect(copied, ['x']);
+      expect(replacement.value, initialValue);
+      expect(
+        native.controller.scripts.where((s) => s.contains('deleteSelection')),
+        isEmpty,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      original.dispose();
+      replacement.dispose();
     });
   });
 
@@ -1271,6 +1501,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     source.dispose();
   });
+
+  testWidgets('native editor ignores stale submit messages', (tester) async {
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      final originalPlatform = InAppWebViewPlatform.instance;
+      final platform = _EditorPlatform();
+      InAppWebViewPlatform.instance = platform;
+      addTearDown(
+        () => InAppWebViewPlatform.instance =
+            originalPlatform ?? _EditorPlatform(),
+      );
+      final source = TextEditingController(text: 'x');
+      final key = GlobalKey<MathFormulaFieldState>();
+      var submissions = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              key: key,
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () => submissions++,
+              label: 'formula',
+            ),
+          ),
+        ),
+      );
+      final native = platform.editor!;
+      final controller = native.controllerFromPlatform<InAppWebViewController>(
+        native.controller,
+      );
+      native.params.onWebViewCreated!(controller);
+      native.params.onLoadStop!(controller, null);
+      await tester.pumpAndSettle();
+
+      final staleRevision = key.currentState!.revision;
+      source.text = 'x+1';
+      await tester.pump();
+      native.controller.handler!([
+        {'type': 'submit', 'revision': staleRevision},
+      ]);
+      expect(submissions, 0);
+
+      native.controller.handler!([
+        {'type': 'submit', 'revision': key.currentState!.revision},
+      ]);
+      expect(submissions, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      source.dispose();
+    });
+  });
 }
 
 String _css(Color color) =>
@@ -1302,11 +1586,13 @@ class _NativeEditor extends PlatformInAppWebViewWidget {
 
 class _EditorController extends PlatformInAppWebViewController {
   final scripts = <String>[];
+  JavaScriptHandlerCallback? handler;
   String? cutSelectionResponse;
+  Completer<dynamic>? commandResult;
+  Future<void>? snapshotBlock;
   String? blockedEvaluationSource;
   Completer<void>? evaluationBlocker;
   dynamic evaluationResponse;
-  JavaScriptHandlerCallback? _javascriptHandler;
   _EditorController()
     : super.implementation(
         const PlatformInAppWebViewControllerCreationParams(id: 0),
@@ -1323,7 +1609,11 @@ class _EditorController extends PlatformInAppWebViewController {
             source.contains(blockedEvaluationSource!))) {
       await evaluationBlocker!.future;
     }
+    if (source.contains('command(') && commandResult != null) {
+      return commandResult!.future;
+    }
     if (source.contains('cutSelection')) return cutSelectionResponse;
+    if (source.contains('snapshot()')) await snapshotBlock;
     return evaluationResponse;
   }
 
@@ -1331,10 +1621,9 @@ class _EditorController extends PlatformInAppWebViewController {
   void addJavaScriptHandler({
     required String handlerName,
     required JavaScriptHandlerCallback callback,
-  }) => _javascriptHandler = callback;
+  }) => handler = callback;
 
-  void sendMessage(Map<String, dynamic> message) =>
-      _javascriptHandler?.call([message]);
+  void sendMessage(Map<String, dynamic> message) => handler?.call([message]);
 
   @override
   void dispose({bool isKeepAlive = false}) {}

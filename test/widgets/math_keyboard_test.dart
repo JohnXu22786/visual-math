@@ -58,95 +58,41 @@ Future<void> _pumpKeyboard(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('navigation and apply actions share one compact icon row', (
+  testWidgets('numeric keyboard scrolls to its keys on a short screen', (
     tester,
   ) async {
-    await _pumpKeyboard(tester, [], width: 320, height: 300);
-
-    final toolbar = [
-      '光标左移',
-      '光标右移',
-      '光标上移 / 切换上层',
-      '光标下移 / 切换下层',
-      '退出当前结构',
-      '撤销',
-      '重做',
-      '丢弃未提交更改',
-      '收起数学键盘',
-      '绘图',
-    ].map((label) => tester.getRect(find.byTooltip(label))).toList();
-
-    expect(toolbar.map((rect) => rect.center.dy).toSet(), hasLength(1));
-    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
-    expect(find.text('绘图'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('all toolbar actions fit at a 390px phone width', (tester) async {
-    tester.view.physicalSize = const Size(390, 920);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await _pumpKeyboard(tester, [], width: 390, height: 300);
-
-    final actions = [
-      '光标左移',
-      '光标右移',
-      '光标上移 / 切换上层',
-      '光标下移 / 切换下层',
-      '退出当前结构',
-      '撤销',
-      '重做',
-      '丢弃未提交更改',
-      '收起数学键盘',
-      '绘图',
-    ];
-    final keyboard = tester.getRect(find.byType(MathKeyboard));
-    for (final label in actions) {
-      final finder = find.byTooltip(label);
-      expect(finder.hitTestable(), findsOneWidget, reason: label);
-      final rect = tester.getRect(finder);
-      expect(rect.width, greaterThanOrEqualTo(36), reason: label);
-      expect(rect.height, greaterThanOrEqualTo(36), reason: label);
-      expect(rect.left, greaterThanOrEqualTo(keyboard.left), reason: label);
-      expect(rect.right, lessThanOrEqualTo(keyboard.right), reason: label);
-    }
-    final left = tester.getRect(find.byTooltip('光标左移'));
-    final right = tester.getRect(find.byTooltip('光标右移'));
-    expect(right.left - left.right, closeTo(2, 0.1));
-    final cancel = tester.getRect(find.byTooltip('丢弃未提交更改'));
-    final apply = tester.getRect(find.byTooltip('绘图'));
-    final hide = tester.getRect(find.byTooltip('收起数学键盘'));
-    expect(apply.left - cancel.right, closeTo(2, 0.1));
-    expect(hide.left, greaterThan(apply.right));
-    expect(keyboard.right - hide.right, closeTo(1, 0.1));
-    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('cancel, keyboard hide, and apply are separate actions', (
-    tester,
-  ) async {
-    var cancelled = 0;
-    var hidden = 0;
-    var applied = 0;
-    await _pumpKeyboard(
-      tester,
-      [],
-      width: 390,
-      onCancel: () => cancelled++,
-      onDismiss: () => hidden++,
-      onPlot: () => applied++,
+    final inserts = <String>[];
+    var backspaces = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 150,
+            child: MathNumericKeyboard(
+              activeLabel: '参数',
+              onInsert: (text, {cursorFromEnd}) => inserts.add(text),
+              onBackspace: () => backspaces++,
+              onMoveCaret: (_) {},
+              onDismiss: () {},
+            ),
+          ),
+        ),
+      ),
     );
-
-    await tester.tap(find.byTooltip('丢弃未提交更改'));
-    await tester.tap(find.byTooltip('收起数学键盘'));
-    await tester.tap(find.byTooltip('绘图'));
-
-    expect(cancelled, 1);
-    expect(hidden, 1);
-    expect(applied, 1);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('7'));
+    await tester.scrollUntilVisible(
+      find.byTooltip('⌫'),
+      60,
+      scrollable: find.descendant(
+        of: find.byType(MathNumericKeyboard),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(find.byTooltip('⌫'));
+    expect(inserts, ['7']);
+    expect(backspaces, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -296,6 +242,61 @@ void main() {
     },
   );
 
+  testWidgets('category order reloads when its namespace changes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math.first.math_keyboard_category_order_v1': ['函数'],
+      'visual_math.second.math_keyboard_category_order_v1': ['字母'],
+    });
+    final commands = <String>[];
+
+    List<String> chipOrder() => tester
+        .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+        .map((chip) => (chip.label as Text).data!)
+        .toList();
+    List<String> dialogOrder() => tester
+        .widgetList<ListTile>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(ListTile),
+          ),
+        )
+        .map((tile) => (tile.title as Text).data!)
+        .toList();
+
+    await _pumpKeyboard(tester, commands, preferenceNamespace: 'first');
+    await tester.pumpAndSettle();
+    expect(chipOrder().first, '函数');
+
+    await tester.tap(find.byTooltip('全部符号分类'));
+    await tester.pumpAndSettle();
+    expect(dialogOrder().first, '函数');
+
+    await _pumpKeyboard(tester, commands, preferenceNamespace: 'second');
+    await tester.pumpAndSettle();
+    expect(dialogOrder().first, '字母');
+    await tester.drag(
+      find.byKey(const ValueKey('category-order-handle-字母')),
+      const Offset(0, 120),
+    );
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getStringList(
+        'visual_math.first.math_keyboard_category_order_v1',
+      ),
+      ['函数'],
+    );
+    final secondOrder = preferences.getStringList(
+      'visual_math.second.math_keyboard_category_order_v1',
+    )!;
+    expect(secondOrder, hasLength(14));
+    expect(secondOrder.first, isNot('函数'));
+    expect(secondOrder.first, isNot('字母'));
+  });
+
   testWidgets('reordering keeps the selected category visible in the strip', (
     tester,
   ) async {
@@ -433,6 +434,37 @@ void main() {
     },
   );
 
+  testWidgets('special function keys insert supported scalar templates', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    await _pumpKeyboard(tester, commands);
+    await _selectCategory(tester, '函数');
+
+    for (final key in [r'\min', r'\max', r'\gcd', r'\arg', r'\Re', r'\Im']) {
+      var finder = find.byTooltip(key);
+      for (var page = 0; page < 4 && finder.evaluate().isEmpty; page++) {
+        await tester.tap(find.byTooltip('下一页'));
+        await tester.pumpAndSettle();
+        finder = find.byTooltip(key);
+      }
+      expect(finder, findsOneWidget, reason: key);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    expect(commands, [
+      r'insert:\min\left(#0,#?\right)',
+      r'insert:\max\left(#0,#?\right)',
+      r'insert:\gcd\left(#0,#?\right)',
+      r'insert:\arg\left(#0\right)',
+      r'insert:\Re\left(#0\right)',
+      r'insert:\Im\left(#0\right)',
+    ]);
+    expect(find.byTooltip(r'\det'), findsNothing);
+  });
+
   for (final width in [320.0, 390.0]) {
     testWidgets(
       'Latin QWERTY shows all letters at $width with persistent Shift and pinned navigation',
@@ -521,7 +553,7 @@ void main() {
           'insert:3',
           'insert:7',
           'insert:Q',
-          r'insert:\Alpha',
+          'insert:A',
           'insert:q',
         ]);
         expect(tester.getRect(find.byTooltip('光标右移')), navigation);
@@ -530,6 +562,76 @@ void main() {
       },
     );
   }
+
+  testWidgets('shifted Greek keys insert supported uppercase forms', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    await _pumpKeyboard(tester, commands);
+    await _selectCategory(tester, '希腊字母');
+    await tester.tap(find.byKey(const ValueKey('math-keyboard-shift')));
+    await tester.pump();
+    const names = [
+      'Alpha',
+      'Beta',
+      'Gamma',
+      'Delta',
+      'Epsilon',
+      'Zeta',
+      'Eta',
+      'Theta',
+      'Iota',
+      'Kappa',
+      'Lambda',
+      'Mu',
+      'Nu',
+      'Xi',
+      'Omicron',
+      'Pi',
+      'Rho',
+      'Sigma',
+      'Tau',
+      'Upsilon',
+      'Phi',
+      'Chi',
+      'Psi',
+      'Omega',
+    ];
+    const values = [
+      'A',
+      'B',
+      r'\Gamma',
+      r'\Delta',
+      'E',
+      'Z',
+      'H',
+      r'\Theta',
+      'I',
+      'K',
+      r'\Lambda',
+      'M',
+      'N',
+      r'\Xi',
+      'O',
+      r'\Pi',
+      'P',
+      r'\Sigma',
+      'T',
+      r'\Upsilon',
+      r'\Phi',
+      'X',
+      r'\Psi',
+      r'\Omega',
+    ];
+    for (var index = 0; index < names.length; index++) {
+      if (index == 12) {
+        await tester.drag(find.byTooltip('Alpha'), const Offset(-100, 0));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byTooltip(names[index]));
+    }
+    expect(commands, [for (final value in values) 'insert:$value']);
+  });
 
   testWidgets(
     'Greek page swipes preserve Shift slots and reset on category changes',
@@ -580,8 +682,20 @@ void main() {
       await tester.tap(find.byTooltip('nu'));
       expect(commands, [
         for (final name in secondPage) 'insert:\\$name',
-        for (final name in secondPage)
-          'insert:\\${name[0].toUpperCase()}${name.substring(1)}',
+        ...[
+          'N',
+          r'\Xi',
+          'O',
+          r'\Pi',
+          'P',
+          r'\Sigma',
+          'T',
+          r'\Upsilon',
+          r'\Phi',
+          'X',
+          r'\Psi',
+          r'\Omega',
+        ].map((value) => 'insert:$value'),
         r'insert:\nu',
       ]);
       await tester.tap(shift);
@@ -593,7 +707,7 @@ void main() {
       await tester.tap(find.byTooltip('Alpha'));
       expect(commands.sublist(commands.length - 2), [
         r'insert:\varkappa',
-        r'insert:\Alpha',
+        'insert:A',
       ]);
       expect(tester.takeException(), isNull);
     },
@@ -690,7 +804,7 @@ void main() {
         ),
       );
       await tester.tap(find.byTooltip('Alpha'));
-      expect(commands.last, r'insert:\Alpha');
+      expect(commands.last, 'insert:A');
       await tester.drag(find.byTooltip('Alpha'), const Offset(0, 200));
       await tester.pumpAndSettle();
       expect(tester.getRect(seven), before);
@@ -889,6 +1003,98 @@ void main() {
     final shortKeyHeight = tester.getSize(find.byTooltip('7')).height;
     expect(shortKeyHeight, lessThan(tallKeyHeight));
     expect(shortKeyHeight, greaterThanOrEqualTo(24));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('navigation and apply actions share one compact icon row', (
+    tester,
+  ) async {
+    await _pumpKeyboard(tester, [], width: 320, height: 300);
+
+    final toolbar = [
+      '光标左移',
+      '光标右移',
+      '光标上移 / 切换上层',
+      '光标下移 / 切换下层',
+      '退出当前结构',
+      '撤销',
+      '重做',
+      '丢弃未提交更改',
+      '收起数学键盘',
+      '绘图',
+    ].map((label) => tester.getRect(find.byTooltip(label))).toList();
+
+    expect(toolbar.map((rect) => rect.center.dy).toSet(), hasLength(1));
+    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
+    expect(find.text('绘图'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('all toolbar actions fit at a 390px phone width', (tester) async {
+    tester.view.physicalSize = const Size(390, 920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await _pumpKeyboard(tester, [], width: 390, height: 300);
+
+    final actions = [
+      '光标左移',
+      '光标右移',
+      '光标上移 / 切换上层',
+      '光标下移 / 切换下层',
+      '退出当前结构',
+      '撤销',
+      '重做',
+      '丢弃未提交更改',
+      '收起数学键盘',
+      '绘图',
+    ];
+    final keyboard = tester.getRect(find.byType(MathKeyboard));
+    for (final label in actions) {
+      final finder = find.byTooltip(label);
+      expect(finder.hitTestable(), findsOneWidget, reason: label);
+      final rect = tester.getRect(finder);
+      expect(rect.width, greaterThanOrEqualTo(36), reason: label);
+      expect(rect.height, greaterThanOrEqualTo(36), reason: label);
+      expect(rect.left, greaterThanOrEqualTo(keyboard.left), reason: label);
+      expect(rect.right, lessThanOrEqualTo(keyboard.right), reason: label);
+    }
+    final left = tester.getRect(find.byTooltip('光标左移'));
+    final right = tester.getRect(find.byTooltip('光标右移'));
+    expect(right.left - left.right, closeTo(2, 0.1));
+    final cancel = tester.getRect(find.byTooltip('丢弃未提交更改'));
+    final apply = tester.getRect(find.byTooltip('绘图'));
+    final hide = tester.getRect(find.byTooltip('收起数学键盘'));
+    expect(apply.left - cancel.right, closeTo(2, 0.1));
+    expect(hide.left, greaterThan(apply.right));
+    expect(keyboard.right - hide.right, closeTo(1, 0.1));
+    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancel, keyboard hide, and apply are separate actions', (
+    tester,
+  ) async {
+    var cancelled = 0;
+    var hidden = 0;
+    var applied = 0;
+    await _pumpKeyboard(
+      tester,
+      [],
+      width: 390,
+      onCancel: () => cancelled++,
+      onDismiss: () => hidden++,
+      onPlot: () => applied++,
+    );
+
+    await tester.tap(find.byTooltip('丢弃未提交更改'));
+    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.tap(find.byTooltip('绘图'));
+
+    expect(cancelled, 1);
+    expect(hidden, 1);
+    expect(applied, 1);
     expect(tester.takeException(), isNull);
   });
 }

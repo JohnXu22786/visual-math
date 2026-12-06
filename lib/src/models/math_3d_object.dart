@@ -23,15 +23,73 @@ class Point3D {
     final dx = x - other.x;
     final dy = y - other.y;
     final dz = z - other.z;
-    return dart_math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (dx.isNaN || dy.isNaN || dz.isNaN) return double.nan;
+    if (dx.isInfinite || dy.isInfinite || dz.isInfinite) {
+      return double.infinity;
+    }
+
+    final scale = dart_math.max(dx.abs(), dart_math.max(dy.abs(), dz.abs()));
+    if (scale == 0) return 0;
+
+    final sx = dx / scale;
+    final sy = dy / scale;
+    final sz = dz / scale;
+    return scale * dart_math.sqrt(sx * sx + sy * sy + sz * sz);
   }
 
   /// Midpoint between this and another point.
-  Point3D midpoint(Point3D other) =>
-      Point3D((x + other.x) / 2, (y + other.y) / 2, (z + other.z) / 2);
+  Point3D midpoint(Point3D other) {
+    double middle(double a, double b) {
+      final sum = a + b;
+      return sum.isInfinite && a.isFinite && b.isFinite
+          ? a / 2 + b / 2
+          : sum / 2;
+    }
+
+    return Point3D(middle(x, other.x), middle(y, other.y), middle(z, other.z));
+  }
 
   /// Convert to a position vector (from origin).
   Vector3D toVector() => Vector3D(x, y, z);
+
+  /// Return the unit direction from this point to [other].
+  ///
+  /// Scaling the coordinates before subtracting keeps finite endpoints from
+  /// overflowing when their difference is larger than the largest double.
+  Vector3D directionTo(Point3D other) {
+    if (![
+      x,
+      y,
+      z,
+      other.x,
+      other.y,
+      other.z,
+    ].every((value) => value.isFinite)) {
+      return Vector3D.zero;
+    }
+    final dx = other.x - x;
+    final dy = other.y - y;
+    final dz = other.z - z;
+    if (dx.isFinite && dy.isFinite && dz.isFinite) {
+      return Vector3D(dx, dy, dz).normalized();
+    }
+
+    final scale = <double>[
+      x.abs(),
+      y.abs(),
+      z.abs(),
+      other.x.abs(),
+      other.y.abs(),
+      other.z.abs(),
+    ].reduce(dart_math.max);
+    if (scale == 0) return Vector3D.zero;
+
+    return Vector3D(
+      other.x / scale - x / scale,
+      other.y / scale - y / scale,
+      other.z / scale - z / scale,
+    ).normalized();
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -65,14 +123,42 @@ class Vector3D {
   static const unitZ = Vector3D(0, 0, 1);
 
   /// Magnitude (length) of this vector.
-  double get magnitude => dart_math.sqrt(x * x + y * y + z * z);
+  double get magnitude {
+    if (x.isNaN || y.isNaN || z.isNaN) return double.nan;
+    if (x.isInfinite || y.isInfinite || z.isInfinite) return double.infinity;
+
+    final scale = dart_math.max(x.abs(), dart_math.max(y.abs(), z.abs()));
+    if (scale == 0) return 0;
+
+    final sx = x / scale;
+    final sy = y / scale;
+    final sz = z / scale;
+    return scale * dart_math.sqrt(sx * sx + sy * sy + sz * sz);
+  }
 
   /// Returns a unit vector in the same direction.
   /// Returns zero vector if magnitude is zero.
   Vector3D normalized() {
-    final mag = magnitude;
-    if (mag < 1e-15) return Vector3D.zero;
-    return Vector3D(x / mag, y / mag, z / mag);
+    final scale = dart_math.max(x.abs(), dart_math.max(y.abs(), z.abs()));
+    if (scale == 0) return Vector3D.zero;
+    if (scale.isInfinite) {
+      // Infinite components dominate finite ones. Preserve the signs of the
+      // infinite components, then normalize that direction without inf / inf.
+      final sx = x.isInfinite ? x.sign : 0.0;
+      final sy = y.isInfinite ? y.sign : 0.0;
+      final sz = z.isInfinite ? z.sign : 0.0;
+      final mag = dart_math.sqrt(sx * sx + sy * sy + sz * sz);
+      return Vector3D(sx / mag, sy / mag, sz / mag);
+    }
+    if (scale.isNaN) {
+      final mag = magnitude;
+      return Vector3D(x / mag, y / mag, z / mag);
+    }
+    final sx = x / scale;
+    final sy = y / scale;
+    final sz = z / scale;
+    final mag = dart_math.sqrt(sx * sx + sy * sy + sz * sz);
+    return Vector3D(sx / mag, sy / mag, sz / mag);
   }
 
   /// Dot product with another vector.
@@ -157,6 +243,15 @@ enum Line3DKind { segment, line, ray }
 class Object3D {
   final Object3DType type;
 
+  /// Stable identity used by portable documents and scene relationships.
+  final String documentId;
+
+  /// Active formula row that owns and can redraw this plot.
+  final String? formulaRowId;
+
+  /// Source row saved with a plot whose original binding no longer exists.
+  final String? detachedFormulaRowId;
+
   // Point fields
   final Point3D? _point;
   Point3D get point => _point ?? Point3D.origin;
@@ -215,6 +310,9 @@ class Object3D {
 
   const Object3D._({
     required this.type,
+    this.documentId = '',
+    this.formulaRowId,
+    this.detachedFormulaRowId,
     this.lineKind = Line3DKind.segment,
     Point3D? point,
     Point3D? pointA,
@@ -255,6 +353,9 @@ class Object3D {
 
   /// Preserve geometry and appearance when naming or moving an object.
   Object3D copyWith({
+    String? documentId,
+    String? formulaRowId,
+    String? detachedFormulaRowId,
     Point3D? point,
     String? label,
     int? color,
@@ -262,8 +363,16 @@ class Object3D {
     double? edgeWidth,
     bool? showEdges,
     bool? visible,
+    bool? transformOrigin,
   }) => Object3D._(
     type: type,
+    documentId: documentId ?? this.documentId,
+    formulaRowId:
+        formulaRowId ??
+        (detachedFormulaRowId == null ? this.formulaRowId : null),
+    detachedFormulaRowId: formulaRowId == null
+        ? detachedFormulaRowId ?? this.detachedFormulaRowId
+        : null,
     lineKind: lineKind,
     point: point ?? _point,
     pointA: _pointA,
@@ -287,7 +396,7 @@ class Object3D {
         : edgeWidth.clamp(0, maxSolidEdgeWidth).toDouble(),
     showEdges: showEdges ?? this.showEdges,
     label: label ?? this.label,
-    transformOrigin: transformOrigin,
+    transformOrigin: transformOrigin ?? this.transformOrigin,
     visible: visible ?? this.visible,
     isTextAnnotation: isTextAnnotation,
   );
@@ -295,6 +404,9 @@ class Object3D {
   /// Copy this object with independent, unmodifiable geometry collections.
   Object3D immutableCopy() => Object3D._(
     type: type,
+    documentId: documentId,
+    formulaRowId: formulaRowId,
+    detachedFormulaRowId: detachedFormulaRowId,
     lineKind: lineKind,
     point: _point,
     pointA: _pointA,
@@ -602,6 +714,7 @@ class SurfaceMesh {
   /// Samples [f] on a [gridX] × [gridY] grid spanning
   /// [xMin]..[xMax] × [yMin]..[yMax].
   /// Returns a triangulated mesh with vertex normals.
+  /// Bounds must be finite and increasing, with finite spans.
   static SurfaceMesh fromFunction({
     required double xMin,
     required double xMax,
@@ -616,8 +729,12 @@ class SurfaceMesh {
     }
     if (![xMin, xMax, yMin, yMax].every((value) => value.isFinite) ||
         xMin >= xMax ||
-        yMin >= yMax) {
-      throw ArgumentError('mesh bounds must be finite and increasing');
+        yMin >= yMax ||
+        !(xMax - xMin).isFinite ||
+        !(yMax - yMin).isFinite) {
+      throw ArgumentError(
+        'mesh bounds must be finite, increasing, and have finite spans',
+      );
     }
 
     final cols = gridX + 1;
@@ -628,14 +745,16 @@ class SurfaceMesh {
 
     final stepX = (xMax - xMin) / gridX;
     final stepY = (yMax - yMin) / gridY;
+    double xAt(int ix) => ix == gridX ? xMax : xMin + ix * stepX;
+    double yAt(int iy) => iy == gridY ? yMax : yMin + iy * stepY;
 
     // Evaluate f at each grid point
     final zValues = <List<double?>>[];
     for (int ix = 0; ix < cols; ix++) {
       final row = <double?>[];
       for (int iy = 0; iy < rows; iy++) {
-        final x = xMin + ix * stepX;
-        final y = yMin + iy * stepY;
+        final x = xAt(ix);
+        final y = yAt(iy);
         try {
           final z = f(x, y);
           row.add(z.isFinite ? z : null);
@@ -656,8 +775,8 @@ class SurfaceMesh {
       for (int ix = 0; ix < cols; ix++) {
         final z = zValues[ix][iy];
         if (z == null) continue;
-        final x = xMin + ix * stepX;
-        final y = yMin + iy * stepY;
+        final x = xAt(ix);
+        final y = yAt(iy);
         gridVertexIndices[ix][iy] = vertices.length;
         vertices.add(Point3D(x, y, z));
       }
@@ -694,7 +813,28 @@ class SurfaceMesh {
       final p2 = vertices[indices[i + 2]];
       final e1 = p1 - p0;
       final e2 = p2 - p0;
-      faceNormals.add(e1.cross(e2).normalized());
+      final edgesAreFinite =
+          e1.x.isFinite &&
+          e1.y.isFinite &&
+          e1.z.isFinite &&
+          e2.x.isFinite &&
+          e2.y.isFinite &&
+          e2.z.isFinite;
+      if (!edgesAreFinite) {
+        final halfE1 = Vector3D(
+          _halfDifference(p1.x, p0.x),
+          _halfDifference(p1.y, p0.y),
+          _halfDifference(p1.z, p0.z),
+        );
+        final halfE2 = Vector3D(
+          _halfDifference(p2.x, p0.x),
+          _halfDifference(p2.y, p0.y),
+          _halfDifference(p2.z, p0.z),
+        );
+        faceNormals.add(_normalizedCross(halfE1, halfE2));
+        continue;
+      }
+      faceNormals.add(_normalizedCross(e1, e2));
     }
 
     final vertexNormals = List<Vector3D>.filled(vertices.length, Vector3D.zero);
@@ -734,4 +874,26 @@ class SurfaceMesh {
       boundingBoxMax: Point3D(maxX, maxY, maxZ),
     );
   }
+}
+
+double _halfDifference(double to, double from) {
+  final difference = to - from;
+  if (difference.isFinite) {
+    final half = difference / 2;
+    return half == 0 && difference != 0 ? difference : half;
+  }
+  return to / 2 - from / 2;
+}
+
+Vector3D _normalizedCross(Vector3D first, Vector3D second) {
+  final rawNormal = first.cross(second);
+  final rawNormalIsFinite =
+      rawNormal.x.isFinite && rawNormal.y.isFinite && rawNormal.z.isFinite;
+  final rawNormalIsNonzero =
+      rawNormal.x != 0 || rawNormal.y != 0 || rawNormal.z != 0;
+  // Keep the original cross-product precision when it is representable.
+  // Scale the edges only as a fallback for overflow or complete underflow.
+  return rawNormalIsFinite && rawNormalIsNonzero
+      ? rawNormal.normalized()
+      : first.normalized().cross(second.normalized()).normalized();
 }
