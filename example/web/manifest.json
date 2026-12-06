@@ -1,8 +1,16 @@
 {
-  "name": "visual_math",
-  "short_name": "visual_math",
+  "name": "Visual Math",
+  "short_name": "Visual Math",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#3f51b5"
+  "theme_color": "#3043D5",
+  "icons": [
+    {
+      "src": "icons/Icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

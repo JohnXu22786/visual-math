@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -32,6 +33,9 @@ class MathFormulaField extends StatefulWidget {
   final String Function(String sourceText)? labelResolver;
   final Widget Function(BuildContext context, String message)? errorBuilder;
   final bool allowModeSwitch;
+
+  /// Whether to show the math-mode switch while mathematical input is active.
+  final bool showModeSwitch;
   final VoidCallback? onRevert;
   final VoidCallback? onReadyChanged;
   final VoidCallback? onCaretChanged;
@@ -67,6 +71,7 @@ class MathFormulaField extends StatefulWidget {
     this.errorBuilder,
     this.showWebView = true,
     this.allowModeSwitch = true,
+    this.showModeSwitch = true,
     this.onRevert,
     this.onReadyChanged,
     this.onCaretChanged,
@@ -85,6 +90,8 @@ class MathFormulaField extends StatefulWidget {
 
 class MathFormulaFieldState extends State<MathFormulaField>
     with AutomaticKeepAliveClientMixin {
+  static const Duration _initialLoadTimeout = Duration(seconds: 10);
+
   // The math container adds a one-pixel border on both sides; keep the full
   // row at the same 48dp height as the source TextField.
   static const double _formulaInputHeight = 46;
@@ -107,6 +114,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   bool _openPauseConfirmed = false;
   int? _resumingOpenToken;
   bool _ready = false;
+  bool _initializing = false;
   bool _sourceReady = false;
   (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
@@ -129,6 +137,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   String _lastSource = '';
   late TextSelection _lastSelection;
   int? _preferredVerticalColumn;
+  Timer? _loadTimer;
   String? _failure;
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
   ColorScheme? _colorScheme;
@@ -138,12 +147,17 @@ class MathFormulaFieldState extends State<MathFormulaField>
   String get location => _location;
   int get revision => _revision;
   int get nativeGeneration => _webGeneration;
-  bool get _usesFallback => !widget.showWebView || !MathFormulaField.supported;
+  bool get _usesFallback =>
+      !widget.showWebView || !MathFormulaField.supported || _failure != null;
   bool get _sourceImportUnconfirmed =>
       _unconfirmedSourceImport == (_webGeneration, _revision);
   bool get ready =>
-      (_sourceReady && !_sourceImportUnconfirmed && _failure == null) ||
+      (_sourceReady &&
+          !_sourceImportUnconfirmed &&
+          !_initializing &&
+          _failure == null) ||
       _usesFallback;
+  bool get failed => _failure != null;
   bool get supportsStructuralNavigation => !_usesFallback;
   bool get supportsStructuredEditing => !_usesFallback;
   bool get hasLoadedNativeEditor => _ready && !_usesFallback;
@@ -183,8 +197,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
-  Future<void> _syncTheme() {
-    if (!_ready) return Future.value();
+  Future<void> _syncTheme({bool duringInitialization = false}) {
+    if (_failure != null || (!_ready && !duringInitialization)) {
+      return Future.value();
+    }
     final colors = _colorScheme!;
     String css(Color color) =>
         '#${color.toARGB32().toRadixString(16).substring(2)}';
@@ -202,6 +218,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.showWebView != widget.showWebView) {
       _webGeneration++;
+      _initializing = false;
       _invalidateStaleNativeClipboardCaptures();
       _retireQueuedNativeReply();
       _openPauseConfirmed = false;
@@ -243,7 +260,18 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _lastSelection = controller.selection;
     if (textChanged) {
       _lastSource = controller.text;
-      if (_usesFallback) setState(() {});
+      final retryNativeImport =
+          _failure != null &&
+          widget.showWebView &&
+          _ready &&
+          _queuedNativeReply == null;
+      if (_usesFallback || retryNativeImport) {
+        setState(() {
+          if (retryNativeImport) {
+            _unconfirmedSourceImport = (_webGeneration, _revision + 1);
+          }
+        });
+      }
       _revision++;
       _sequence = -1;
       _invalidateStaleNativeClipboardCaptures();
@@ -252,7 +280,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
         _fallbackUndo.clear();
         _fallbackRedo.clear();
       }
-      unawaited(_syncSource());
+      unawaited(_syncSource(recovering: retryNativeImport));
     }
     if (selectionChanged && !_applyingFallbackNavigation) {
       _preferredVerticalColumn = null;
@@ -283,6 +311,57 @@ class MathFormulaFieldState extends State<MathFormulaField>
     if (!mounted || generation != _webGeneration || _usesFallback) return;
     setState(() => _failure = _label('公式编辑器加载失败，可切换到源码继续编辑。'));
     widget.onReadyChanged?.call();
+  }
+
+  void _markFailed(int generation) {
+    if (!mounted || generation != _webGeneration || _failure != null) return;
+    _loadTimer?.cancel();
+    _ready = false;
+    _sourceReady = false;
+    _initializing = false;
+    _reportNativeBridgeFailure(generation);
+  }
+
+  Future<void> _markReady(int generation) async {
+    if (!mounted ||
+        generation != _webGeneration ||
+        _failure != null ||
+        _ready ||
+        _initializing) {
+      return;
+    }
+    _initializing = true;
+    _ready = true;
+    var notifyReady = false;
+    try {
+      final controller = _web;
+      if (controller != null && _openInputPauses.isNotEmpty) {
+        unawaited(
+          _enqueue(() async {
+            if (_openInputPauses.isNotEmpty) {
+              await controller
+                  .evaluateJavascript(source: _pauseNativeInputScript())
+                  .timeout(_openBridgeTimeout);
+            }
+          }, reportFailure: false),
+        );
+      }
+      await _syncSource();
+      if (!mounted || generation != _webGeneration || _failure != null) return;
+      await _syncTheme();
+      if (mounted && generation == _webGeneration && _failure == null) {
+        _loadTimer?.cancel();
+        setState(() {});
+        notifyReady = true;
+      }
+    } catch (_) {
+      _markFailed(generation);
+    } finally {
+      if (generation == _webGeneration) {
+        _initializing = false;
+        if (notifyReady) widget.onReadyChanged?.call();
+      }
+    }
   }
 
   Future<dynamic> _evaluateQueuedJavascript({
@@ -347,7 +426,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final version = _revision;
     final generation = _webGeneration;
     return _enqueue(() async {
-      if (_usesFallback || !_ready || version != _revision) return;
+      if ((!recovering && _usesFallback) || !_ready || version != _revision)
+        return;
       final dynamic result;
       try {
         result = await _evaluateQueuedJavascript(
@@ -393,16 +473,20 @@ class MathFormulaFieldState extends State<MathFormulaField>
         revision == _revision &&
         _sourceImportUnconfirmed;
     Future<void> reconcile() async {
-      await _readSnapshot(
-        'window.stroomMath.snapshot()',
-        reportFailure: false,
-        canReadForOpen: stillUnconfirmed,
-      );
+      if (!mayRetry) _reportNativeBridgeFailure(generation);
+      try {
+        await _readSnapshot(
+          'window.stroomMath.snapshot()',
+          reportFailure: false,
+          canReadForOpen: stillUnconfirmed,
+        ).timeout(_openSnapshotTimeout);
+      } on TimeoutException {
+        // A native command ahead of this snapshot may still be stalled. The
+        // source editor remains usable while the late reply is reconciled.
+      }
       if (!stillUnconfirmed()) return;
       if (mayRetry) {
         await _syncSource(recovering: true);
-      } else {
-        _reportNativeBridgeFailure(generation);
       }
     }
 
@@ -1294,15 +1378,23 @@ class MathFormulaFieldState extends State<MathFormulaField>
   /// Rejects pending native messages before the workspace replaces this row.
   void invalidateNativeBridge() {
     _webGeneration++;
+    _initializing = false;
     _invalidateStaleNativeClipboardCaptures();
     _retireQueuedNativeReply();
     _openInputPauses.clear();
     _notifyOpenInputResumed();
   }
 
+  Future<void> switchToSourceMode() async {
+    if (!widget.mathematical) return;
+    await _toggle();
+  }
+
   @override
   void dispose() {
     _webGeneration++;
+    _loadTimer?.cancel();
+    _initializing = false;
     _invalidateStaleNativeClipboardCaptures();
     _retireQueuedNativeReply();
     _notifyOpenInputResumed();
@@ -1318,7 +1410,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final mathematicalMode = widget.mathematical;
     final usesFallback = _usesFallback;
     final generation = _webGeneration;
-    final toggle = !widget.allowModeSwitch
+    final toggle = !widget.allowModeSwitch || !widget.showModeSwitch
         ? const SizedBox.shrink()
         : IconButton(
             icon: Icon(
@@ -1355,23 +1447,36 @@ class MathFormulaFieldState extends State<MathFormulaField>
                 Expanded(
                   child: SizedBox(
                     height: _formulaInputHeight,
-                    child: !widget.showWebView || !MathFormulaField.supported
+                    child:
+                        !widget.showWebView ||
+                            !MathFormulaField.supported ||
+                            _failure != null
                         ? GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: activate,
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Math.tex(
-                                  widget.controller.text.isEmpty
-                                      ? r'\square'
-                                      : widget.controller.text,
-                                  textStyle: TextStyle(
-                                    fontSize: 18,
-                                    color: cs.onSurface,
+                            child: ScrollConfiguration(
+                              behavior: ScrollConfiguration.of(context)
+                                  .copyWith(
+                                    dragDevices: {
+                                      PointerDeviceKind.touch,
+                                      PointerDeviceKind.mouse,
+                                      PointerDeviceKind.trackpad,
+                                    },
                                   ),
-                                  onErrorFallback: (_) => Text(widget.label),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Math.tex(
+                                    widget.controller.text.isEmpty
+                                        ? r'\square'
+                                        : widget.controller.text,
+                                    textStyle: TextStyle(
+                                      fontSize: 18,
+                                      color: cs.onSurface,
+                                    ),
+                                    onErrorFallback: (_) => Text(widget.label),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1390,6 +1495,13 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                   if (!mounted || generation != _webGeneration)
                                     return;
                                   _web = controller;
+                                  _loadTimer?.cancel();
+                                  _loadTimer = Timer(_initialLoadTimeout, () {
+                                    if (generation == _webGeneration &&
+                                        (!_sourceReady || _initializing)) {
+                                      _markFailed(generation);
+                                    }
+                                  });
                                   controller.addJavaScriptHandler(
                                     handlerName: 'StroomMathEditor',
                                     callback: (args) {
@@ -1402,6 +1514,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                         args[0] as Map,
                                       );
                                       acceptSnapshot(message);
+                                      if (message['type'] == 'ready') {
+                                        unawaited(_markReady(generation));
+                                      }
                                       if (message['revision'] == _revision &&
                                           message['type'] ==
                                               'native-input-settled' &&
@@ -1458,45 +1573,12 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                     },
                                   );
                                 },
-                                onLoadStop: (controller, _) async {
-                                  if (!mounted || generation != _webGeneration)
-                                    return;
-                                  _ready = true;
-                                  if (_openInputPauses.isNotEmpty) {
-                                    // Queue both scripts before yielding so
-                                    // Open reads wait for the source import.
-                                    unawaited(
-                                      _enqueue(() async {
-                                        if (_openInputPauses.isNotEmpty) {
-                                          await controller
-                                              .evaluateJavascript(
-                                                source:
-                                                    _pauseNativeInputScript(),
-                                              )
-                                              .timeout(_openBridgeTimeout);
-                                        }
-                                      }, reportFailure: false),
-                                    );
-                                  }
-                                  await _syncSource();
-                                  if (!mounted || generation != _webGeneration)
-                                    return;
-                                  await _syncTheme();
-                                  if (mounted && generation == _webGeneration) {
-                                    setState(() {});
-                                    widget.onReadyChanged?.call();
-                                  }
-                                },
+                                onLoadStop: (_, _) {},
                                 onReceivedError: (_, request, error) {
                                   if (request.isForMainFrame == true &&
                                       mounted &&
                                       generation == _webGeneration) {
-                                    setState(
-                                      () => _failure = _label(
-                                        '公式编辑器加载失败，可切换到源码继续编辑。',
-                                      ),
-                                    );
-                                    widget.onReadyChanged?.call();
+                                    _markFailed(generation);
                                   }
                                 },
                               ),

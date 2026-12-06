@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart' hide Viewport;
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
@@ -8,6 +10,7 @@ import 'package:visual_math/visual_math.dart';
 Widget _buildTestApp({
   String? initialExpression,
   MathDrawingController? controller,
+  MathWorkspaceOptions options = const MathWorkspaceOptions(),
 }) {
   return MaterialApp(
     home: MathDrawingPage(
@@ -15,6 +18,7 @@ Widget _buildTestApp({
       controller: controller,
       initialMathematicalMode: false,
       initialShowWebView: false,
+      options: options,
     ),
     localizationsDelegates: const [
       DefaultMaterialLocalizations.delegate,
@@ -22,6 +26,84 @@ Widget _buildTestApp({
     ],
   );
 }
+
+Future<void> _chooseFormulaAction(
+  WidgetTester tester,
+  int rowIndex,
+  String action,
+) async {
+  await tester.ensureVisible(find.byTooltip('公式操作').at(rowIndex));
+  await tester.tap(find.byTooltip('公式操作').at(rowIndex));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(action).last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _switchToSourceMode(
+  WidgetTester tester, {
+  int rowIndex = 0,
+}) async {
+  final toggle = find.byTooltip('切换到系统键盘 / LaTeX 源码');
+  if (toggle.evaluate().isNotEmpty) {
+    await tester.tap(toggle.at(rowIndex));
+  } else {
+    await _chooseFormulaAction(tester, rowIndex, '切换到 LaTeX 输入');
+  }
+  await tester.pumpAndSettle();
+}
+
+Future<void> _plotWithKeyboard(WidgetTester tester, int rowIndex) async {
+  final apply = find.byTooltip('绘制');
+  if (apply.evaluate().isEmpty) {
+    await tester.ensureVisible(find.byTooltip('公式操作').at(rowIndex));
+    await tester.tap(find.byTooltip('公式操作').at(rowIndex));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开数学键盘'));
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(apply);
+  await tester.tap(apply);
+  await tester.pumpAndSettle();
+  final hide = find.byTooltip('收起数学键盘');
+  if (hide.evaluate().isNotEmpty) {
+    await tester.tap(hide);
+    await tester.pumpAndSettle();
+  }
+  await tester.tap(find.byTooltip('公式操作').at(rowIndex));
+  await tester.pumpAndSettle();
+  final sourceMode = find.text('切换到 LaTeX 输入');
+  if (sourceMode.evaluate().isNotEmpty) {
+    await tester.tap(sourceMode);
+    await tester.pumpAndSettle();
+  }
+}
+
+Widget _testDeleteActions(
+  BuildContext context,
+  Widget defaultContent,
+  MathWorkspaceRegionActions actions,
+) => SizedBox(
+  width: MediaQuery.sizeOf(context).width,
+  child: Stack(
+    children: [
+      defaultContent,
+      Positioned(
+        top: 0,
+        right: 0,
+        child: Wrap(
+          children: [
+            for (var index = 0; index < actions.formulaCount; index++)
+              IconButton(
+                tooltip: '测试删除公式 ${index + 1}',
+                onPressed: () => actions.removeFormula(index),
+                icon: const Icon(Icons.delete),
+              ),
+          ],
+        ),
+      ),
+    ],
+  ),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -47,6 +129,30 @@ void main() {
       await tester.pump();
       expect(find.byType(TextField), findsNWidgets(2));
     });
+
+    testWidgets('canvas overflow menu identifies its area action', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_buildTestApp());
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).first, 'x^2');
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+
+      final menu = find.byTooltip('更多画布工具与定积分面积');
+      expect(menu, findsOneWidget);
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('定积分与面积'), findsOneWidget);
+      await tester.tap(find.text('定积分与面积'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('MathDrawingPage - adjustable parameters', () {
@@ -63,7 +169,7 @@ void main() {
         await tester.tap(find.byTooltip('添加公式'));
         await tester.pump();
         await tester.enterText(find.byType(TextField).at(1), '2*A*x');
-        await tester.tap(find.byTooltip('绘制').first);
+        await _plotWithKeyboard(tester, 1);
         await tester.pumpAndSettle();
         expect(controls(tester).parameters.keys, ['A']);
         final original = canvas(tester).curvePoints;
@@ -97,14 +203,14 @@ void main() {
           _buildTestApp(initialExpression: 'A*x', controller: controller),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         controls(tester)
             .onChanged('A', controls(tester).parameters['A']!.withValue(2));
         await tester.pump();
         await tester.tap(find.text('3D'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         final canvas3d = tester.state<MathCanvas3DState>(
           find.byType(MathCanvas3D),
@@ -153,7 +259,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '(1/(A-1), t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -167,7 +273,7 @@ void main() {
       expect(plot().vertices.last.x, closeTo(1, 1e-8));
       await tester.enterText(find.byType(TextField), '(1/A, t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final id = plot().documentId;
       controls(tester)
@@ -190,11 +296,11 @@ void main() {
         _buildTestApp(initialExpression: 'A*x', controller: controller),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -279,7 +385,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), 'A*x+B');
         await tester.pump();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         controller.setParameters({'A': MathParameter(value: 2)});
         await tester.pumpAndSettle();
@@ -308,7 +414,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'X*x+a');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -351,7 +457,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '(T*t, a*t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -375,11 +481,11 @@ void main() {
       (tester) async {
         await tester.pumpWidget(_buildTestApp(initialExpression: 'x+y'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         await tester.tap(find.text('3D'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         expect(find.byType(MathParameterControls), findsNothing);
         expect(tester.takeException(), isNull);
@@ -391,7 +497,7 @@ void main() {
       (tester) async {
         await tester.pumpWidget(_buildTestApp(initialExpression: 'A*x'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         controls(tester).onChanged(
           'A',
@@ -401,7 +507,7 @@ void main() {
         await tester.pump();
         await tester.enterText(find.byType(TextField), 'A*x+2');
         await tester.pump();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         final parameter = controls(tester).parameters['A']!;
         expect(
@@ -411,11 +517,11 @@ void main() {
         final point = canvas(tester).curvePoints.first;
         expect(point['y'], closeTo(2.5 * point['x']! + 2, 1e-9));
 
-        await tester.tap(find.byTooltip('隐藏公式'));
+        await _chooseFormulaAction(tester, 0, '隐藏公式');
         await tester.pumpAndSettle();
         expect(find.byType(MathParameterControls), findsNothing);
         expect(canvas(tester).curvePoints, isEmpty);
-        await tester.tap(find.byTooltip('显示公式'));
+        await _chooseFormulaAction(tester, 0, '显示公式');
         await tester.pumpAndSettle();
         expect(controls(tester).parameters['A']!.value, 2.5);
         expect(controls(tester).parameters['A']!.step, 0.25);
@@ -430,7 +536,7 @@ void main() {
           _buildTestApp(initialExpression: r'x^2+y^2=A+0*e+0*\pi'),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         expect(controls(tester).parameters.keys, ['A']);
         final before = canvas(tester).curvePoints
@@ -450,6 +556,129 @@ void main() {
   });
 
   group('MathDrawingPage - formula input', () {
+    testWidgets('math mode switch is present only while its keyboard is open', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MathDrawingPage(
+            initialShowWebView: false,
+            initialMathematicalMode: true,
+          ),
+        ),
+      );
+      expect(find.byTooltip('切换到 LaTeX 源码输入'), findsNothing);
+
+      await tester.tap(find.byType(MathFormulaField).first);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('切换到 LaTeX 源码输入'), findsOneWidget);
+
+      await tester.ensureVisible(find.byTooltip('收起数学键盘'));
+      await tester.tap(find.byTooltip('收起数学键盘'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('切换到 LaTeX 源码输入'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('source mode can reopen the math keyboard from row actions', (
+      tester,
+    ) async {
+      var systemKeyboardDismissed = false;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.textInput, (
+        call,
+      ) async {
+        if (call.method == 'TextInput.hide') systemKeyboardDismissed = true;
+        return null;
+      });
+      addTearDown(
+        () =>
+            messenger.setMockMethodCallHandler(SystemChannels.textInput, null),
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MathDrawingPage(
+            initialShowWebView: false,
+            initialMathematicalMode: false,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byTooltip('切换到数学键盘'), findsNothing);
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开数学键盘'));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('切换到 LaTeX 源码输入'), findsOneWidget);
+      expect(systemKeyboardDismissed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('math mode without a keyboard can switch back to source', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MathDrawingPage(
+            initialShowWebView: false,
+            initialMathematicalMode: true,
+            options: MathWorkspaceOptions(showKeyboard: false),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byTooltip('切换到 LaTeX 源码输入'), findsNothing);
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换到 LaTeX 输入'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      expect(find.text('打开数学键盘'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('keyboard cancel reverts draft and hide preserves it', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      final editedExpressions = <String>[];
+      controller.onFormulaEdited = (_, expression) =>
+          editedExpressions.add(expression);
+      await tester.pumpWidget(_buildTestApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).first, 'x^2');
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'x^3');
+      await tester.pump();
+      expect(controller.formulas.single.rawExpression, 'x^3');
+      await _chooseFormulaAction(tester, 0, '打开数学键盘');
+
+      final sourceField = find.byType(TextField, skipOffstage: false).first;
+      expect(tester.widget<TextField>(sourceField).controller!.text, 'x^3');
+      await tester.tap(find.byTooltip('收起数学键盘'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(sourceField).controller!.text, 'x^3');
+
+      await tester.tap(find.byType(MathFormulaField).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('丢弃未提交更改'));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<TextField>(sourceField).controller!.text, 'x^2');
+      expect(controller.formulas.single.rawExpression, 'x^2');
+      expect(editedExpressions.last, 'x^2');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('checkmark button plots formulas', (tester) async {
       await tester.pumpWidget(_buildTestApp());
       await tester.pump();
@@ -457,7 +686,7 @@ void main() {
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
 
-      await tester.tap(find.byIcon(Icons.check_circle_outline));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
@@ -477,31 +706,18 @@ void main() {
       expect(find.byType(TextField), findsNWidgets(2));
     });
 
-    testWidgets('remove button with confirmation removes formula', (
+    testWidgets('formula menu keeps row controls without plot or delete', (
       tester,
     ) async {
       await tester.pumpWidget(_buildTestApp());
       await tester.pump();
 
-      // Add a second formula
-      await tester.tap(find.byIcon(Icons.add));
-      await tester.pump();
-      expect(find.byType(TextField), findsNWidgets(2));
-
-      // Tap remove on first formula
-      await tester.tap(find.byIcon(Icons.remove_circle_outline).first);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Confirmation dialog should appear
-      expect(find.text('删除'), findsWidgets);
-
-      // Confirm deletion
-      await tester.tap(find.text('删除').last);
-      await tester.pump();
-
-      // Now 1 formula should remain
-      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      expect(find.text('设置定义域'), findsOneWidget);
+      expect(find.text('隐藏公式'), findsOneWidget);
+      expect(find.text('绘制'), findsNothing);
+      expect(find.text('删除公式'), findsNothing);
     });
 
     testWidgets('add button only on first row', (tester) async {
@@ -523,11 +739,10 @@ void main() {
       await tester.pump();
 
       // Tap eye to toggle
-      await tester.tap(find.byIcon(Icons.visibility));
-      await tester.pump();
-
-      // Should now show eye-off icon
-      expect(find.byIcon(Icons.visibility_off), findsOneWidget);
+      await _chooseFormulaAction(tester, 0, '隐藏公式');
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      expect(find.text('显示公式'), findsOneWidget);
     });
 
     testWidgets(
@@ -535,7 +750,14 @@ void main() {
       (tester) async {
         for (final is3D in [false, true]) {
           for (final delete in [false, true]) {
-            await tester.pumpWidget(_buildTestApp(initialExpression: 'x'));
+            await tester.pumpWidget(
+              _buildTestApp(
+                initialExpression: 'x',
+                options: MathWorkspaceOptions(
+                  formulaEditorBuilder: _testDeleteActions,
+                ),
+              ),
+            );
             await tester.pumpAndSettle();
             await tester.tap(find.byTooltip('添加公式'));
             await tester.pump();
@@ -544,7 +766,7 @@ void main() {
               await tester.tap(find.text('3D'));
               await tester.pumpAndSettle();
             }
-            await tester.tap(find.byTooltip('绘制').first);
+            await _plotWithKeyboard(tester, 1);
             await tester.pumpAndSettle();
             final canvas2D = tester.state<MathCanvasState>(
               find.byType(MathCanvas, skipOffstage: false),
@@ -567,11 +789,11 @@ void main() {
             }
             await tester.enterText(find.byType(TextField).first, 'x+');
             if (delete) {
-              await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+              await tester.tap(find.byTooltip('测试删除公式 2'));
               await tester.pumpAndSettle();
               await tester.tap(find.text('删除').last);
             } else {
-              await tester.tap(find.byIcon(Icons.visibility).last);
+              await _chooseFormulaAction(tester, 1, '隐藏公式');
             }
             await tester.pumpAndSettle();
             if (is3D) {
@@ -606,59 +828,68 @@ void main() {
 
     testWidgets('each view tracks its own plotted expression', (tester) async {
       await tester.pumpWidget(_buildTestApp());
-      await tester.pump();
-      bool canPlot() =>
-          tester
-              .widget<IconButton>(
-                find
-                    .ancestor(
-                      of: find.byIcon(Icons.check_circle_outline),
-                      matching: find.byType(IconButton),
-                    )
-                    .first,
-              )
-              .onPressed !=
-          null;
+      await tester.pumpAndSettle();
+      final canvas2D = tester.state<MathCanvasState>(
+        find.byType(MathCanvas, skipOffstage: false),
+      );
+      final canvas3D = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D, skipOffstage: false),
+      );
 
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']! * point['x']!).abs() < 1e-6,
+        ),
+        isTrue,
+      );
+      expect(
+        canvas3D.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
 
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
-
-      await tester.tap(find.byIcon(Icons.visibility));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('2D'));
-      await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.visibility_off));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('3D'));
-      await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
-      await tester.pumpAndSettle();
+      expect(
+        canvas3D.objects
+            .singleWhere((object) => object.formulaRowId != null)
+            .label,
+        'x^2',
+      );
 
       await tester.enterText(find.byType(TextField), 'x+y');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas3D.objects
+            .singleWhere((object) => object.formulaRowId != null)
+            .label,
+        'x+y',
+      );
       await tester.tap(find.text('2D'));
       await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']! * point['x']!).abs() < 1e-6,
+        ),
+        isTrue,
+      );
+      await tester.enterText(find.byType(TextField), 'x+1');
+      await tester.pump();
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']! - 1).abs() < 1e-6,
+        ),
+        isTrue,
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -671,7 +902,7 @@ void main() {
       await tester.pump();
 
       // Plot it
-      await tester.tap(find.byIcon(Icons.check_circle_outline));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
       // Switch to 3D tab
@@ -721,7 +952,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final original = canvas.objects.singleWhere((o) => o.formulaRowId != null);
@@ -737,7 +968,7 @@ void main() {
     ]);
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     void check(Object3D plot) {
@@ -772,7 +1003,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -783,7 +1014,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((object) => object.formulaRowId != null),
@@ -811,7 +1042,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'x+y');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       var sceneChanges = 0;
@@ -854,7 +1085,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final old = canvas.objects.singleWhere((o) => o.formulaRowId != null);
@@ -868,8 +1099,7 @@ void main() {
         transformOrigin: true,
       ),
     ]);
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
     final hiddenDocument = MathDrawingDocument.decode(
       MathDrawingDocument(
@@ -879,8 +1109,7 @@ void main() {
     );
     controller.restore(hiddenDocument.drawing);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     final plot = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(plot.documentId, old.documentId);
     expect(plot.color, 0xff123456);
@@ -902,15 +1131,13 @@ void main() {
     expect(saved.visible, plot.visible);
     expect(saved.transformOrigin, plot.transformOrigin);
 
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final replotted = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(replotted.color, plot.color);
@@ -919,7 +1146,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final formulaRow = find
         .ancestor(of: find.byType(TextField).first, matching: find.byType(Row))
@@ -933,7 +1160,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final recreated = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(recreated.color, controller.formulas.first.color.toARGB32());
@@ -952,7 +1179,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -961,12 +1188,10 @@ void main() {
 
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
 
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '显示公式');
     expect(canvas.objects.where((o) => o.formulaRowId != null), isEmpty);
 
     await tester.tap(find.text('3D'));
@@ -984,7 +1209,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -993,10 +1218,8 @@ void main() {
 
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.visibility_off));
-    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
+    await _chooseFormulaAction(tester, 0, '显示公式');
 
     final controls = tester.widget<MathParameterControls>(
       find.byType(MathParameterControls),
@@ -1080,7 +1303,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(canvas.objects.map((o) => o.documentId), containsAll(['p', 's']));
     expect(
@@ -1108,7 +1331,7 @@ void main() {
     controller.onSceneChanged = (_) => observed.add(controller.snapshot!);
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.surface),
@@ -1129,7 +1352,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(canvas.objects.map((o) => o.documentId), ['p', 's']);
     expect(canvas.documentPointAttachments.single.targetId, 's');
@@ -1145,7 +1368,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
@@ -1185,7 +1408,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final surface = canvas.objects.singleWhere(
@@ -1241,7 +1464,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -1297,7 +1520,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final savedPlot = canvas.objects.singleWhere(
@@ -1336,7 +1559,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       final surface = canvas.objects.singleWhere(
@@ -1440,7 +1663,7 @@ void main() {
     final targetId = canvas.documentPointAttachments.single.targetId;
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.surface),
@@ -1453,7 +1676,7 @@ void main() {
     expect(canvas.documentPointAttachments.single.targetId, targetId);
     await tester.enterText(find.byType(TextField), 'x+2*y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.point),
@@ -1469,7 +1692,11 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'x ^^ 2');
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.check_circle_outline));
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开数学键盘'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('绘制'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -1479,85 +1706,31 @@ void main() {
   });
 
   group('MathDrawingPage - UI spacing', () {
-    // Helpers to measure the formula row's action buttons (the IconButtons
-    // inside the row that contains the formula TextField, excluding the
-    // TextField's own undo suffix icon.
-    List<Rect> rowButtonRects(WidgetTester tester, {int rowIndex = 0}) {
-      final row = find
-          .ancestor(
-            of: find.byType(TextField).at(rowIndex),
-            matching: find.byType(Row),
-          )
-          .first;
-      final buttons = find.descendant(
-        of: row,
-        matching: find.byWidgetPredicate(
-          (w) =>
-              w is IconButton &&
-              ![
-                Icons.undo,
-                Icons.calculate_outlined,
-                Icons.keyboard,
-              ].contains((w.icon as Icon?)?.icon),
-        ),
-      );
-      return [
-        for (var i = 0; i < buttons.evaluate().length; i++)
-          tester.getRect(buttons.at(i)),
-      ];
-    }
-
-    Rect textFieldRect(WidgetTester tester, {int rowIndex = 0}) {
-      return tester.getRect(find.byType(TextField).at(rowIndex));
-    }
-
-    void expectUniformSpacing(
-      WidgetTester tester, {
-      required int rowIndex,
-      required double gap,
-    }) {
-      final tfRect = textFieldRect(tester, rowIndex: rowIndex);
-      final rects = rowButtonRects(tester, rowIndex: rowIndex);
-      expect(rects, isNotEmpty);
-
-      // Input -> first action button
-      expect(
-        rects.first.left - tfRect.right,
-        closeTo(gap, 0.01),
-        reason: 'Gap between text field and first action button',
-      );
-
-      // Every action button is a compact 24x24 block
-      for (final r in rects) {
-        expect(
-          r.width,
-          closeTo(24, 0.01),
-          reason: 'Action button should be 24 wide (compact block)',
-        );
-        expect(
-          r.height,
-          closeTo(24, 0.01),
-          reason: 'Action button should be 24 tall (compact block)',
-        );
-      }
-
-      // Uniform gaps between consecutive buttons
-      for (var i = 0; i < rects.length - 1; i++) {
-        expect(
-          rects[i + 1].left - rects[i].right,
-          closeTo(gap, 0.01),
-          reason: 'Gap between consecutive action buttons should be uniform',
-        );
-      }
-    }
-
     testWidgets(
-      'action buttons are compact 24x24 blocks with uniform 12px gaps',
+      'formula row keeps one overflow action and gives the field room',
       (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
         await tester.pumpWidget(_buildTestApp());
         await tester.pump();
 
-        expectUniformSpacing(tester, rowIndex: 0, gap: 12);
+        final action = find.byTooltip('公式操作');
+        expect(action, findsOneWidget);
+        expect(tester.getSize(find.byType(TextField)).width, greaterThan(180));
+        expect(
+          find.descendant(
+            of: find
+                .ancestor(
+                  of: find.byType(TextField),
+                  matching: find.byType(Row),
+                )
+                .first,
+            matching: find.byTooltip('公式操作'),
+          ),
+          findsOneWidget,
+        );
       },
     );
   });
@@ -1602,8 +1775,7 @@ void editorInteractionTests() {
 
     editor.emit({'type': 'focus', 'revision': 0});
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(route.popGestureEnabled, isTrue);
 
     await tester.dragFrom(const Offset(1, 300), const Offset(600, 0));
@@ -1625,8 +1797,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     first.emit({'type': 'blur', 'revision': 0});
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester, rowIndex: 1);
 
     expect(find.byType(TextField), findsNWidgets(2));
     expect(route.popGestureEnabled, isTrue);
@@ -1747,8 +1918,7 @@ void editorInteractionTests() {
     );
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(find.byType(TextField), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -1886,7 +2056,7 @@ void editorInteractionTests() {
                   editor.controller,
                 );
             editor.params.onWebViewCreated!(bridge);
-            editor.params.onLoadStop!(bridge, null);
+            _completeEditorLoad(editor, bridge);
           }
           await tester.pumpAndSettle();
           return created;
@@ -2074,7 +2244,7 @@ void editorInteractionTests() {
     );
     first.pauseFailure = StateError('Initial native pause failed');
     firstEditor.params.onWebViewCreated!(bridge);
-    firstEditor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(firstEditor, bridge);
     await tester.pumpAndSettle();
     first.pauseFailure = null;
     first.nativeSnapshot = {
@@ -2142,7 +2312,7 @@ void editorInteractionTests() {
         final bridge = firstEditor
             .controllerFromPlatform<InAppWebViewController>(first);
         firstEditor.params.onWebViewCreated!(bridge);
-        firstEditor.params.onLoadStop!(bridge, null);
+        _completeEditorLoad(firstEditor, bridge);
         await tester.pump();
         expect(first.nextPause, isNull);
 
@@ -2227,7 +2397,7 @@ void editorInteractionTests() {
           first,
         );
         native.params.onWebViewCreated!(bridge);
-        native.params.onLoadStop!(bridge, null);
+        _completeEditorLoad(native, bridge);
         first.nativeSnapshot = {
           'revision': 0,
           'sequence': 2,
@@ -2291,7 +2461,7 @@ void editorInteractionTests() {
     final first = platform.editors.first;
     final bridge = first.controllerFromPlatform<InAppWebViewController>(editor);
     first.params.onWebViewCreated!(bridge);
-    first.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(first, bridge);
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('打开绘图'));
@@ -2453,7 +2623,7 @@ void editorInteractionTests() {
       currentEditor.controller,
     );
     currentEditor.params.onWebViewCreated!(bridge);
-    currentEditor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(currentEditor, bridge);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('打开绘图'));
     await tester.pumpAndSettle();
@@ -2540,8 +2710,7 @@ void editorInteractionTests() {
 
     final obsoleteBlur = Completer<Map<String, Object>>();
     first.nextBlur = obsoleteBlur.future;
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').first);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(first.nextBlur, isNull);
     finalPause.complete({'revision': 0, 'edited': false});
     await tester.pump();
@@ -2559,7 +2728,7 @@ void editorInteractionTests() {
       opened.controller,
     );
     opened.params.onWebViewCreated!(bridge);
-    opened.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(opened, bridge);
     await tester.pumpAndSettle();
     expect(
       tester
@@ -2681,8 +2850,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     expect(storage.loadStarted, isFalse);
 
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(find.byType(TextField), findsOneWidget);
     stalled.complete();
     await tester.pumpAndSettle();
@@ -2735,18 +2903,19 @@ void editorInteractionTests() {
         await tester.pump();
         expect(editor.sourceImportCount, 3);
         expect(editor.lastSourceImport, contains(', 1, true)'));
-        expect(
-          tester
-              .state<MathFormulaFieldState>(find.byType(MathFormulaField))
-              .ready,
-          isFalse,
+        final field = tester.state<MathFormulaFieldState>(
+          find.byType(MathFormulaField),
         );
+        expect(field.hasLoadedNativeEditor, isTrue);
+        expect(field.inputPausedForOpen, isTrue);
+        expect(editor.inputPaused, isTrue);
 
         if (nativeEdited) {
           editor.snapshotFailure = null;
           editor.sourceImportResult = editor.nativeSnapshot;
         } else {
           editor.nativeSnapshot = {'revision': 1, 'edited': false};
+          editor.sourceImportResult = editor.nativeSnapshot;
         }
         recovery.complete();
         await tester.pumpAndSettle();
@@ -2808,8 +2977,10 @@ void editorInteractionTests() {
         await tester.pump(const Duration(seconds: 4));
         await tester.pump();
         expect(await read, isFalse);
-        expect(field.ready, isFalse);
         expect(editor.lastSourceImport, contains(', 1, true)'));
+        expect(field.hasLoadedNativeEditor, isTrue);
+        expect(field.inputPausedForOpen, isTrue);
+        expect(editor.inputPaused, isTrue);
 
         field.resumeInputAfterOpen(owner);
         expect(editor.inputPaused, isTrue);
@@ -2817,18 +2988,24 @@ void editorInteractionTests() {
         if (recoveryFailed) {
           await tester.pump(const Duration(seconds: 4));
           await tester.pumpAndSettle();
-          expect(failure, findsOneWidget);
+          expect(field.failed, isTrue);
+          expect(field.hasLoadedNativeEditor, isFalse);
         }
         actions.setFormulaExpression(0, 'x+200');
         editor.sourceImportGate = null;
         editor.nativeSnapshot = {'revision': 2, 'edited': false};
+        editor.sourceImportResult = editor.nativeSnapshot;
         recovery.complete();
         stalledImport.complete();
         await tester.pumpAndSettle();
 
         expect(field.ready, isTrue);
+        expect(field.failed, isFalse);
         expect(failure, findsNothing);
-        expect(editor.lastSourceImport, contains('"x+200", 2)'));
+        expect(
+          editor.lastSourceImport,
+          contains(recoveryFailed ? '"x+200", 2, true)' : '"x+200", 2)'),
+        );
         expect(field.inputPausedForOpen, isFalse);
         expect(editor.inputPaused, isFalse);
       },
@@ -3637,8 +3814,7 @@ void editorInteractionTests() {
       'edited': true,
       'latex': 'x+100',
     };
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester, rowIndex: 1);
     first.pauseFailsBeforeCapture = true;
     first.pauseFailure = StateError('MathLive pause failed');
     first.snapshotFailure = StateError('MathLive snapshot failed');
@@ -3675,8 +3851,7 @@ void editorInteractionTests() {
       if (pauseFails) {
         editor.pauseFailure = StateError('MathLive pause snapshot failed');
       }
-      await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-      await tester.pumpAndSettle();
+      await _switchToSourceMode(tester, rowIndex: 1);
       expect(find.byType(TextField), findsNWidgets(2));
 
       await tester.tap(find.byTooltip('打开绘图'));
@@ -4194,8 +4369,7 @@ void editorInteractionTests() {
       await tester.pumpAndSettle();
       editor.snapshotFailure = StateError('MathLive snapshot failed');
 
-      await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-      await tester.pumpAndSettle();
+      await _switchToSourceMode(tester);
       if (hostEdit) {
         actions.setFormulaExpression(0, 'x+100');
       } else {
@@ -4598,8 +4772,7 @@ void editorInteractionTests() {
     editor.emit({'type': 'focus', 'revision': 0});
     await tester.pumpAndSettle();
     editor.snapshotFailure = StateError('MathLive snapshot failed');
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     await tester.enterText(find.byType(TextField).first, 'x+100');
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -4615,7 +4788,14 @@ void editorInteractionTests() {
   testWidgets('deleting the active row keeps another unread editor protected', (
     tester,
   ) async {
-    final (_, first) = await _pushNativeWorkspace(tester);
+    final (_, first) = await _pushNativeWorkspace(
+      tester,
+      formulas: const [
+        FormulaEntry(rawExpression: 'x^2'),
+        FormulaEntry(rawExpression: 'x'),
+      ],
+      formulaEditorBuilder: _testDeleteActions,
+    );
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pump();
     final platform = InAppWebViewPlatform.instance! as _DelayedEditorPlatform;
@@ -4624,7 +4804,7 @@ void editorInteractionTests() {
       second.controller,
     );
     second.params.onWebViewCreated!(bridge);
-    second.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(second, bridge);
     await tester.pumpAndSettle();
 
     first.emit({'type': 'focus', 'revision': 0});
@@ -4633,7 +4813,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     first.snapshotFailure = StateError('first row snapshot failed');
 
-    await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+    await tester.tap(find.byTooltip('测试删除公式 3'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
@@ -4657,27 +4837,32 @@ void editorInteractionTests() {
       final editor = platform.activeEditors.single.controller;
       editor.emit({'type': 'focus', 'revision': 0});
       await tester.pumpAndSettle();
-      expect(find.text('下一项'), findsOneWidget);
-
+      await tester.ensureVisible(find.byTooltip('收起数学键盘'));
       await tester.tap(find.byTooltip('收起数学键盘'));
       await tester.pumpAndSettle();
-      expect(find.text('下一项'), findsNothing);
 
       editor.emit({'type': 'tap', 'revision': 0});
       await tester.pumpAndSettle();
-      expect(find.text('下一项'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('switching a lower source row to math mode keeps it visible', (
-    tester,
-  ) async {
+  testWidgets('activating a lower math row keeps it visible', (tester) async {
     tester.view.physicalSize = const Size(320, 480);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(_buildTestApp());
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MathDrawingPage(
+          initialShowWebView: false,
+          initialMathematicalMode: true,
+          options: MathWorkspaceOptions(
+            canvas2DActionsBuilder: _testDeleteActions,
+          ),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
 
     for (var i = 1; i < 6; i++) {
@@ -4688,14 +4873,13 @@ void editorInteractionTests() {
     final lastField = find.byType(MathFormulaField).last;
     await tester.ensureVisible(lastField);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到数学键盘（内置公式预览）').last);
+    await tester.tap(lastField);
     await tester.pumpAndSettle();
 
     final formulaViewport = tester.getRect(find.byType(ListView).first);
     final lastRow = tester.getRect(lastField);
     expect(lastRow.top, greaterThanOrEqualTo(formulaViewport.top));
     expect(lastRow.bottom, lessThanOrEqualTo(formulaViewport.bottom));
-    expect(find.text('下一项'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -4731,11 +4915,11 @@ void editorInteractionTests() {
           .toList();
       final gate = Completer<void>();
       platform.activeEditors.first.controller.snapshotGate = gate.future;
-      await tester.tap(find.byIcon(Icons.remove_circle_outline).first);
+      await tester.tap(find.byTooltip('测试删除公式 1'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+      await tester.tap(find.byTooltip('测试删除公式 3'));
       await tester.pumpAndSettle();
       gate.complete();
       await tester.pumpAndSettle();
@@ -4820,11 +5004,11 @@ void editorInteractionTests() {
     final platform = await _delayedEditors(tester, rows: 2);
     final gate = Completer<void>();
     platform.activeEditors.first.controller.snapshotGate = gate.future;
-    await tester.tap(find.byIcon(Icons.remove_circle_outline).first);
+    await tester.tap(find.byTooltip('测试删除公式 1'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+    await tester.tap(find.byTooltip('测试删除公式 2'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
@@ -4846,6 +5030,9 @@ void editorInteractionTests() {
         home: MathDrawingPage(
           initialShowWebView: false,
           initialMathematicalMode: true,
+          options: MathWorkspaceOptions(
+            canvas2DActionsBuilder: _testDeleteActions,
+          ),
         ),
       ),
     );
@@ -4858,9 +5045,9 @@ void editorInteractionTests() {
     await tester.tap(matrices);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.byTooltip('收起数学键盘'));
     await tester.tap(find.byTooltip('收起数学键盘'));
     await tester.pump();
-    expect(find.text('下一项'), findsNothing);
   });
   testWidgets('math keyboard follows row identity across deletion and tabs', (
     tester,
@@ -4870,12 +5057,14 @@ void editorInteractionTests() {
         home: MathDrawingPage(
           initialShowWebView: false,
           initialMathematicalMode: true,
+          options: MathWorkspaceOptions(
+            canvas2DActionsBuilder: _testDeleteActions,
+          ),
         ),
       ),
     );
     await tester.tap(find.byType(MathFormulaField).first);
     await tester.pump();
-    expect(find.text('下一项'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.add));
     await tester.pump();
     final fields = tester
@@ -4889,7 +5078,7 @@ void editorInteractionTests() {
     await tester.pump();
     await tester.tap(find.byType(MathFormulaField).last);
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.remove_circle_outline).first);
+    await tester.tap(find.byTooltip('测试删除公式 1'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
@@ -4899,8 +5088,9 @@ void editorInteractionTests() {
     );
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    expect(find.text('下一项'), findsNothing);
     await tester.tap(find.text('2D'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(MathFormulaField).first);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('切换到 LaTeX 源码输入'));
     await tester.pumpAndSettle();
@@ -4911,28 +5101,20 @@ void editorInteractionTests() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('fallback math keyboard disables structural navigation', (
-    tester,
-  ) async {
+  testWidgets('fallback math keyboard supports insertion', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: MathDrawingPage(
           initialShowWebView: false,
           initialMathematicalMode: true,
+          options: MathWorkspaceOptions(
+            canvas2DActionsBuilder: _testDeleteActions,
+          ),
         ),
       ),
     );
     await tester.tap(find.byType(MathFormulaField).first);
     await tester.pump();
-
-    final previous = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, '上一项'),
-    );
-    final next = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, '下一项'),
-    );
-    expect(previous.onPressed, isNull);
-    expect(next.onPressed, isNull);
 
     await tester.tap(find.byTooltip('7'));
     await tester.pump();
@@ -4945,6 +5127,145 @@ void editorInteractionTests() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('stalled MathLive load falls back to keyboard editing', (
+    tester,
+  ) async {
+    final previousTargetPlatform =
+        foundation.debugDefaultTargetPlatformOverride;
+    foundation.debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final platform = await _unloadedEditorPage(tester);
+      final native = platform.editors.single;
+      final controller = native.controllerFromPlatform<InAppWebViewController>(
+        native.controller,
+      );
+      native.params.onWebViewCreated!(controller);
+
+      await tester.tap(find.text('Activate loading formula'));
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(MathFormulaField).first,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pump(const Duration(seconds: 10));
+      expect(
+        find.descendant(
+          of: find.byType(MathFormulaField).first,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      expect(find.text('Editor ready: true'), findsOneWidget);
+      expect(find.text('Structured: false'), findsOneWidget);
+
+      await tester.tap(find.text('Insert loading formula'));
+      await tester.pump();
+      expect(find.text('Loading formula: x+'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      foundation.debugDefaultTargetPlatformOverride = previousTargetPlatform;
+    }
+  });
+
+  testWidgets(
+    'MathLive main-frame load failure falls back to keyboard editing',
+    (tester) async {
+      final previousTargetPlatform =
+          foundation.debugDefaultTargetPlatformOverride;
+      foundation.debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final platform = await _unloadedEditorPage(tester);
+        final native = platform.editors.single;
+        final controller = native
+            .controllerFromPlatform<InAppWebViewController>(native.controller);
+        native.params.onWebViewCreated!(controller);
+
+        await tester.tap(find.text('Activate loading formula'));
+        await tester.pump();
+        native.params.onReceivedError!(
+          controller,
+          WebResourceRequest(isForMainFrame: true, url: WebUri('about:blank')),
+          WebResourceError(
+            description: 'network error',
+            type: WebResourceErrorType.CANNOT_CONNECT_TO_HOST,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.descendant(
+            of: find.byType(MathFormulaField).first,
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+        expect(find.text('Editor ready: true'), findsOneWidget);
+        expect(find.text('Structured: false'), findsOneWidget);
+
+        await tester.tap(find.text('Insert loading formula'));
+        await tester.pump();
+        expect(find.text('Loading formula: x+'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        foundation.debugDefaultTargetPlatformOverride = previousTargetPlatform;
+      }
+    },
+  );
+}
+
+void _completeEditorLoad(_DelayedEditor editor, InAppWebViewController bridge) {
+  editor.params.onLoadStop!(bridge, null);
+  // The real MathLive page reports readiness after mounting its editor.
+  editor.controller.emit({'type': 'ready', 'revision': -1});
+}
+
+Future<_DelayedEditorPlatform> _unloadedEditorPage(WidgetTester tester) async {
+  final original = InAppWebViewPlatform.instance;
+  final platform = _DelayedEditorPlatform();
+  InAppWebViewPlatform.instance = platform;
+  addTearDown(
+    () => InAppWebViewPlatform.instance = original ?? _DelayedEditorPlatform(),
+  );
+
+  await tester.pumpWidget(
+    MaterialApp(
+      home: MathDrawingPage(
+        initialExpression: 'x',
+        initialMathematicalMode: true,
+        options: MathWorkspaceOptions(
+          formulaEditorBuilder: (context, defaultContent, actions) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              defaultContent,
+              TextButton(
+                onPressed: () => actions.activateFormula(0),
+                child: const Text('Activate loading formula'),
+              ),
+            ],
+          ),
+          keyboardBuilder: (context, _, actions) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Loading formula: ${actions.formulaExpression(0)}'),
+              Text('Editor ready: ${actions.editorReady}'),
+              Text('Structured: ${actions.supportsStructuredEditing}'),
+              TextButton(
+                onPressed: () => actions.sendEditorCommand('insert', '+'),
+                child: const Text('Insert loading formula'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  platform.activeEditors = platform.editors;
+  return platform;
 }
 
 Future<(MaterialPageRoute<void>, _DelayedEditorController)>
@@ -5024,7 +5345,7 @@ _pushNativeWorkspace(
       editor.controller,
     );
     editor.params.onWebViewCreated!(bridge);
-    editor.params.onLoadStop!(bridge, null);
+    _completeEditorLoad(editor, bridge);
   }
   if (firstEditorLoading) {
     await tester.pump(const Duration(milliseconds: 400));
@@ -5048,6 +5369,9 @@ Future<_DelayedEditorPlatform> _delayedEditors(
       home: MathDrawingPage(
         controller: controller,
         initialMathematicalMode: true,
+        options: const MathWorkspaceOptions(
+          formulaEditorBuilder: _testDeleteActions,
+        ),
       ),
     ),
   );
@@ -5063,7 +5387,7 @@ Future<_DelayedEditorPlatform> _delayedEditors(
       native.controller,
     );
     native.params.onWebViewCreated!(controller);
-    native.params.onLoadStop!(controller, null);
+    _completeEditorLoad(native, controller);
   }
   await tester.pumpAndSettle();
   return platform;

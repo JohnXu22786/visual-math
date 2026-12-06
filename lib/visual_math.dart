@@ -8,6 +8,7 @@
 library visual_math;
 
 export 'src/models/formula_entry.dart';
+export 'src/models/definite_integral.dart';
 export 'src/models/math_3d_construction.dart';
 export 'src/models/math_3d_object.dart';
 export 'src/models/math_3d_scene.dart';
@@ -19,6 +20,7 @@ export 'src/models/math_drawing_document.dart';
 export 'src/models/math_drawing_storage_error.dart';
 export 'src/models/math_drawing_storage.dart';
 export 'src/models/math_expression.dart';
+export 'src/models/math_local_analysis.dart';
 export 'src/models/math_expression_3d.dart';
 export 'src/models/math_input_catalog.dart';
 export 'src/models/math_parameter.dart';

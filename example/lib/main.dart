@@ -1,58 +1,425 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:visual_math/visual_math.dart';
 
-import 'orbiting_math_splash.dart';
+import 'update_checker.dart';
+
+part 'settings_destination.dart';
 
 void main() => runApp(const VisualMathExampleApp());
 
-class VisualMathExampleApp extends StatelessWidget {
+class VisualMathExampleApp extends StatefulWidget {
   const VisualMathExampleApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Visual Math integration examples',
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-      useMaterial3: true,
-    ),
-    home: const _ExampleStartupHost(),
-  );
+  State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
 }
 
-class _ExampleStartupHost extends StatefulWidget {
-  const _ExampleStartupHost();
+class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
+  static const _themeKey = 'visual_math_app_theme';
+  static const _languageKey = 'visual_math_app_language';
+  static const _mathModeKey = 'math_drawing_mathematical_input';
 
-  @override
-  State<_ExampleStartupHost> createState() => _ExampleStartupHostState();
-}
-
-class _ExampleStartupHostState extends State<_ExampleStartupHost> {
-  double _progress = 0;
-  bool _splashVisible = true;
+  ThemeMode _themeMode = ThemeMode.system;
+  bool _isEnglish = false;
+  bool _mathematicalMode = true;
+  bool _preferencesLoaded = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      setState(() => _progress = 1);
+    _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _themeMode = switch (preferences.getString(_themeKey)) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
+      _isEnglish = preferences.getString(_languageKey) == 'en';
+      _mathematicalMode = preferences.getBool(_mathModeKey) ?? true;
+      _preferencesLoaded = true;
     });
   }
 
+  Future<void> _setThemeMode(ThemeMode value) async {
+    setState(() => _themeMode = value);
+    await (await SharedPreferences.getInstance()).setString(
+      _themeKey,
+      switch (value) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      },
+    );
+  }
+
+  Future<void> _setLanguage(bool english) async {
+    setState(() => _isEnglish = english);
+    await (await SharedPreferences.getInstance()).setString(
+      _languageKey,
+      english ? 'en' : 'zh',
+    );
+  }
+
+  Future<void> _setMathematicalMode(bool value) async {
+    setState(() => _mathematicalMode = value);
+    await (await SharedPreferences.getInstance()).setBool(_mathModeKey, value);
+  }
+
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Visual Math',
+    themeMode: _themeMode,
+    theme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+      useMaterial3: true,
+    ),
+    darkTheme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: Colors.teal,
+        brightness: Brightness.dark,
+      ),
+      useMaterial3: true,
+    ),
+    home: _preferencesLoaded
+        ? _VisualMathShell(
+            isEnglish: _isEnglish,
+            themeMode: _themeMode,
+            mathematicalMode: _mathematicalMode,
+            onThemeModeChanged: _setThemeMode,
+            onLanguageChanged: _setLanguage,
+            onMathematicalModeChanged: _setMathematicalMode,
+          )
+        : const Scaffold(body: Center(child: CircularProgressIndicator())),
+  );
+}
+
+class _VisualMathShell extends StatefulWidget {
+  const _VisualMathShell({
+    required this.isEnglish,
+    required this.themeMode,
+    required this.mathematicalMode,
+    required this.onThemeModeChanged,
+    required this.onLanguageChanged,
+    required this.onMathematicalModeChanged,
+  });
+
+  final bool isEnglish;
+  final ThemeMode themeMode;
+  final bool mathematicalMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final ValueChanged<bool> onLanguageChanged;
+  final ValueChanged<bool> onMathematicalModeChanged;
+
+  @override
+  State<_VisualMathShell> createState() => _VisualMathShellState();
+}
+
+class _VisualMathShellState extends State<_VisualMathShell> {
+  static const _breakpoint = 720.0;
+  int _selectedIndex = 0;
+
+  List<String> get _destinations => widget.isEnglish
+      ? const ['Home', 'Files', 'Settings']
+      : const ['主页', '文件', '设置'];
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= _breakpoint;
+    final titles = _destinations;
+    final pages = [
+      _HomeDestination(
+        isEnglish: widget.isEnglish,
+        mathematicalMode: widget.mathematicalMode,
+        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+      ),
+      _FilesDestination(isEnglish: widget.isEnglish),
+      _SettingsDestination(
+        isEnglish: widget.isEnglish,
+        isActive: _selectedIndex == 2,
+        themeMode: widget.themeMode,
+        mathematicalMode: widget.mathematicalMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+        onLanguageChanged: widget.onLanguageChanged,
+        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+      ),
+    ];
+    final content = IndexedStack(index: _selectedIndex, children: pages);
+
+    return Scaffold(
+      appBar: AppBar(title: Text(titles[_selectedIndex])),
+      body: Row(
+        children: [
+          if (wide) ...[
+            NavigationRail(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (index) =>
+                  setState(() => _selectedIndex = index),
+              labelType: NavigationRailLabelType.all,
+              destinations: [
+                NavigationRailDestination(
+                  icon: const Icon(Icons.home_outlined),
+                  selectedIcon: const Icon(Icons.home),
+                  label: Text(titles[0]),
+                ),
+                NavigationRailDestination(
+                  icon: const Icon(Icons.folder_outlined),
+                  selectedIcon: const Icon(Icons.folder),
+                  label: Text(titles[1]),
+                ),
+                NavigationRailDestination(
+                  icon: const Icon(Icons.settings_outlined),
+                  selectedIcon: const Icon(Icons.settings),
+                  label: Text(titles[2]),
+                ),
+              ],
+            ),
+            const VerticalDivider(width: 1),
+          ],
+          Expanded(key: const ValueKey('destination-pages'), child: content),
+        ],
+      ),
+      bottomNavigationBar: wide
+          ? null
+          : NavigationBar(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (index) =>
+                  setState(() => _selectedIndex = index),
+              destinations: [
+                NavigationDestination(
+                  icon: const Icon(Icons.home_outlined),
+                  selectedIcon: const Icon(Icons.home),
+                  label: titles[0],
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.folder_outlined),
+                  selectedIcon: const Icon(Icons.folder),
+                  label: titles[1],
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.settings_outlined),
+                  selectedIcon: const Icon(Icons.settings),
+                  label: titles[2],
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _HomeDestination extends StatelessWidget {
+  const _HomeDestination({
+    required this.isEnglish,
+    required this.mathematicalMode,
+    required this.onMathematicalModeChanged,
+  });
+
+  final bool isEnglish;
+  final bool mathematicalMode;
+  final ValueChanged<bool> onMathematicalModeChanged;
+
+  @override
+  Widget build(BuildContext context) => Column(
     children: [
-      const ExampleMenu(),
-      if (_splashVisible)
-        OrbitingMathSplash(
-          progress: _progress,
-          onTransitionComplete: () {
-            if (mounted) setState(() => _splashVisible = false);
-          },
+      Expanded(
+        child: MathDrawingPage(
+          initialMathematicalMode: mathematicalMode,
+          onMathematicalModeChanged: onMathematicalModeChanged,
+          options: MathWorkspaceOptions(
+            persistence: const MathWorkspacePersistence(enabled: false),
+            showScaffold: false,
+            showAppBar: false,
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                pageTitle: isEnglish ? 'Graphs' : '数学绘图',
+                addFormula: isEnglish ? 'Add formula' : '添加公式',
+                view2D: isEnglish ? 'Graphs' : '图像',
+                view3D: isEnglish ? 'Geometry' : '几何',
+                removeFormulaTitle: isEnglish ? 'Remove formula' : '删除公式',
+                confirmRemoveFormula: isEnglish
+                    ? 'Remove formula {index}?'
+                    : '确定要删除"公式 {index}"吗？',
+                selectColorTitle: isEnglish ? 'Select color' : '选择颜色',
+                cancel: isEnglish ? 'Cancel' : '取消',
+                removeFormula: isEnglish ? 'Remove' : '删除',
+                removeFormulaTooltip: isEnglish ? 'Remove formula' : '删除公式',
+                hideFormula: isEnglish ? 'Hide formula' : '隐藏公式',
+                showFormula: isEnglish ? 'Show formula' : '显示公式',
+                plotFormula: isEnglish ? 'Plot' : '绘制',
+                fit2DCanvas: isEnglish ? 'Fit graph' : '缩放至适合',
+                zoomIn: isEnglish ? 'Zoom in' : '放大',
+                zoomOut: isEnglish ? 'Zoom out' : '缩小',
+                formulaLabel: isEnglish ? 'Formula {index}' : '公式 {index}',
+                formulaColorLabel: isEnglish
+                    ? 'Formula color {index}'
+                    : '公式颜色 {index}',
+                translate: isEnglish ? _englishWorkspaceLabel : null,
+              ),
+              responsiveBreakpoint: 720,
+            ),
+          ),
         ),
+      ),
     ],
+  );
+}
+
+/// Demonstrates composing the exported editor, keyboard, parameter controls,
+/// and canvas while this example owns the editing and parameter state.
+class HostOwnedCompositionPage extends StatefulWidget {
+  const HostOwnedCompositionPage({super.key});
+
+  @override
+  State<HostOwnedCompositionPage> createState() =>
+      _HostOwnedCompositionPageState();
+}
+
+class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
+  final _formulaController = TextEditingController(text: 'a*x + b');
+  String _committedFormula = 'a*x + b';
+  final _formulaKey = GlobalKey<MathFormulaFieldState>();
+  final _canvasKey = GlobalKey<MathCanvasState>();
+  Map<String, MathParameter> _parameters = {
+    'a': MathParameter(value: 1, min: -3, max: 3, step: .1),
+    'b': MathParameter(value: 0, min: -5, max: 5, step: .1),
+  };
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _plot());
+  }
+
+  @override
+  void dispose() {
+    _formulaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _plot() async {
+    final source = _formulaController.text.trim();
+    final parsed = MathExpression.fromInput(
+      source,
+      parameterValues: {
+        for (final entry in _parameters.entries) entry.key: entry.value.value,
+      },
+    );
+    if (!parsed.isValid) {
+      setState(() => _error = parsed.parseError ?? 'Invalid formula');
+      return;
+    }
+    final names = parsed.parameters.where((name) => name != 'x' && name != 'y');
+    setState(() {
+      _committedFormula = source;
+      _error = null;
+      _parameters = {
+        for (final name in names) name: _parameters[name] ?? MathParameter(),
+      };
+    });
+    await _canvasKey.currentState?.setFormulas([
+      FormulaEntry(
+        rawExpression: source,
+        parsed: parsed,
+        parameterValues: {
+          for (final name in names)
+            name: (_parameters[name] ?? MathParameter()).value,
+        },
+      ),
+    ]);
+  }
+
+  Future<void> _command(String kind, String value) async {
+    await _formulaKey.currentState?.command(kind, value);
+    if (mounted) setState(() {});
+  }
+
+  void _changeParameter(String name, MathParameter parameter) {
+    setState(() => _parameters = {..._parameters, name: parameter});
+    _plot();
+  }
+
+  void _cancelFormulaEdit() {
+    _formulaController.text = _committedFormula;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Host-owned controls')),
+    body: Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: MathFormulaField(
+                    key: _formulaKey,
+                    controller: _formulaController,
+                    mathematical: false,
+                    showWebView: false,
+                    label: 'Formula',
+                    onModeChanged: (_) {},
+                    onActivate: () {},
+                    onChanged: _plot,
+                    onSubmitted: _plot,
+                  ),
+                ),
+                if (_error case final error?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      error,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                MathParameterControls(
+                  parameters: _parameters,
+                  onChanged: _changeParameter,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(child: MathCanvas(key: _canvasKey)),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 280),
+          child: MathKeyboard(
+            activeLabel: 'Formula',
+            supportsStructuredEditing: false,
+            onCommand: _command,
+            onDismiss: () {},
+            onCancel: _cancelFormulaEdit,
+            onPlot: _plot,
+            persistenceEnabled: false,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _FilesDestination extends StatelessWidget {
+  const _FilesDestination({required this.isEnglish});
+
+  final bool isEnglish;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Text(
+      isEnglish ? 'Files will be available here.' : '文件功能后续开放',
+      style: Theme.of(context).textTheme.titleMedium,
+    ),
   );
 }
 
