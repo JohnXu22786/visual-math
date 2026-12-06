@@ -341,13 +341,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _revertFormula(_FormulaState formula) {
-    if (formula.controller.text == formula.committedText(_currentView)) return;
-    formula.controller.text = formula.committedText(_currentView);
-    setState(() {});
-    _syncController();
     final index = _formulas.indexOf(formula);
     if (index >= 0) {
-      widget.controller?.onFormulaEdited?.call(index, formula.controller.text);
+      _setFormulaExpression(index, formula.committedText(_currentView));
     }
   }
 
@@ -2123,14 +2119,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   // Formula management
   // ==================================================================
 
-  bool get _canPlot {
-    return (_currentView == ViewMode.mode2D ? _plot2DDirty : _plot3DDirty) ||
-        _formulas.any((f) {
-          final text = f.controller.text.trim();
-          return text != f.committedText(_currentView) || _hasBlank3DPlot(f);
-        });
-  }
-
   bool _hasBlank3DPlot(_FormulaState formula) {
     if (formula.controller.text.trim().isNotEmpty) {
       return false;
@@ -3438,12 +3426,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               onCaretChanged: () {
                 if (mounted && _activeFormula == f) setState(() {});
               },
-              onRevert: hasChanged
-                  ? () => _setFormulaExpression(
-                      index,
-                      f.committedText(_currentView),
-                    )
-                  : null,
+              onRevert: hasChanged ? () => _revertFormula(f) : null,
             ),
           ),
 
