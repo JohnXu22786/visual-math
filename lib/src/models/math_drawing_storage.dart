@@ -53,8 +53,9 @@ class MathDrawingStorage {
 
   static Future<void> _migrateLegacyDocuments() async {
     final preferences = await SharedPreferences.getInstance();
-    final raw = preferences.getString(_legacyDocumentsKey);
-    if (raw == null) return;
+    final raw = preferences.get(_legacyDocumentsKey);
+    // Keep unexpected preference values intact for recovery.
+    if (raw is! String) return;
     Object? decoded;
     try {
       decoded = jsonDecode(raw);
