@@ -813,8 +813,7 @@ class MathCanvasState extends State<MathCanvas> {
         : formula.includeDomainMax;
     if ((domainStartExpression?.trim().isNotEmpty == true &&
             domainStart == null) ||
-        (domainEndExpression?.trim().isNotEmpty == true &&
-            domainEnd == null)) {
+        (domainEndExpression?.trim().isNotEmpty == true && domainEnd == null)) {
       return [];
     }
     var sampleMin = dart_math.max(

@@ -5178,10 +5178,7 @@ void editorInteractionTests() {
   );
 }
 
-void _completeEditorLoad(
-  _DelayedEditor editor,
-  InAppWebViewController bridge,
-) {
+void _completeEditorLoad(_DelayedEditor editor, InAppWebViewController bridge) {
   editor.params.onLoadStop!(bridge, null);
   // The real MathLive page reports readiness after mounting its editor.
   editor.controller.emit({'type': 'ready', 'revision': -1});
