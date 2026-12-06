@@ -1868,6 +1868,8 @@ class MathCanvasState extends State<MathCanvas> {
               };
         return GestureDetector(
           supportedDevices: supportedDevices,
+          onTapUp: (details) =>
+              _inspectCharacteristicPoint(details.localPosition),
           onScaleStart: _onScaleStart,
           onScaleUpdate: _onScaleUpdate,
           onScaleEnd: _onScaleEnd,

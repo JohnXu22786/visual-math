@@ -1548,9 +1548,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                     },
                                   );
                                 },
-                                onLoadStop: (controller, _) async {
-                                  await _markReady(generation);
-                                },
+                                onLoadStop: (_, _) {},
                                 onReceivedError: (_, request, error) {
                                   if (request.isForMainFrame == true &&
                                       mounted &&

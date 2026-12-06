@@ -351,11 +351,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  void _cancelCurrentFormulaEdit() {
-    final formula = _activeFormula;
-    if (formula != null) _revertFormula(formula);
-  }
-
   void _ensureFormulaVisible(_FormulaState formula) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final rowContext = formula.rowKey.currentContext;
@@ -2159,21 +2154,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     return false;
   }
 
-  Widget _buildActionButton({
-    required IconData icon,
-    required double iconSize,
-    required Color color,
-    required String tooltip,
-    required VoidCallback? onPressed,
-  }) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    visualDensity: VisualDensity.compact,
-    constraints: const BoxConstraints.tightFor(width: 36, height: 40),
-    padding: EdgeInsets.zero,
-    icon: Icon(icon, size: iconSize, color: color),
-  );
-
   /// Plot all visible formulas that have changes.
   Future<void> _plotAll({bool removeEmptyFormulaCache = false}) async {
     final document = _drawingDocumentGeneration;
@@ -2826,69 +2806,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _plotAll();
   }
 
-  Future<void> _showFormulaDomain(int formulaIndex) async {
-    final formula = _formulas[formulaIndex];
-    var start = formula.domainStartExpression;
-    var end = formula.domainEndExpression;
-    var includeStart = formula.includeDomainStart;
-    var includeEnd = formula.includeDomainEnd;
-    final saved = await _showWorkspaceDialog<bool>(
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('公式 ${formulaIndex + 1} 定义域'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                initialValue: start,
-                decoration: const InputDecoration(labelText: '下界表达式'),
-                onChanged: (value) => start = value,
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('包含下界'),
-                value: includeStart,
-                onChanged: (value) =>
-                    setDialogState(() => includeStart = value ?? false),
-              ),
-              TextFormField(
-                initialValue: end,
-                decoration: const InputDecoration(labelText: '上界表达式'),
-                onChanged: (value) => end = value,
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('包含上界'),
-                value: includeEnd,
-                onChanged: (value) =>
-                    setDialogState(() => includeEnd = value ?? false),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (saved != true || !mounted) return;
-    setState(() {
-      _invalidatePlots();
-      formula.domainStartExpression = start;
-      formula.domainEndExpression = end;
-      formula.includeDomainStart = includeStart;
-      formula.includeDomainEnd = includeEnd;
-    });
-    await _plotAll();
-  }
-
   void _showColorPicker(int formulaIndex) {
     final currentColor = _formulas[formulaIndex].color;
     _showWorkspaceDialog(
@@ -3530,52 +3447,69 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             ),
           ),
 
-          // ---- Action buttons ----
-          _buildActionButton(
-            icon: Icons.tune,
-            iconSize: 18,
-            color: cs.onSurfaceVariant,
-            tooltip: '设置公式定义域',
-            onPressed: () => _showFormulaDomain(index),
-          ),
-          // Each action button carries a uniform 12px leading gap. This also
-          // matches the left-side gap between the color circle and the input.
-          _buildActionButton(
-            icon: f.visible ? Icons.visibility : Icons.visibility_off,
-            iconSize: 20,
-            color: f.visible ? cs.onSurface : cs.onSurfaceVariant,
-            tooltip: f.visible
-                ? widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.hideFormula,
-                  )
-                : widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.showFormula,
+          PopupMenuButton<String>(
+            tooltip: '公式操作',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            icon: const Icon(Icons.more_horiz),
+            onSelected: (action) {
+              switch (action) {
+                case 'visibility':
+                  _toggleVisibility(index);
+                case 'domain':
+                  _editDomain(f, index);
+                case 'math_keyboard':
+                  _openMathKeyboard(f);
+                case 'source_mode':
+                  unawaited(f.editorKey.currentState?.switchToSourceMode());
+              }
+            },
+            itemBuilder: (context) => [
+              if (!_mathMode &&
+                  (widget.options.showKeyboard ||
+                      widget.options.keyboardBuilder != null))
+                const PopupMenuItem(
+                  value: 'math_keyboard',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.keyboard),
+                    title: Text('打开数学键盘'),
                   ),
-            onPressed: () => _toggleVisibility(index),
-          ),
-
-          if (_formulas.length > 1)
-            _buildActionButton(
-              icon: Icons.remove_circle_outline,
-              iconSize: 16,
-              color: cs.error.withValues(alpha: 0.7),
-              tooltip: widget.options.presentation.labels.resolve(
-                widget.options.presentation.labels.removeFormulaTooltip,
+                ),
+              if (_mathMode && !_keyboardVisible)
+                const PopupMenuItem(
+                  value: 'source_mode',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.code),
+                    title: Text('切换到 LaTeX 输入'),
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'visibility',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(
+                    f.visible ? Icons.visibility_off : Icons.visibility,
+                  ),
+                  title: Text(
+                    widget.options.presentation.labels.resolve(
+                      f.visible
+                          ? widget.options.presentation.labels.hideFormula
+                          : widget.options.presentation.labels.showFormula,
+                    ),
+                  ),
+                ),
               ),
-              onPressed: () => _confirmRemove(f),
-            ),
-
-          // ---- Plot (✓) button ----
-          _buildActionButton(
-            icon: Icons.check_circle_outline,
-            iconSize: 20,
-            color: hasChanged
-                ? cs.primary
-                : cs.onSurface.withValues(alpha: 0.2),
-            tooltip: widget.options.presentation.labels.resolve(
-              widget.options.presentation.labels.plotFormula,
-            ),
-            onPressed: _canPlot ? _plotExplicitly : null,
+              const PopupMenuItem(
+                value: 'domain',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.tune),
+                  title: Text('设置定义域'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -4939,8 +4873,6 @@ class _FormulaState {
   _FormulaState({
     required this.controller,
     required this.color,
-    this.committedText2D = '',
-    this.committedText3D = '',
     String? id,
     this.autoColor = true,
     this.visible = true,

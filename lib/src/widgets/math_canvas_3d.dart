@@ -703,7 +703,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         break;
     }
     if (tool == ConstructionTool.showHideLabels) {
-      _notifySceneChanged();
+      _notifySceneChanged(includeSceneSnapshot: false);
     }
   }
 
@@ -2434,7 +2434,13 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       default:
         break;
     }
-    if (sceneChanged) _notifySceneChanged();
+    if (sceneChanged) {
+      _notifySceneChanged();
+    } else if (tool == ConstructionTool.copyStyle) {
+      // Preserve the legacy interaction callback without reporting a scene
+      // payload when style selection produces no geometry change.
+      _notifySceneChanged(includeSceneSnapshot: false);
+    }
   }
 
   bool _appendCreatedObject(Object3D object, {bool notify = true}) {
@@ -6202,7 +6208,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               _objects.add(obj);
               _objectsVersion++;
             });
-            _notifySceneChanged();
           }
           final objectIndex = _objects.indexOf(obj);
           if (objectIndex >= 0 &&
