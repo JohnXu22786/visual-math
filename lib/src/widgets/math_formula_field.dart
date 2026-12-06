@@ -9,6 +9,17 @@ import 'package:flutter_math_fork/flutter_math.dart';
 
 import 'math_ui_tokens.dart';
 
+class _RetiredNativeReply implements Exception {
+  const _RetiredNativeReply();
+}
+
+typedef _NativeCutCapture = ({
+  int generation,
+  int revision,
+  String selection,
+  String latex,
+});
+
 /// A formula editor with source and mathematical input modes.
 ///
 /// Native platforms with an embedded WebView use the bundled MathLive editor.
@@ -31,6 +42,9 @@ class MathFormulaField extends StatefulWidget {
   /// Called after the embedded editor reports losing focus.
   final VoidCallback? onNativeBlur;
 
+  /// Called when a pending native edit settles.
+  final VoidCallback? onNativeInputSettled;
+
   /// Called when the source text field is edited directly.
   final VoidCallback? onSourceEdited;
 
@@ -44,6 +58,7 @@ class MathFormulaField extends StatefulWidget {
     required this.onModeChanged,
     required this.onActivate,
     this.onNativeBlur,
+    this.onNativeInputSettled,
     this.onSourceEdited,
     required this.onChanged,
     required this.onSubmitted,
@@ -74,13 +89,26 @@ class MathFormulaFieldState extends State<MathFormulaField>
   // row at the same 48dp height as the source TextField.
   static const double _formulaInputHeight = 46;
   static const double _formulaRowHeight = 48;
+  static const _openBridgeTimeout = Duration(seconds: 1);
+  static const _openSnapshotTimeout = Duration(seconds: 3);
 
   @override
   bool get wantKeepAlive => true;
   InAppWebViewController? _web;
   final FocusNode _sourceFocus = FocusNode();
   Future<void> _pending = Future.value();
+  int _lastQueuedOperation = 0;
+  int _runningQueuedOperation = 0;
+  ({int operation, Completer<dynamic> reply})? _queuedNativeReply;
+  final _openInputPauses = <Object>{};
+  Completer<void>? _openInputResumed;
+  Timer? _openResumeRetry;
+  int _openPauseToken = 0;
+  bool _openPauseConfirmed = false;
+  int? _resumingOpenToken;
   bool _ready = false;
+  bool _sourceReady = false;
+  (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
   bool _applyingFallbackEdit = false;
   bool _applyingFallbackNavigation = false;
@@ -88,6 +116,16 @@ class MathFormulaFieldState extends State<MathFormulaField>
   int _webGeneration = 0;
   int _revision = 0;
   int _sequence = -1;
+  final _nativePasteCaptures =
+      <Completer<void>, ({int generation, int revision, int sequence})>{};
+  final _nativeCutCaptures = <Completer<void>, _NativeCutCapture>{};
+  ({int token, _NativeCutCapture capture})? _pausedCutSelection;
+  ({(int, int, int) identity, bool settled})? _pausedPendingDraft;
+  int _nativeSnapshotRequest = 0;
+  int _acceptedNativeSnapshotRequest = 0;
+  (int, int)? _pendingNativeInputDraft;
+  (int, int)? _readOnlyNativeDraft;
+  ({(int, int) draft, int version})? _nativeInputVersion;
   String _lastSource = '';
   late TextSelection _lastSelection;
   int? _preferredVerticalColumn;
@@ -99,10 +137,33 @@ class MathFormulaFieldState extends State<MathFormulaField>
   final List<TextEditingValue> _fallbackRedo = [];
   String get location => _location;
   int get revision => _revision;
+  int get nativeGeneration => _webGeneration;
   bool get _usesFallback => !widget.showWebView || !MathFormulaField.supported;
-  bool get ready => (_ready && _failure == null) || _usesFallback;
+  bool get _sourceImportUnconfirmed =>
+      _unconfirmedSourceImport == (_webGeneration, _revision);
+  bool get ready =>
+      (_sourceReady && !_sourceImportUnconfirmed && _failure == null) ||
+      _usesFallback;
   bool get supportsStructuralNavigation => !_usesFallback;
   bool get supportsStructuredEditing => !_usesFallback;
+  bool get hasLoadedNativeEditor => _ready && !_usesFallback;
+  bool get inputPausedForOpen => _openInputResumed != null;
+  bool get hasConfirmedInputPause => _openPauseConfirmed;
+  bool get _hasCurrentPausedPendingDraft =>
+      _openPauseConfirmed &&
+      _pausedPendingDraft?.identity ==
+          (_webGeneration, _revision, _openPauseToken);
+  bool get hasSettledOpenDraft =>
+      _hasCurrentPausedPendingDraft && _pausedPendingDraft!.settled;
+  bool get hasPendingNativeInput =>
+      _pendingNativeInputDraft == (_webGeneration, _revision);
+  bool _snapshotHasPendingInput(Map<dynamic, dynamic> snapshot) {
+    final delay = snapshot['formattingDelay'];
+    return snapshot['pendingInput'] == true || (delay is int && delay > 0);
+  }
+
+  bool get nativeSourceReadOnly =>
+      _readOnlyNativeDraft == (_webGeneration, _revision);
 
   @override
   void initState() {
@@ -128,7 +189,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     String css(Color color) =>
         '#${color.toARGB32().toRadixString(16).substring(2)}';
     return _enqueue(() async {
-      await _web!.evaluateJavascript(
+      await _evaluateQueuedJavascript(
         source:
             'window.stroomMath.theme(${jsonEncode(css(colors.onSurface))},'
             '${jsonEncode(css(colors.primary))})',
@@ -141,9 +202,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.showWebView != widget.showWebView) {
       _webGeneration++;
+      _invalidateStaleNativeClipboardCaptures();
+      _retireQueuedNativeReply();
+      _openPauseConfirmed = false;
+      if (_openInputPauses.isEmpty) _notifyOpenInputResumed();
       _pending = Future.value();
       _web = null;
       _ready = false;
+      _sourceReady = false;
+      _unconfirmedSourceImport = null;
       _failure = null;
       _hasUnsupportedSyntax = false;
       _sequence = -1;
@@ -163,6 +230,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
       _lastSelection = widget.controller.selection;
       _preferredVerticalColumn = null;
       _revision++;
+      _invalidateStaleNativeClipboardCaptures();
       unawaited(_syncSource());
     }
   }
@@ -178,6 +246,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
       if (_usesFallback) setState(() {});
       _revision++;
       _sequence = -1;
+      _invalidateStaleNativeClipboardCaptures();
       _preferredVerticalColumn = null;
       if (!_applyingFallbackEdit) {
         _fallbackUndo.clear();
@@ -190,43 +259,211 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
-  Future<void> _enqueue(Future<void> Function() action) {
+  Future<void> _enqueue(
+    Future<void> Function() action, {
+    bool reportFailure = true,
+  }) {
     final generation = _webGeneration;
+    final operation = ++_lastQueuedOperation;
     _pending = _pending.then((_) async {
       if (!mounted || generation != _webGeneration) return;
+      _runningQueuedOperation = operation;
       try {
         await action();
+      } on _RetiredNativeReply {
+        // Open treats the interrupted operation as unread and can retry it.
       } catch (_) {
-        if (mounted && generation == _webGeneration && !_usesFallback) {
-          setState(() => _failure = _label('公式编辑器加载失败，可切换到源码继续编辑。'));
-          widget.onReadyChanged?.call();
-        }
+        if (reportFailure) _reportNativeBridgeFailure(generation);
       }
     });
     return _pending;
   }
 
-  Future<void> _syncSource() {
+  void _reportNativeBridgeFailure(int generation) {
+    if (!mounted || generation != _webGeneration || _usesFallback) return;
+    setState(() => _failure = _label('公式编辑器加载失败，可切换到源码继续编辑。'));
+    widget.onReadyChanged?.call();
+  }
+
+  Future<dynamic> _evaluateQueuedJavascript({
+    required String source,
+    Duration? timeout,
+    ValueChanged<dynamic>? onLateReply,
+  }) async {
+    final retired = Completer<dynamic>();
+    _queuedNativeReply = (operation: _runningQueuedOperation, reply: retired);
+    var stoppedWaiting = false;
+    try {
+      final nativeReply = _web!.evaluateJavascript(source: source);
+      if (onLateReply != null) {
+        unawaited(
+          nativeReply.then<void>((value) {
+            if (stoppedWaiting || retired.isCompleted) onLateReply(value);
+          }, onError: (Object _, StackTrace _) {}),
+        );
+      }
+      final reply = Future.any([nativeReply, retired.future]);
+      return await (timeout == null ? reply : reply.timeout(timeout));
+    } finally {
+      stoppedWaiting = true;
+      if (identical(_queuedNativeReply?.reply, retired))
+        _queuedNativeReply = null;
+    }
+  }
+
+  void _retireQueuedNativeReply() {
+    if (_queuedNativeReply?.reply case final reply? when !reply.isCompleted) {
+      reply.completeError(const _RetiredNativeReply());
+    }
+  }
+
+  Future<bool> _waitForQueuedOperationsForOpen(int generation) async {
+    // The captured queue tail excludes work added after validation started.
+    final throughOperation = _lastQueuedOperation;
+    final completed = _pending.then((_) => true);
+    var interrupted = false;
+    while (mounted && generation == _webGeneration) {
+      if (await completed.timeout(
+        _openSnapshotTimeout,
+        onTimeout: () => false,
+      )) {
+        return !interrupted;
+      }
+      final blocked = _queuedNativeReply;
+      if (!mounted ||
+          generation != _webGeneration ||
+          blocked == null ||
+          blocked.operation > throughOperation) {
+        return false;
+      }
+      _retireQueuedNativeReply();
+      interrupted = true;
+    }
+    return false;
+  }
+
+  Future<void> _syncSource({bool recovering = false}) {
     final source = widget.controller.text;
     final version = _revision;
     final generation = _webGeneration;
     return _enqueue(() async {
       if (_usesFallback || !_ready || version != _revision) return;
-      final result = await _web!.evaluateJavascript(
-        source: 'window.stroomMath.setSource(${jsonEncode(source)}, $version)',
-      );
+      final dynamic result;
+      try {
+        result = await _evaluateQueuedJavascript(
+          source:
+              'window.stroomMath.setSource(${jsonEncode(source)}, $version'
+              '${recovering ? ', true' : ''})',
+          timeout: recovering ? _openSnapshotTimeout : null,
+          onLateReply: (reply) =>
+              _markNativeSourceReadyFromReply(reply, generation, version),
+        );
+      } on _RetiredNativeReply {
+        _checkRetiredSourceImport(generation, version, mayRetry: !recovering);
+        rethrow;
+      } on TimeoutException {
+        if (!recovering) rethrow;
+        _checkRetiredSourceImport(generation, version, mayRetry: false);
+        return;
+      }
       _acceptResult(result, generation);
+      if (_sourceImportUnconfirmed) {
+        _markNativeSourceReadyFromReply(result, generation, version);
+        if (_sourceImportUnconfirmed) {
+          _checkRetiredSourceImport(generation, version, mayRetry: false);
+        }
+      } else {
+        _markNativeSourceReady(generation, version);
+      }
     });
+  }
+
+  void _checkRetiredSourceImport(
+    int generation,
+    int revision, {
+    required bool mayRetry,
+  }) {
+    if (!mounted || generation != _webGeneration || revision != _revision)
+      return;
+    setState(() => _unconfirmedSourceImport = (generation, revision));
+    widget.onReadyChanged?.call();
+    bool stillUnconfirmed() =>
+        mounted &&
+        generation == _webGeneration &&
+        revision == _revision &&
+        _sourceImportUnconfirmed;
+    Future<void> reconcile() async {
+      await _readSnapshot(
+        'window.stroomMath.snapshot()',
+        reportFailure: false,
+        canReadForOpen: stillUnconfirmed,
+      );
+      if (!stillUnconfirmed()) return;
+      if (mayRetry) {
+        await _syncSource(recovering: true);
+      } else {
+        _reportNativeBridgeFailure(generation);
+      }
+    }
+
+    unawaited(reconcile());
+  }
+
+  void _markNativeSourceReady(int generation, int revision) {
+    if (!mounted || generation != _webGeneration || revision != _revision)
+      return;
+    if (_sourceReady && _unconfirmedSourceImport == null) {
+      _resumeOpenInput();
+      return;
+    }
+    setState(() {
+      if (_unconfirmedSourceImport != null) _failure = null;
+      _sourceReady = true;
+      _unconfirmedSourceImport = null;
+    });
+    widget.onReadyChanged?.call();
+    _resumeOpenInput();
+  }
+
+  void _markNativeSourceReadyFromReply(
+    dynamic value,
+    int generation,
+    int revision,
+  ) {
+    try {
+      final snapshot = value is String ? jsonDecode(value) : value;
+      if (snapshot is Map && snapshot['revision'] == revision) {
+        _markNativeSourceReady(generation, revision);
+      }
+    } on FormatException {
+      // A malformed late reply cannot establish readiness.
+    }
   }
 
   @visibleForTesting
   void acceptSnapshot(Map<String, dynamic> snapshot) {
     if (!mounted || snapshot['revision'] != _revision) return;
+    if (snapshot['inputVersion'] case final int version) {
+      final draft = (_webGeneration, _revision);
+      final previous = _nativeInputVersion;
+      if (previous == null ||
+          previous.draft != draft ||
+          version >= previous.version) {
+        _nativeInputVersion = (draft: draft, version: version);
+        _pendingNativeInputDraft = _snapshotHasPendingInput(snapshot)
+            ? draft
+            : null;
+      }
+    }
     final sequence = snapshot['sequence'];
     if (sequence is int) {
       if (sequence < _sequence) return;
       _sequence = sequence;
     }
+    if (snapshot['sourceReadOnly'] case final bool readOnly) {
+      _readOnlyNativeDraft = readOnly ? (_webGeneration, _revision) : null;
+    }
+    _invalidateStaleNativeClipboardCaptures();
     final errors = snapshot['errors'];
     if (errors is List) {
       final hasErrors = errors.isNotEmpty;
@@ -266,7 +503,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final generation = _webGeneration;
     return _enqueue(() async {
       if (!_ready || _failure != null) return;
-      final result = await _web!.evaluateJavascript(
+      final result = await _evaluateQueuedJavascript(
         source:
             'window.stroomMath.command(${jsonEncode(kind)}, ${jsonEncode(value)})',
       );
@@ -513,20 +750,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final sourceRevision = _revision;
     final generation = _webGeneration;
     if (action == 'paste') {
-      dynamic capturedValue;
-      await _enqueue(() async {
-        if (!_ready || _failure != null) return;
-        capturedValue = await _web!.evaluateJavascript(
-          source: 'window.stroomMath.capturePaste()',
-        );
-      });
-      final clipboardText = clipboardReader != null
-          ? await clipboardReader()
-          : (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if (nativeSourceReadOnly) return;
+      final capturedValue = await _captureNativeClipboard(
+        'window.stroomMath.capturePaste()',
+        canRead: () => _failure == null,
+      );
       if (!mounted ||
           generation != _webGeneration ||
-          clipboardText == null ||
-          capturedValue is! String)
+          !(isTargetActive?.call() ?? true) ||
+          capturedValue == null)
         return;
       final state = Map<String, dynamic>.from(jsonDecode(capturedValue) as Map);
       final revision = state['revision'];
@@ -534,37 +766,56 @@ class MathFormulaFieldState extends State<MathFormulaField>
       final latex = state['latex'];
       final selection = state['selection'];
       if (revision is! int ||
+          revision != sourceRevision ||
           sequence is! int ||
           latex is! String ||
           selection is! String) {
         return;
       }
-      await _enqueue(() async {
-        if (!_ready || _failure != null || !(isTargetActive?.call() ?? true)) {
-          return;
-        }
-        _acceptResult(
-          await _web!.evaluateJavascript(
-            source:
-                'window.stroomMath.pasteIfUnchanged('
-                '$revision, $sequence, ${jsonEncode(latex)}, '
-                '${jsonEncode(selection)}, ${jsonEncode(clipboardText)})',
-          ),
-          generation,
-        );
-      });
+      final capture = (
+        generation: generation,
+        revision: revision,
+        sequence: sequence,
+      );
+      final canceled = Completer<void>();
+      bool canPaste() =>
+          mounted &&
+          !canceled.isCompleted &&
+          _matchesNativePaste(capture) &&
+          (isTargetActive?.call() ?? true);
+      if (!canPaste()) return;
+      _nativePasteCaptures[canceled] = capture;
+      Future<void> readAndPaste() async {
+        final clipboardText = clipboardReader != null
+            ? await clipboardReader()
+            : (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+        if (!canPaste() || clipboardText == null) return;
+        await _enqueueClipboardMutation(generation, () async {
+          if (!_ready || _failure != null || !canPaste()) return;
+          _nativePasteCaptures.remove(canceled);
+          _acceptResult(
+            await _evaluateQueuedJavascript(
+              source:
+                  'window.stroomMath.pasteIfUnchanged('
+                  '$revision, $sequence, ${jsonEncode(latex)}, '
+                  '${jsonEncode(selection)}, ${jsonEncode(clipboardText)})',
+            ),
+            generation,
+          );
+        });
+      }
+
+      try {
+        await Future.any([readAndPaste(), canceled.future]);
+      } finally {
+        _nativePasteCaptures.remove(canceled);
+      }
       return;
     }
-    dynamic capturedSelection;
-    await _enqueue(() async {
-      if (!_ready) return;
-      capturedSelection = await _web!.evaluateJavascript(
-        source: 'window.stroomMath.cutSelection()',
-      );
-    });
-    if (!mounted ||
-        generation != _webGeneration ||
-        capturedSelection is! String)
+    final capturedSelection = await _captureNativeClipboard(
+      'window.stroomMath.cutSelection()',
+    );
+    if (!mounted || generation != _webGeneration || capturedSelection == null)
       return;
     final selection = Map<String, dynamic>.from(
       jsonDecode(capturedSelection) as Map,
@@ -572,25 +823,53 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final latex = selection['latex'];
     final selectionToken = selection['selection'];
     if (latex is! String || latex.isEmpty) return;
-    if (clipboardWriter != null) {
-      await clipboardWriter(latex);
-    } else {
-      await Clipboard.setData(ClipboardData(text: latex));
+    Future<void> writeSelection() async {
+      if (clipboardWriter != null) {
+        await clipboardWriter(latex);
+      } else {
+        await Clipboard.setData(ClipboardData(text: latex));
+      }
     }
-    if (action == 'cut' &&
+
+    if (action != 'cut' || selectionToken is! String || nativeSourceReadOnly) {
+      await writeSelection();
+      return;
+    }
+
+    final canceled = Completer<void>();
+    bool canCut() =>
         mounted &&
+        !canceled.isCompleted &&
+        !nativeSourceReadOnly &&
         generation == _webGeneration &&
-        (isTargetActive?.call() ?? true) &&
-        selectionToken is String) {
-      await _enqueue(() async {
-        if (!_ready ||
-            !(isTargetActive?.call() ?? true) ||
-            !identical(widget.controller, sourceController) ||
-            _revision != sourceRevision) {
-          return;
-        }
+        _revision == sourceRevision &&
+        identical(widget.controller, sourceController) &&
+        (isTargetActive?.call() ?? true);
+    if (!canCut()) {
+      await writeSelection();
+      return;
+    }
+    _nativeCutCaptures[canceled] = (
+      generation: generation,
+      revision: sourceRevision,
+      selection: selectionToken,
+      latex: latex,
+    );
+    if (_pausedCutSelection case (token: final token, capture: final paused)
+        when inputPausedForOpen &&
+            _openPauseToken == token &&
+            paused.generation == generation &&
+            paused.revision == sourceRevision) {
+      _invalidateStaleNativeCuts(paused);
+    }
+    Future<void> writeAndCut() async {
+      await writeSelection();
+      if (!canCut()) return;
+      await _enqueueClipboardMutation(generation, () async {
+        if (!_ready || !canCut()) return;
+        _nativeCutCaptures.remove(canceled);
         _acceptResult(
-          await _web!.evaluateJavascript(
+          await _evaluateQueuedJavascript(
             source:
                 'window.stroomMath.deleteSelection('
                 '${jsonEncode(selectionToken)}, ${jsonEncode(latex)})',
@@ -599,6 +878,86 @@ class MathFormulaFieldState extends State<MathFormulaField>
         );
       });
     }
+
+    try {
+      await Future.any([writeAndCut(), canceled.future]);
+    } finally {
+      _nativeCutCaptures.remove(canceled);
+    }
+  }
+
+  Future<String?> _captureNativeClipboard(
+    String source, {
+    bool Function()? canRead,
+  }) async {
+    final generation = _webGeneration;
+    Future<String?>? response;
+    await _enqueue(() async {
+      if (!_ready || canRead?.call() == false) return;
+      // Dispatch after earlier mutations, but let Open inspect the draft while
+      // the read-only capture reply and its pending command are still live.
+      response = _web!
+          .evaluateJavascript(source: source)
+          .then<String?>(
+            (value) => value is String ? value : null,
+            onError: (Object _, StackTrace _) {
+              _reportNativeBridgeFailure(generation);
+              return null;
+            },
+          );
+    });
+    final reply = response;
+    return reply == null ? null : await reply;
+  }
+
+  bool _matchesNativePaste(
+    ({int generation, int revision, int sequence}) capture,
+  ) =>
+      !nativeSourceReadOnly &&
+      capture.generation == _webGeneration &&
+      capture.revision == _revision &&
+      capture.sequence >= _sequence;
+
+  void _invalidateStaleNativeClipboardCaptures() {
+    for (final MapEntry(key: canceled, value: capture)
+        in _nativePasteCaptures.entries) {
+      if (!canceled.isCompleted && !_matchesNativePaste(capture))
+        canceled.complete();
+    }
+    _invalidateStaleNativeCuts();
+  }
+
+  void _invalidateStaleNativeCuts([_NativeCutCapture? selection]) {
+    for (final MapEntry(key: canceled, value: capture)
+        in _nativeCutCaptures.entries) {
+      final staleSource =
+          capture.generation != _webGeneration || capture.revision != _revision;
+      final staleSelection = selection != null && capture != selection;
+      if (!canceled.isCompleted &&
+          (nativeSourceReadOnly || staleSource || staleSelection))
+        canceled.complete();
+    }
+  }
+
+  Future<void> _enqueueClipboardMutation(
+    int generation,
+    Future<void> Function() mutation,
+  ) async {
+    while (mounted && generation == _webGeneration) {
+      if (_openInputResumed case final resumed?) {
+        await resumed.future;
+        continue;
+      }
+      var pausedBeforeDispatch = false;
+      await _enqueue(() async {
+        if (inputPausedForOpen) {
+          pausedBeforeDispatch = true;
+          return;
+        }
+        await mutation();
+      });
+      if (!pausedBeforeDispatch) return;
+    }
   }
 
   Future<void> flush() async {
@@ -606,67 +965,347 @@ class MathFormulaFieldState extends State<MathFormulaField>
   }
 
   /// Whether the current source includes the latest editor snapshot.
-  Future<bool> flushSnapshot() => _readSnapshot('window.stroomMath.snapshot()');
+  Future<bool> flushSnapshot({
+    bool reportFailure = true,
+    bool Function()? canReadForOpen,
+  }) async =>
+      (await _readSnapshot(
+        'window.stroomMath.snapshot()',
+        reportFailure: reportFailure,
+        canReadForOpen: canReadForOpen,
+      )) ==
+      true;
 
   /// Blurs the native editor and reads its final snapshot.
-  Future<bool> blurAndFlush() => _readSnapshot('window.stroomMath.blur()');
+  Future<bool> blurAndFlush() async =>
+      (await _readSnapshot('window.stroomMath.blur()', reportFailure: true)) ==
+      true;
 
-  Future<bool> _readSnapshot(String source) async {
+  /// Open handles this blur and its read result in the same validation.
+  Future<bool> blurAndFlushForOpen(bool Function() isLive) async =>
+      (await _readSnapshot(
+        'window.stroomMath.blur(true)',
+        reportFailure: false,
+        canReadForOpen: isLive,
+      )) ==
+      true;
+
+  /// Suspends native input before taking a snapshot for a drawing switch.
+  /// Returns null for an unread snapshot and false if native input is pending.
+  Future<bool?> pauseInputForOpen(Object owner) async {
+    if (_openInputPauses.add(owner) && _openInputPauses.length == 1) {
+      _cancelOpenResumeRetry();
+      _openPauseToken++;
+      _openPauseConfirmed = false;
+      _openInputResumed ??= Completer<void>();
+      widget.onReadyChanged?.call();
+    }
+    final generation = _webGeneration;
+    final token = _openPauseToken;
+    bool isCurrent() =>
+        mounted &&
+        generation == _webGeneration &&
+        token == _openPauseToken &&
+        _openInputPauses.contains(owner);
+    var retriedDeferredPause = false;
+    while (isCurrent()) {
+      final sourceRevision = _revision;
+      var delay = 0;
+      var supersededDeferredPause = false;
+      final flushed = await _readSnapshot(
+        _pauseNativeInputScript(snapshot: true),
+        reportFailure: false,
+        onFormattingDelay: (milliseconds) => delay = milliseconds,
+        canReadForOpen: isCurrent,
+        onPausedSnapshot: () {
+          if (isCurrent()) _openPauseConfirmed = true;
+        },
+        onSupersededDeferredPause: () => supersededDeferredPause = true,
+      );
+      if (!isCurrent()) return null;
+      if (flushed == null && _ready && !_openPauseConfirmed) {
+        try {
+          // The lock can succeed even when reading the snapshot fails.
+          final paused = await _web!
+              .evaluateJavascript(
+                source: 'window.stroomMath.hasOpenPause($token)',
+              )
+              .timeout(_openBridgeTimeout);
+          if (paused == true && isCurrent()) _openPauseConfirmed = true;
+        } catch (_) {
+          // Preserve the uncertain pause if the bridge cannot confirm it.
+        }
+      }
+      if (!isCurrent()) return null;
+      if (supersededDeferredPause &&
+          _openPauseConfirmed &&
+          !retriedDeferredPause) {
+        retriedDeferredPause = true;
+        continue;
+      }
+      if (delay <= 0) {
+        if (flushed != null) {
+          _pausedPendingDraft =
+              !flushed && _openPauseConfirmed && sourceRevision == _revision
+              ? (identity: (generation, sourceRevision, token), settled: false)
+              : null;
+          return flushed;
+        }
+        if (_hasCurrentPausedPendingDraft) {
+          // A failed retry does not erase a draft read under this same lock.
+          if (_pausedPendingDraft!.settled) return true;
+          if (hasPendingNativeInput) return false;
+        }
+        return null;
+      }
+      _pausedPendingDraft = null;
+      final settled = Completer<void>();
+      final timer = Timer(Duration(milliseconds: delay), settled.complete);
+      await Future.any([settled.future, _openInputResumed!.future]);
+      timer.cancel();
+    }
+    return null;
+  }
+
+  String _pauseNativeInputScript({bool snapshot = false}) =>
+      'window.stroomMath.acceptOpenPause($_openPauseToken, true) && '
+      '(window.stroomMath.setOpenPaused(true)'
+      '${snapshot ? ', window.stroomMath.withCutSelection(window.stroomMath.snapshot())' : ''})';
+
+  void resumeInputAfterOpen(Object owner) {
+    if (_openInputPauses.remove(owner) && _openInputPauses.isEmpty) {
+      _resumeOpenInput();
+    }
+  }
+
+  void _resumeOpenInput() {
+    _cancelOpenResumeRetry();
+    if (!mounted ||
+        _sourceImportUnconfirmed ||
+        !inputPausedForOpen ||
+        _openInputPauses.isNotEmpty)
+      return;
+    final token = _openPauseToken;
+    if (_resumingOpenToken == token) return;
+    _resumingOpenToken = token;
+    unawaited(_resumeNativeInput(_webGeneration, token));
+  }
+
+  Future<void> _resumeNativeInput(int generation, int token) async {
+    bool isCurrent() =>
+        mounted &&
+        generation == _webGeneration &&
+        token == _openPauseToken &&
+        _openInputPauses.isEmpty &&
+        !_sourceImportUnconfirmed &&
+        inputPausedForOpen;
+
+    try {
+      for (var attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+        try {
+          if (_ready && !_usesFallback) {
+            // Do not put resume behind a snapshot whose response has stalled.
+            // The native token prevents releasing a more recent pause.
+            final resumed = await _web!
+                .evaluateJavascript(
+                  source:
+                      'window.stroomMath.acceptOpenPause($token, false) '
+                      '? window.stroomMath.setOpenPaused(false) : true',
+                )
+                .timeout(_openBridgeTimeout);
+            if (resumed != true) continue;
+          }
+        } catch (_) {
+          // Keep waiting clipboard work suspended if the resume call failed.
+          continue;
+        }
+        if (isCurrent()) {
+          _notifyOpenInputResumed();
+          widget.onReadyChanged?.call();
+        }
+        return;
+      }
+      if (isCurrent()) {
+        _openResumeRetry ??= Timer(
+          const Duration(milliseconds: 200),
+          _resumeOpenInput,
+        );
+      }
+    } finally {
+      if (_resumingOpenToken == token) _resumingOpenToken = null;
+    }
+  }
+
+  void _cancelOpenResumeRetry() {
+    _openResumeRetry?.cancel();
+    _openResumeRetry = null;
+  }
+
+  void _notifyOpenInputResumed() {
+    _cancelOpenResumeRetry();
+    _openPauseConfirmed = false;
+    _pausedCutSelection = null;
+    _pausedPendingDraft = null;
+    _openInputResumed?.complete();
+    _openInputResumed = null;
+  }
+
+  Future<bool?> _readSnapshot(
+    String source, {
+    required bool reportFailure,
+    ValueChanged<int>? onFormattingDelay,
+    bool Function()? canReadForOpen,
+    VoidCallback? onPausedSnapshot,
+    VoidCallback? onSupersededDeferredPause,
+  }) async {
     if (_usesFallback) return true;
     final generation = _webGeneration;
-    var flushed = false;
-    await _enqueue(() async {
+    bool? synced;
+    Future<void> read() async {
       if (!_ready) return;
-      final value = await _web!.evaluateJavascript(source: source);
+      final request = ++_nativeSnapshotRequest;
+      final value = await (canReadForOpen == null
+          ? _evaluateQueuedJavascript(source: source)
+          : _web!
+                .evaluateJavascript(source: source)
+                .timeout(_openSnapshotTimeout));
       final snapshot = value is String ? jsonDecode(value) : value;
       if (!mounted ||
           generation != _webGeneration ||
           snapshot is! Map ||
-          snapshot['revision'] != _revision) {
+          canReadForOpen?.call() == false) {
         return;
       }
+      final pauseDeferred =
+          onPausedSnapshot != null && snapshot['openPaused'] == false;
+      if (snapshot['revision'] != _revision) {
+        // MathLive remains inert until its first source import. A valid
+        // snapshot of that state proves there is no native draft to recover.
+        if (!_sourceReady &&
+            snapshot['revision'] == -1 &&
+            snapshot['edited'] == false &&
+            snapshot['pendingInput'] == false) {
+          if (!pauseDeferred) onPausedSnapshot?.call();
+          synced = true;
+        }
+        return;
+      }
+      if (!pauseDeferred) onPausedSnapshot?.call();
+      if (snapshot['cutSelection'] case final Map cut
+          when onPausedSnapshot != null && !pauseDeferred) {
+        final selection = cut['selection'];
+        final latex = cut['latex'];
+        if (selection is String && latex is String) {
+          final capture = (
+            generation: generation,
+            revision: _revision,
+            selection: selection,
+            latex: latex,
+          );
+          _pausedCutSelection = (token: _openPauseToken, capture: capture);
+          _invalidateStaleNativeCuts(capture);
+        }
+      }
+      _markNativeSourceReady(generation, _revision);
+      final pendingInput = _snapshotHasPendingInput(snapshot);
+      // A failed read says nothing about a previously reported native edit.
+      // Also keep a superseded read from clearing a newer pending snapshot.
+      if (snapshot['inputVersion'] is! int &&
+          request > _acceptedNativeSnapshotRequest &&
+          canReadForOpen?.call() != false) {
+        _acceptedNativeSnapshotRequest = request;
+        _pendingNativeInputDraft = pendingInput
+            ? (generation, _revision)
+            : null;
+      }
       acceptSnapshot(Map<String, dynamic>.from(snapshot));
-      flushed = true;
-    });
-    return flushed;
+      if (snapshot['formattingDelay'] case final int delay) {
+        onFormattingDelay?.call(delay);
+      }
+      if (pauseDeferred && !hasPendingNativeInput) {
+        final latest = _nativeInputVersion;
+        final version = snapshot['inputVersion'];
+        if (latest != null &&
+            latest.draft == (generation, _revision) &&
+            version is int &&
+            version < latest.version) {
+          onSupersededDeferredPause?.call();
+        }
+      } else {
+        synced = !hasPendingNativeInput;
+      }
+    }
+
+    if (canReadForOpen == null) {
+      await _enqueue(read, reportFailure: reportFailure);
+    } else {
+      // Take the snapshot after already queued writes, but don't hold that
+      // queue while waiting for a read that may outlive this Open request.
+      try {
+        if (!await _waitForQueuedOperationsForOpen(generation)) return null;
+        if (canReadForOpen()) await read();
+      } catch (_) {
+        return null;
+      }
+    }
+    return synced;
   }
 
   Future<void> activate() async {
     super.activate();
+    final generation = _webGeneration;
+    _resumeOpenInput();
     _sourceFocus.unfocus();
     await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    if (!mounted || generation != _webGeneration) return;
     widget.onActivate();
     await _enqueue(() async {
       if (_ready)
-        await _web!.evaluateJavascript(source: 'window.stroomMath.activate()');
+        await _evaluateQueuedJavascript(source: 'window.stroomMath.activate()');
     });
   }
 
   Future<void> dismiss() => _enqueue(() async {
     if (_ready)
-      await _web!.evaluateJavascript(source: 'window.stroomMath.blur()');
+      await _evaluateQueuedJavascript(source: 'window.stroomMath.blur()');
   });
 
   Future<void> _toggle() async {
+    // Open can retire a row's bridge reply before the row is unmounted.
+    final generation = _webGeneration;
+    bool isCurrentEditor() => mounted && generation == _webGeneration;
     final next = !widget.mathematical;
     if (next) {
       await flush();
-      if (!mounted) return;
+      if (!isCurrentEditor()) return;
       widget.onModeChanged(true);
       await activate();
       return;
     }
     final blurred = await blurAndFlush();
-    if (!mounted) return;
+    if (!isCurrentEditor()) return;
     widget.onModeChanged(false);
     if (blurred) widget.onNativeBlur?.call();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _sourceFocus.requestFocus();
+      if (isCurrentEditor()) _sourceFocus.requestFocus();
     });
+  }
+
+  /// Rejects pending native messages before the workspace replaces this row.
+  void invalidateNativeBridge() {
+    _webGeneration++;
+    _invalidateStaleNativeClipboardCaptures();
+    _retireQueuedNativeReply();
+    _openInputPauses.clear();
+    _notifyOpenInputResumed();
   }
 
   @override
   void dispose() {
+    _webGeneration++;
+    _invalidateStaleNativeClipboardCaptures();
+    _retireQueuedNativeReply();
+    _notifyOpenInputResumed();
     widget.controller.removeListener(_sourceChanged);
     _sourceFocus.dispose();
     super.dispose();
@@ -764,14 +1403,50 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                       );
                                       acceptSnapshot(message);
                                       if (message['revision'] == _revision &&
+                                          message['type'] ==
+                                              'native-input-settled' &&
+                                          !hasPendingNativeInput) {
+                                        if (_openInputPauses.isNotEmpty &&
+                                            message['openPaused'] == true &&
+                                            message['openPauseToken'] ==
+                                                _openPauseToken) {
+                                          _openPauseConfirmed = true;
+                                          final known = _nativeInputVersion;
+                                          if (known != null &&
+                                              known.draft ==
+                                                  (generation, _revision) &&
+                                              known.version ==
+                                                  message['inputVersion']) {
+                                            _pausedPendingDraft = (
+                                              identity: (
+                                                generation,
+                                                _revision,
+                                                _openPauseToken,
+                                              ),
+                                              settled: true,
+                                            );
+                                          }
+                                        }
+                                        if (_hasCurrentPausedPendingDraft) {
+                                          _pausedPendingDraft = (
+                                            identity:
+                                                _pausedPendingDraft!.identity,
+                                            settled: true,
+                                          );
+                                        }
+                                        widget.onNativeInputSettled?.call();
+                                      }
+                                      if (message['revision'] == _revision &&
                                           (message['type'] == 'focus' ||
                                               message['type'] == 'tap') &&
-                                          widget.mathematical) {
+                                          widget.mathematical &&
+                                          !inputPausedForOpen) {
                                         widget.onActivate();
                                       }
                                       final sequence = message['sequence'];
                                       if (message['revision'] == _revision &&
                                           message['type'] == 'blur' &&
+                                          !inputPausedForOpen &&
                                           (sequence is! int ||
                                               sequence >= _sequence)) {
                                         widget.onNativeBlur?.call();
@@ -787,6 +1462,22 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                   if (!mounted || generation != _webGeneration)
                                     return;
                                   _ready = true;
+                                  if (_openInputPauses.isNotEmpty) {
+                                    // Queue both scripts before yielding so
+                                    // Open reads wait for the source import.
+                                    unawaited(
+                                      _enqueue(() async {
+                                        if (_openInputPauses.isNotEmpty) {
+                                          await controller
+                                              .evaluateJavascript(
+                                                source:
+                                                    _pauseNativeInputScript(),
+                                              )
+                                              .timeout(_openBridgeTimeout);
+                                        }
+                                      }, reportFailure: false),
+                                    );
+                                  }
                                   await _syncSource();
                                   if (!mounted || generation != _webGeneration)
                                     return;
@@ -809,7 +1500,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                   }
                                 },
                               ),
-                              if (!_ready || _failure != null)
+                              if (_sourceImportUnconfirmed)
+                                const Positioned.fill(child: AbsorbPointer()),
+                              if (!ready)
                                 Center(
                                   child: _failure == null
                                       ? const SizedBox(
