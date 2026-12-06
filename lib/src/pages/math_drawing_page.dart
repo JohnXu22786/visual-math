@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as dart_math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,7 +71,8 @@ class MathDrawingPage extends StatefulWidget {
 }
 
 class _MathDrawingPageState extends State<MathDrawingPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin
+    implements PopEntry<Object?> {
   late final TabController _tabController;
   final GlobalKey<MathCanvasState> _canvasKey = GlobalKey();
   final GlobalKey<MathCanvas3DState> _canvas3DKey = GlobalKey();
@@ -89,6 +92,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   _FormulaState? _activeFormula;
   bool _mathMode = true;
   bool _keyboardVisible = false;
+  int _editorActivation = 0;
   bool _modeTouched = false;
   static const _modePreference = 'math_drawing_mathematical_input';
   final Map<String, MathParameter> _parameters = {};
@@ -99,6 +103,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   bool _needsRestore3DReplot = false;
 
   void _invalidatePlots() {
+    _drawingRevision++;
     _plot2DDirty = true;
     _plot3DDirty = true;
   }
@@ -109,8 +114,26 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   String? _currentDocumentName;
   Map<String, dynamic> _currentDocumentExtensions = const {};
   String? _savedDrawingFingerprint;
+  bool _restorePending = false;
+  int _restoreRequest = 0;
+  bool _recordingRestoreBaseline = false;
+  bool _deferredRestoreViewportChange = false;
+  final List<VoidCallback> _deferredRestoreCallbacks = [];
+  int _drawingRevision = 0;
   int _drawingOpenRequest = 0;
   int _drawingDocumentGeneration = 0;
+  Future<String?>? _pendingDrawingSave;
+  Completer<void>? _saveRouteChanged;
+  final Set<ModalRoute<Object?>> _workspaceDialogs = {};
+
+  ModalRoute<Object?>? _route;
+  bool _handlingBack = false;
+  bool Function()? _canCompleteWorkspacePop;
+
+  @override
+  late final _WorkspacePopNotifier canPopNotifier = _WorkspacePopNotifier(
+    () => _canPopWorkspace,
+  );
 
   @override
   void initState() {
@@ -169,12 +192,22 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (document != null) {
       _currentDocumentName = document.name;
       _currentDocumentExtensions = document.extensions;
-      _restoreSnapshot(document.drawing);
-      _scheduleSavedDrawingFingerprint();
+      _restoreSnapshot(document.drawing, markSaved: true);
     } else {
-      _scheduleSavedDrawingFingerprint();
+      _savedDrawingFingerprint = _currentDrawingFingerprint();
     }
     _syncController();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    _notifySaveRouteChanged();
+    if (route == _route) return;
+    _route?.unregisterPopEntry(this);
+    _route = route;
+    route?.registerPopEntry(this);
   }
 
   @override
@@ -215,6 +248,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   @override
   void dispose() {
+    _notifySaveRouteChanged();
+    for (final dialog in _workspaceDialogs) {
+      _removeWorkspaceDialog(dialog);
+    }
+    _workspaceDialogs.clear();
+    _route?.unregisterPopEntry(this);
+    canPopNotifier.dispose();
     for (final f in _formulas) {
       f.controller.dispose();
     }
@@ -239,6 +279,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setMode(bool mathematical, _FormulaState formula) {
+    if (mathematical) {
+      _editorActivation++;
+    } else if (_activeFormula != formula &&
+        _activeFormula?.webEditorActive == true) {
+      if (_activeEditor case final previousEditor?) {
+        unawaited(_dismissEditor(previousEditor));
+      }
+    }
     _modeTouched = true;
     setState(() {
       _mathMode = mathematical;
@@ -248,9 +296,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           (widget.options.showKeyboard ||
               widget.options.keyboardBuilder != null);
     });
-    if (mathematical) {
-      _ensureFormulaVisible(formula);
-    }
+    if (mathematical) _ensureFormulaVisible(formula);
     if (widget.options.persistence.enabled) {
       unawaited(
         SharedPreferences.getInstance().then(
@@ -278,6 +324,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _activateFormula(_FormulaState formula) {
     if (!_mathMode) return;
+    final activation = ++_editorActivation;
+    if (_activeFormula != formula) _activeFormula?.webEditorActive = false;
+    if (formula.editorKey.currentState?.supportsStructuredEditing == true) {
+      formula.webEditorActive = true;
+      formula.webActivationAwaitingFlush = activation;
+    }
     _modeTouched = true;
     final keyboardWasHidden = !_keyboardVisible;
     if (!keyboardWasHidden && _activeFormula == formula) return;
@@ -292,10 +344,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _ensureFormulaVisible(formula);
   }
 
-  Future<void> _flushEditors() async {
+  Future<bool> _flushEditors() async {
+    var synced = true;
     for (final formula in List<_FormulaState>.of(_formulas)) {
-      await formula.editorKey.currentState?.flush();
+      final activation = formula.webActivationAwaitingFlush;
+      final flushed = await formula.editorKey.currentState?.flushSnapshot();
+      if (formula.webActivationAwaitingFlush == null) continue;
+      if (flushed != true || formula.webActivationAwaitingFlush != activation) {
+        synced = false;
+      } else if (!formula.webEditorActive) {
+        formula.webActivationAwaitingFlush = null;
+      }
     }
+    return synced;
   }
 
   MathDrawingSnapshot _makeSnapshot() {
@@ -378,14 +439,36 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  String _drawingFingerprint(MathDrawingSnapshot snapshot) =>
-      MathDrawingDocument(name: '__untitled__', drawing: snapshot).encode();
+  double _drawingViewportCenterY(MathDrawingSnapshot snapshot) {
+    final viewport = snapshot.viewport2D;
+    return _canvasKey.currentState?.viewportCenterY ??
+        viewport.yMin + (viewport.yMax - viewport.yMin) / 2;
+  }
 
-  void _scheduleSavedDrawingFingerprint() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted)
-        _savedDrawingFingerprint = _drawingFingerprint(_makeSnapshot());
-    });
+  String? _drawingFingerprint(MathDrawingSnapshot snapshot, double centerY) {
+    try {
+      final document = MathDrawingDocument(
+        name: '__untitled__',
+        drawing: snapshot,
+      );
+      final content = document.toJson()['drawing'] as Map<String, dynamic>;
+      // Only the center and horizontal bounds persist through layout changes.
+      content['viewport2D'] = {
+        'xMin': snapshot.viewport2D.xMin,
+        'xMax': snapshot.viewport2D.xMax,
+        'centerY': centerY,
+      };
+      return jsonEncode(content);
+    } on FormatException {
+      return null;
+    } on JsonUnsupportedObjectError {
+      return null;
+    }
+  }
+
+  String? _currentDrawingFingerprint() {
+    final snapshot = _makeSnapshot();
+    return _drawingFingerprint(snapshot, _drawingViewportCenterY(snapshot));
   }
 
   FormulaEntry _formulaEntryForSnapshot(_FormulaState formula) {
@@ -424,12 +507,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   };
 
   void _syncController() {
+    if (_recordingRestoreBaseline) return;
+    _drawingRevision++;
     final controller = widget.controller;
     if (controller != null) controller.publish(_makeSnapshot());
   }
 
   void _setActiveTool(ConstructionTool tool) {
     setState(() {
+      if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
     });
@@ -450,6 +536,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _publish3DChange() {
+    if (_recordingRestoreBaseline) return;
+    _drawingRevision++;
     final controller = widget.controller;
     if (controller == null) return;
     final previousScene = _lastReportedScene;
@@ -541,6 +629,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _setParameters(Map<String, MathParameter> parameters) {
     setState(() {
+      _drawingRevision++;
       _parameters
         ..clear()
         ..addAll(parameters);
@@ -566,9 +655,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _syncController();
   }
 
-  void _restoreSnapshot(MathDrawingSnapshot snapshot) {
+  void _restoreSnapshot(
+    MathDrawingSnapshot snapshot, {
+    bool markSaved = false,
+  }) {
+    final request = ++_restoreRequest;
+    if (_recordingRestoreBaseline) {
+      // A superseded restore cannot establish the current drawing as saved.
+      _savedDrawingFingerprint = null;
+      _deferredRestoreCallbacks.clear();
+      _deferredRestoreViewportChange = false;
+    }
+    _recordingRestoreBaseline = markSaved;
+    _restorePending = true;
     _restoredSnapshot = snapshot;
-    final controller = widget.controller;
     final restoredView = switch (snapshot.activeView) {
       ViewMode.mode2D when widget.options.show2D => ViewMode.mode2D,
       ViewMode.mode3D when widget.options.show3D => ViewMode.mode3D,
@@ -626,8 +726,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _polygonSides = snapshot.polygonSides3D;
       _activeParameterNames = _parameters.keys.toSet();
     });
+    final restoredRevision = _drawingRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || request != _restoreRequest) return;
+      final finishBaseline = markSaved
+          ? () => _recordRestoreBaseline(
+              unchanged: _drawingRevision == restoredRevision,
+            )
+          : null;
+      _restorePending = false;
       _canvasKey.currentState?.setViewport(
         snapshot.viewport2D.xMin,
         snapshot.viewport2D.yMin,
@@ -659,25 +766,95 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _plottedFormulas = [];
       unawaited(_canvasKey.currentState?.setFormulas([]) ?? Future.value());
       if (restoredView == ViewMode.mode2D) {
-        unawaited(_plotAll());
+        // The restored source is already in the Dart controllers. Normalize
+        // the drawing before the saved fingerprint is captured this frame.
+        _plotCurrentView(
+          removeEmptyFormulaCache: false,
+          beforePublish: finishBaseline,
+        );
       } else {
         // Rebuild formula geometry from its source in the saved view. Parsing
         // a valid 3D parametric formula as a 2D expression can fail, so only
         // formulas valid in 2D are also plotted on the offstage canvas.
         _plotAll2D(skipInvalid: true);
         _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
+        finishBaseline?.call();
         _syncController();
       }
     });
     _syncController();
-    controller?.publish(_makeSnapshot());
+  }
+
+  void _recordRestoreBaseline({required bool unchanged}) {
+    _savedDrawingFingerprint = unchanged ? _currentDrawingFingerprint() : null;
+    _recordingRestoreBaseline = false;
+    final callbacks = List<VoidCallback>.of(_deferredRestoreCallbacks);
+    _deferredRestoreCallbacks.clear();
+    _publish3DChange();
+    for (final callback in callbacks) {
+      callback();
+    }
+    if (_deferredRestoreViewportChange) {
+      _deferredRestoreViewportChange = false;
+      _report2DViewportChange();
+    }
+  }
+
+  void _notifyHost(VoidCallback callback) {
+    if (_recordingRestoreBaseline) {
+      _deferredRestoreCallbacks.add(callback);
+    } else {
+      callback();
+    }
+  }
+
+  void _report2DViewportChange() {
+    if (_recordingRestoreBaseline) {
+      _deferredRestoreViewportChange = true;
+      return;
+    }
+    _syncController();
+    widget.controller?.onViewportChanged?.call(_makeSnapshot());
+  }
+
+  Future<T?> _showWorkspaceDialog<T>({required WidgetBuilder builder}) async {
+    ModalRoute<T>? dialog;
+    try {
+      return await showDialog<T>(
+        context: context,
+        builder: (dialogContext) {
+          final route = ModalRoute.of<T>(dialogContext);
+          if (!mounted) {
+            if (route != null) _removeWorkspaceDialog(route);
+            return const SizedBox.shrink();
+          }
+          if (route != null) {
+            dialog = route;
+            _workspaceDialogs.add(route);
+          }
+          return builder(dialogContext);
+        },
+      );
+    } finally {
+      _workspaceDialogs.remove(dialog);
+      _notifySaveRouteChanged();
+    }
+  }
+
+  void _removeWorkspaceDialog(ModalRoute<Object?> dialog) {
+    // The navigator can still be updating its history during disposal.
+    scheduleMicrotask(() {
+      final navigator = dialog.navigator;
+      if (navigator != null && navigator.mounted && dialog.isActive) {
+        navigator.removeRoute(dialog);
+      }
+    });
   }
 
   Future<String?> _askDocumentName() async {
     var value = '';
     var validationMessage = '';
-    return showDialog<String>(
-      context: context,
+    return _showWorkspaceDialog<String>(
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('保存绘图'),
@@ -730,15 +907,70 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<String?> _saveDrawing({int? openRequest}) async {
+    if (_pendingDrawingSave case final pending?) {
+      if (openRequest == null) return pending;
+      final generation = _drawingDocumentGeneration;
+      final leaving = _handlingBack;
+      final saved = await pending;
+      if (saved != null ||
+          generation != _drawingDocumentGeneration ||
+          !_isCurrentDrawingRequest(openRequest, leaving: leaving)) {
+        return saved;
+      }
+      // The current request chose Save independently of the earlier write.
+      // A superseded request may no longer be allowed to offer overwrite.
+      return _saveDrawing(openRequest: openRequest);
+    }
+    final save = _writeDrawing(openRequest: openRequest);
+    setState(() {
+      _pendingDrawingSave = save;
+    });
+    try {
+      return await save;
+    } finally {
+      if (mounted && identical(_pendingDrawingSave, save)) {
+        setState(() => _pendingDrawingSave = null);
+      }
+    }
+  }
+
+  void _notifySaveRouteChanged() {
+    _saveRouteChanged?.complete();
+    _saveRouteChanged = null;
+  }
+
+  Future<void> _waitForVisibleWorkspace(bool Function() canWait) async {
+    // A drawing list or host dialog can cover this route while storage
+    // finishes. Present the result once the drawing is visible again.
+    while (canWait() && !_isWorkspaceRouteCurrent) {
+      final changed = _saveRouteChanged ??= Completer<void>();
+      // A host dialog may close without notifying this workspace, including
+      // when it is pushed and dismissed before the next layout.
+      final retry = Timer(
+        const Duration(milliseconds: 100),
+        _notifySaveRouteChanged,
+      );
+      await changed.future;
+      retry.cancel();
+    }
+  }
+
+  Future<String?> _writeDrawing({int? openRequest}) async {
     final generation = _drawingDocumentGeneration;
     bool isCurrentDocument() =>
         mounted && generation == _drawingDocumentGeneration;
-    bool canContinue() =>
+    bool isCurrentSave() =>
         isCurrentDocument() &&
         (openRequest == null || openRequest == _drawingOpenRequest);
+    bool canContinue() => isCurrentSave() && _isWorkspaceRouteCurrent;
 
-    await _flushEditors();
+    final synced = await _flushEditors();
+    await _waitForVisibleWorkspace(isCurrentSave);
     if (!canContinue()) return null;
+    if (!synced && _hasUnflushedWebInput) {
+      _showError('无法读取公式编辑器中的更改，请重试。');
+      return null;
+    }
     final name = await _askDocumentName();
     if (!canContinue() || name == null || name.isEmpty) return null;
     final document = MathDrawingDocument(
@@ -746,12 +978,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       drawing: _makeSnapshot(),
       extensions: _currentDocumentExtensions,
     );
+    final savedFingerprint = _drawingFingerprint(
+      document.drawing,
+      _drawingViewportCenterY(document.drawing),
+    );
+    if (savedFingerprint == null) {
+      _showError('绘图数据无效，无法保存。');
+      return null;
+    }
     try {
       await widget.documentStorage.save(document);
     } on DuplicateDrawingException {
+      await _waitForVisibleWorkspace(isCurrentSave);
       if (!canContinue()) return null;
-      final overwrite = await showDialog<bool>(
-        context: context,
+      final overwrite = await _showWorkspaceDialog<bool>(
         builder: (context) => AlertDialog(
           title: const Text('同名绘图已存在'),
           content: Text('要覆盖“$name”吗？'),
@@ -771,40 +1011,90 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       try {
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
+        await _waitForVisibleWorkspace(isCurrentSave);
         if (canContinue()) _showError('无法保存绘图：$error');
         return null;
       }
     } catch (error) {
+      await _waitForVisibleWorkspace(isCurrentSave);
       if (canContinue()) _showError('无法保存绘图：$error');
       return null;
     }
     // A write that already started can finish even if another drawing opens.
     if (!isCurrentDocument()) return null;
-    final savedFingerprint = _drawingFingerprint(document.drawing);
     setState(() => _currentDocumentName = name);
     _savedDrawingFingerprint = savedFingerprint;
     return savedFingerprint;
   }
 
-  bool _isCurrentDrawingOpen(int request) =>
-      mounted && request == _drawingOpenRequest;
+  bool _isLiveDrawingRequest(int request, {bool leaving = false}) =>
+      mounted && request == _drawingOpenRequest && leaving == _handlingBack;
+
+  bool _isCurrentDrawingRequest(int request, {bool leaving = false}) =>
+      _isLiveDrawingRequest(request, leaving: leaving) &&
+      _isWorkspaceRouteCurrent;
+
+  bool get _isWorkspaceRouteCurrent {
+    // A dialog on a parent navigator can cover a nested workspace even
+    // while the drawing remains the nested navigator's current route.
+    var route = _route;
+    while (route != null) {
+      if (!route.isCurrent) return false;
+      final navigator = route.navigator;
+      route = navigator == null ? null : ModalRoute.of(navigator.context);
+    }
+    return true;
+  }
 
   Future<bool> _confirmUnsavedChanges(
     int request, {
+    int? backActivation,
     String? baselineFingerprint,
   }) async {
-    await _flushEditors();
-    if (!_isCurrentDrawingOpen(request)) return false;
-    final currentFingerprint = _drawingFingerprint(_makeSnapshot());
-    if (currentFingerprint == baselineFingerprint ||
-        currentFingerprint == _savedDrawingFingerprint) {
+    final leaving = backActivation != null;
+    bool isCurrent() =>
+        _isCurrentDrawingRequest(request, leaving: leaving) &&
+        (!leaving ||
+            (!_keyboardVisible && backActivation == _editorActivation));
+
+    var blurred = true;
+    final activeFormula = _activeFormula;
+    if (leaving && activeFormula != null && activeFormula.webEditorActive) {
+      blurred =
+          await activeFormula.editorKey.currentState?.blurAndFlush() == true;
+      if (!isCurrent()) return false;
+      if (blurred) activeFormula.webEditorActive = false;
+    }
+    final synced = await _flushEditors();
+    while (!leaving &&
+        _isLiveDrawingRequest(request) &&
+        !_isWorkspaceRouteCurrent) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    }
+    if (!isCurrent()) return false;
+    final hasUnreadEdits =
+        leaving && (!blurred || (!synced && _hasUnflushedWebInput));
+    final currentFingerprint = _currentDrawingFingerprint();
+    final canSave = currentFingerprint != null && !hasUnreadEdits;
+    if (canSave &&
+        (currentFingerprint == baselineFingerprint ||
+            currentFingerprint == _savedDrawingFingerprint)) {
       return true;
     }
-    final save = await showDialog<bool>(
-      context: context,
+    final decisionRevision = _drawingRevision;
+    final decisionRestore = _restoredSnapshot;
+    final save = await _showWorkspaceDialog<bool>(
       builder: (context) => AlertDialog(
         title: const Text('有未保存的更改'),
-        content: const Text('打开其他绘图前，如何处理当前更改？'),
+        content: Text(
+          hasUnreadEdits
+              ? '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？'
+              : currentFingerprint == null
+              ? '绘图数据无法保存。要放弃更改，还是取消后继续编辑？'
+              : leaving
+              ? '离开绘图前，如何处理当前更改？'
+              : '打开其他绘图前，如何处理当前更改？',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -815,38 +1105,143 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             child: const Text('放弃'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: canSave ? () => Navigator.pop(context, true) : null,
             child: const Text('保存'),
           ),
         ],
       ),
     );
-    if (!_isCurrentDrawingOpen(request) || save == null) return false;
-    if (!save) return true;
+    if (!isCurrent() || save == null) return false;
+    if (!save) {
+      final changed =
+          leaving &&
+          (!identical(_restoredSnapshot, decisionRestore) ||
+              (currentFingerprint == null
+                  ? decisionRevision != _drawingRevision
+                  : currentFingerprint != _currentDrawingFingerprint()));
+      if (changed) {
+        return _confirmUnsavedChanges(
+          request,
+          backActivation: backActivation,
+          baselineFingerprint: baselineFingerprint,
+        );
+      }
+      return true;
+    }
     final savedFingerprint = await _saveDrawing(openRequest: request);
-    if (!_isCurrentDrawingOpen(request) || savedFingerprint == null) {
+    if (!isCurrent() || savedFingerprint == null) {
       return false;
     }
     return _confirmUnsavedChanges(
       request,
+      backActivation: backActivation,
       baselineFingerprint: savedFingerprint,
     );
   }
 
+  bool get _guardsRouteExit {
+    final route = _route;
+    return widget.options.showScaffold &&
+        route != null &&
+        !route.isFirst &&
+        !route.willHandlePopInternally;
+  }
+
+  bool get _hasUnflushedWebInput =>
+      _formulas.any((formula) => formula.webActivationAwaitingFlush != null);
+
+  bool get _canPopWorkspace {
+    if (_canCompleteWorkspacePop case final canComplete?) return canComplete();
+    if (_keyboardVisible) return false;
+    if (!_guardsRouteExit) return true;
+    // The WebView may still have an edit to flush after its keypad closes.
+    return !_handlingBack &&
+        !_restorePending &&
+        _pendingDrawingSave == null &&
+        !_hasUnflushedWebInput &&
+        _savedDrawingFingerprint != null &&
+        _currentDrawingFingerprint() == _savedDrawingFingerprint;
+  }
+
+  @override
+  void onPopInvoked(bool didPop) => onPopInvokedWithResult(didPop, null);
+
+  @override
+  void onPopInvokedWithResult(bool didPop, Object? result) {
+    if (didPop) return;
+    if (_keyboardVisible) {
+      _dismissKeyboard();
+    } else if (_guardsRouteExit && !_handlingBack && !_canPopWorkspace) {
+      unawaited(_confirmRouteExit(_route!, result));
+    }
+  }
+
+  Future<void> _confirmRouteExit(
+    ModalRoute<Object?> route,
+    Object? result,
+  ) async {
+    _handlingBack = true;
+    final activation = _editorActivation;
+    bool editorStayedInactive() =>
+        !_keyboardVisible && activation == _editorActivation;
+    try {
+      // Pause the older open request without invalidating its save. The
+      // write may still need to ask about overwriting or report an error.
+      final pendingSave = _pendingDrawingSave;
+      final saveFinished = pendingSave == null || await pendingSave != null;
+      if (_restorePending && mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      final request = ++_drawingOpenRequest;
+      if (!saveFinished ||
+          _restorePending ||
+          !editorStayedInactive() ||
+          !_isCurrentDrawingRequest(request, leaving: true) ||
+          !await _confirmUnsavedChanges(request, backActivation: activation) ||
+          !editorStayedInactive() ||
+          !_isCurrentDrawingRequest(request, leaving: true) ||
+          !_guardsRouteExit ||
+          !identical(_route, route)) {
+        return;
+      }
+      final approvedFingerprint = _currentDrawingFingerprint();
+      final approvedRevision = _drawingRevision;
+      final approvedRestore = _restoredSnapshot;
+      // Let the navigator recheck host vetoes. The host may await, so this
+      // approval remains valid only while the route and drawing still match.
+      _canCompleteWorkspacePop = () =>
+          editorStayedInactive() &&
+          _isCurrentDrawingRequest(request, leaving: true) &&
+          _guardsRouteExit &&
+          !_restorePending &&
+          identical(_route, route) &&
+          identical(_restoredSnapshot, approvedRestore) &&
+          (approvedFingerprint == null
+              ? _drawingRevision == approvedRevision
+              : _currentDrawingFingerprint() == approvedFingerprint);
+      await route.navigator?.maybePop(result);
+    } finally {
+      _canCompleteWorkspacePop = null;
+      _handlingBack = false;
+    }
+  }
+
   Future<void> _openDrawingList() async {
+    if (_handlingBack) return;
     final request = ++_drawingOpenRequest;
     final List<String> names;
     try {
       names = await widget.documentStorage.listNames();
     } catch (error) {
-      if (_isCurrentDrawingOpen(request)) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (_isCurrentDrawingRequest(request)) {
         _showError('无法读取绘图列表：$error');
       }
       return;
     }
-    if (!_isCurrentDrawingOpen(request)) return;
-    final selected = await showDialog<String>(
-      context: context,
+    await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    if (!_isCurrentDrawingRequest(request)) return;
+    final selected = await _showWorkspaceDialog<String>(
       builder: (context) => SimpleDialog(
         title: const Text('打开绘图'),
         children: names.isEmpty
@@ -862,33 +1257,35 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ],
       ),
     );
-    if (!_isCurrentDrawingOpen(request) || selected == null) return;
+    if (!_isLiveDrawingRequest(request) || selected == null) return;
     if (!await _confirmUnsavedChanges(request) ||
-        !_isCurrentDrawingOpen(request)) {
+        !_isCurrentDrawingRequest(request)) {
       return;
     }
-    final approvedFingerprint = _drawingFingerprint(_makeSnapshot());
+    final approvedFingerprint = _currentDrawingFingerprint();
     try {
       final document = await widget.documentStorage.load(selected);
-      if (!_isCurrentDrawingOpen(request) || document == null) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (!_isCurrentDrawingRequest(request) || document == null) {
         return;
       }
       if (!await _confirmUnsavedChanges(
             request,
             baselineFingerprint: approvedFingerprint,
           ) ||
-          !_isCurrentDrawingOpen(request)) {
+          !_isCurrentDrawingRequest(request)) {
         return;
       }
       _drawingDocumentGeneration++;
+      _pendingDrawingSave = null;
       setState(() {
         _currentDocumentName = document.name;
         _currentDocumentExtensions = document.extensions;
       });
-      _restoreSnapshot(document.drawing);
-      _scheduleSavedDrawingFingerprint();
+      _restoreSnapshot(document.drawing, markSaved: true);
     } catch (error) {
-      if (!_isCurrentDrawingOpen(request)) return;
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (!_isCurrentDrawingRequest(request)) return;
       if (error is FormatException) {
         final formatError = error.message.toString();
         final String message;
@@ -909,8 +1306,34 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _dismissKeyboard() {
-    unawaited(_activeEditor?.dismiss());
+    if (_activeEditor case final editor?) unawaited(_dismissEditor(editor));
     setState(() => _keyboardVisible = false);
+  }
+
+  void _onWebEditorBlur(_FormulaState formula) {
+    if (!formula.webEditorActive ||
+        (_activeFormula == formula && _keyboardVisible)) {
+      return;
+    }
+    formula.webEditorActive = false;
+    unawaited(_flushEditors());
+  }
+
+  Future<void> _dismissEditor(MathFormulaFieldState editor) async {
+    final formula = _activeFormula;
+    final activation = formula?.webActivationAwaitingFlush;
+    if (formula == null || activation == null) {
+      await editor.dismiss();
+      return;
+    }
+    final blurred = await editor.blurAndFlush();
+    if (!mounted ||
+        !blurred ||
+        formula.webActivationAwaitingFlush != activation) {
+      return;
+    }
+    formula.webEditorActive = false;
+    await _flushEditors();
   }
 
   Future<void> _setActiveView(ViewMode view) async {
@@ -923,6 +1346,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     await _flushEditors();
     if (!mounted) return;
     setState(() {
+      if (_currentView != view) _drawingRevision++;
       _currentView = view;
       _tabController.index = view == ViewMode.mode2D ? 0 : 1;
     });
@@ -934,7 +1358,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (index < 0 || index >= _formulas.length) return;
     final formula = _formulas[index];
     if (formula.controller.text == expression) return;
-    setState(() => formula.controller.text = expression);
+    setState(() {
+      formula.controller.text = expression;
+      _drawingRevision++;
+    });
     _syncController();
     widget.controller?.onFormulaEdited?.call(index, expression);
   }
@@ -958,7 +1385,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setPolygonSides(int sides) {
-    setState(() => _polygonSides = sides.clamp(3, 12));
+    final clipped = sides.clamp(3, 12);
+    if (clipped == _polygonSides) return;
+    setState(() {
+      _polygonSides = clipped;
+      _drawingRevision++;
+    });
     _syncController();
   }
 
@@ -1090,6 +1522,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Future<void> _plotAll({bool removeEmptyFormulaCache = false}) async {
     await _flushEditors();
     if (!mounted) return;
+    _plotCurrentView(removeEmptyFormulaCache: removeEmptyFormulaCache);
+  }
+
+  void _plotCurrentView({
+    required bool removeEmptyFormulaCache,
+    VoidCallback? beforePublish,
+  }) {
     final view = _currentView;
     _plotError = null;
     var removedBlank3DPlots = false;
@@ -1101,6 +1540,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     } else {
       _plotAll3D(removeEmptyFormulaCache: removeEmptyFormulaCache);
     }
+    beforePublish?.call();
     if (view == ViewMode.mode3D) {
       _publish3DChange();
     } else if (removedBlank3DPlots) {
@@ -1315,7 +1755,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _updateParameter(String name, MathParameter parameter) {
     if (!mounted || !_activeParameterNames.contains(name)) return;
-    setState(() => _parameters[name] = parameter);
+    setState(() {
+      _parameters[name] = parameter;
+      _drawingRevision++;
+    });
     _refreshParameterCurves();
     _refreshParameterPlots3D();
     _syncController();
@@ -1557,6 +2000,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
 
     setState(() {
+      _drawingRevision++;
       _formulas.add(
         _FormulaState(
           controller: TextEditingController(),
@@ -1597,8 +2041,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   void _confirmRemove(_FormulaState removing) {
     final index = _formulas.indexOf(removing);
     if (index < 0 || _formulas.length <= 1) return;
-    showDialog(
-      context: context,
+    _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
         AlertDialog(
@@ -1665,8 +2108,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     var end = formula.domainEndExpression;
     var includeStart = formula.includeDomainStart;
     var includeEnd = formula.includeDomainEnd;
-    final saved = await showDialog<bool>(
-      context: context,
+    final saved = await _showWorkspaceDialog<bool>(
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: Text('公式 ${formulaIndex + 1} 定义域'),
@@ -1725,8 +2167,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _showColorPicker(int formulaIndex) {
     final currentColor = _formulas[formulaIndex].color;
-    showDialog(
-      context: context,
+    _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
         AlertDialog(
@@ -1832,7 +2273,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _showError(String msg) {
     _plotError = msg;
-    widget.controller?.onError?.call(msg);
+    _notifyHost(() => widget.controller?.onError?.call(msg));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1864,11 +2305,17 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           onPressed: _openDrawingList,
         ),
         IconButton(
-          icon: const Icon(Icons.save_outlined),
+          icon: Icon(
+            _pendingDrawingSave == null
+                ? Icons.save_outlined
+                : Icons.hourglass_top,
+          ),
           tooltip: '保存绘图',
-          onPressed: () {
-            _saveDrawing();
-          },
+          onPressed: _pendingDrawingSave != null
+              ? null
+              : () {
+                  if (!_handlingBack) unawaited(_saveDrawing());
+                },
         ),
         IconButton(
           icon: Icon(Icons.add, size: 24, color: cs.primary),
@@ -1951,22 +2398,17 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       },
     );
 
-    return PopScope(
-      canPop: !_keyboardVisible,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _keyboardVisible) _dismissKeyboard();
-      },
-      child: widget.options.showScaffold
-          ? Scaffold(
-              appBar:
-                  widget.options.showAppBar ||
-                      widget.options.appBarBuilder != null
-                  ? appBar
-                  : null,
-              body: workspace,
-            )
-          : workspace,
-    );
+    canPopNotifier.updateKeyboardVisibility(_keyboardVisible);
+    return widget.options.showScaffold
+        ? Scaffold(
+            appBar:
+                widget.options.showAppBar ||
+                    widget.options.appBarBuilder != null
+                ? appBar
+                : null,
+            body: workspace,
+          )
+        : workspace;
   }
 
   Widget _workspaceRegion(
@@ -2261,8 +2703,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               fillColor: f.color.withValues(alpha: 0.06),
               onModeChanged: (mode) => _setMode(mode, f),
               onActivate: () => _activateFormula(f),
+              onNativeBlur: () => _onWebEditorBlur(f),
+              onSourceEdited: () {
+                f.webEditorActive = false;
+                f.webActivationAwaitingFlush = null;
+              },
               onChanged: () {
-                setState(() {});
+                setState(() {
+                  _drawingRevision++;
+                });
                 _syncController();
                 widget.controller?.onFormulaEdited?.call(
                   index,
@@ -2527,13 +2976,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     debugPrint('[MathDrawing] Canvas ready');
                     _syncController();
                   },
-                  onViewportChange: (_, __, ___, ____) {
-                    _syncController();
-                    widget.controller?.onViewportChanged?.call(_makeSnapshot());
-                  },
+                  onViewportChange: (_, __, ___, ____) =>
+                      _report2DViewportChange(),
                   onError: (msg) {
                     debugPrint('[MathDrawing] Canvas error: $msg');
-                    widget.controller?.onError?.call(msg);
+                    _notifyHost(() => widget.controller?.onError?.call(msg));
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -2678,8 +3125,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                             _toolInstruction = instruction;
                           });
                         },
-                        onSelectionChanged: (object) =>
-                            widget.controller?.onSelectionChanged?.call(object),
+                        onSelectionChanged: (object) => _notifyHost(
+                          () => widget.controller?.onSelectionChanged?.call(
+                            object,
+                          ),
+                        ),
                         onReady: _syncController,
                       ),
                     ),
@@ -2700,6 +3150,26 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 }
 
+// Read the live snapshot at pop time because canvas gestures can change it
+// without rebuilding the workspace. On a root route, keyboard visibility
+// changes whether the platform should dispatch Back to Flutter.
+class _WorkspacePopNotifier extends ChangeNotifier
+    implements ValueListenable<bool> {
+  _WorkspacePopNotifier(this._canPop);
+
+  final bool Function() _canPop;
+  bool _keyboardVisible = false;
+
+  @override
+  bool get value => _canPop();
+
+  void updateKeyboardVisibility(bool visible) {
+    if (visible == _keyboardVisible) return;
+    _keyboardVisible = visible;
+    notifyListeners();
+  }
+}
+
 /// State for a single formula row.
 class _FormulaState {
   static int _nextId = 0;
@@ -2708,6 +3178,8 @@ class _FormulaState {
   final TextEditingController controller;
   final GlobalKey rowKey = GlobalKey();
   final GlobalKey<MathFormulaFieldState> editorKey = GlobalKey();
+  bool webEditorActive = false;
+  int? webActivationAwaitingFlush;
   Color color;
   bool autoColor;
   String committedText2D = '';

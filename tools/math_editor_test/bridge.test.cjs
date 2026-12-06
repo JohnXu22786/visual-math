@@ -66,6 +66,20 @@ async function editor() {
   return {w, dom, field:w.document.getElementById('formula'), bridge:w.stroomMath};
 }
 
+test('native blur sends the current editor snapshot', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    const messages = [];
+    w.flutter_inappwebview = {callHandler: (_, message) => messages.push(message)};
+    bridge.setSource('x', 2);
+    bridge.command('insert', '+1');
+    field.dispatchEvent(new w.FocusEvent('blur'));
+    const blurred = messages.find((message) => message.type === 'blur');
+    assert.equal(blurred?.revision, 2);
+    assert.equal(blurred?.latex, bridge.snapshot().latex);
+  } finally { dom.window.close(); }
+});
+
 test('nested fraction editing, cursor selection, and undo keep rendered math', async () => {
   const {dom, field, bridge} = await editor();
   try {

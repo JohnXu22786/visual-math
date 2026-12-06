@@ -256,6 +256,7 @@
     send('input');
   });
   field.addEventListener('focus', () => send('focus'));
+  field.addEventListener('blur', () => send('blur'));
   field.addEventListener('pointerdown', event => {
     if (event.button === 0) send('tap');
   });
