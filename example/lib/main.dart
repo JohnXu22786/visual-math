@@ -123,7 +123,10 @@ class _FilesPageState extends State<FilesPage> {
     try {
       final document = await widget.documentStorage.load(name);
       if (!mounted) return;
-      if (document == null) throw StateError('Drawing no longer exists');
+      if (document == null) {
+        _showOpenError('找不到此绘图文件。请选择其他绘图。');
+        return;
+      }
       final controller = MathDrawingController();
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -136,13 +139,29 @@ class _FilesPageState extends State<FilesPage> {
       );
       if (mounted) setState(_refresh);
     } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('无法打开绘图：$error')));
-      }
+      if (!mounted) return;
+      // The decoder also uses these compatibility errors for invalid metadata.
+      final message = switch (error) {
+        FormatException(:final message)
+            when message.startsWith('Unsupported .vm document version:') =>
+          '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
+        FormatException(:final message)
+            when message.startsWith(
+              'This document requires unsupported features.',
+            ) =>
+          '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
+        FormatException() => '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
+        _ => '无法打开绘图。请重试，或选择其他绘图。',
+      };
+      _showOpenError(message);
     } finally {
       if (mounted) setState(() => _opening = false);
     }
+  }
+
+  void _showOpenError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _startDrawing() async {
@@ -165,7 +184,7 @@ class _FilesPageState extends State<FilesPage> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          return Center(child: Text('无法读取绘图列表：${snapshot.error}'));
+          return const Center(child: Text('无法读取绘图列表。请返回后重试。'));
         }
         final names = snapshot.data!;
         if (names.isEmpty) {

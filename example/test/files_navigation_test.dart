@@ -52,7 +52,134 @@ class EmptyStorage extends MathDrawingStorage {
   Future<List<String>> listNames() async => [];
 }
 
+class UnavailableStorage extends MathDrawingStorage {
+  UnavailableStorage({this.failListing = false});
+
+  final bool failListing;
+
+  @override
+  Future<List<String>> listNames() async {
+    if (failListing) throw StateError('Internal database error');
+    return ['Unavailable drawing'];
+  }
+
+  @override
+  Future<MathDrawingDocument?> load(String name) async {
+    throw StateError('Internal database error');
+  }
+}
+
 void main() {
+  testWidgets(
+    'Files explains an unsupported version and lets another drawing open',
+    (tester) async {
+      final document = MathDrawingDocument(
+        name: 'Saved drawing',
+        drawing: MathDrawingSnapshot(
+          formulas: const [FormulaEntry(rawExpression: 'x^2')],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+        ),
+      );
+      final storage = SerializedStorage();
+      storage.files.addAll({
+        'Future drawing': '{"format":"visual-math-drawing","version":2}',
+        document.name: document.encode(),
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: FilesPage(documentStorage: storage)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Future drawing'));
+      await tester.pumpAndSettle();
+      expect(find.text('绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。'), findsOneWidget);
+
+      await tester.tap(find.text(document.name));
+      for (var frame = 0; frame < 10; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final page = tester.widget<MathDrawingPage>(find.byType(MathDrawingPage));
+      expect(page.controller!.snapshot!.formulas.single.rawExpression, 'x^2');
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+
+  for (final (description, source, message) in [
+    (
+      'unsupported required features',
+      '{"format":"visual-math-drawing","version":1,"requiredFeatures":["new"]}',
+      '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
+    ),
+    (
+      'missing version metadata',
+      '{"format":"visual-math-drawing"}',
+      '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
+    ),
+    (
+      'malformed required-feature metadata',
+      '{"format":"visual-math-drawing","version":1,"requiredFeatures":false}',
+      '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
+    ),
+    ('malformed JSON', '{bad JSON', '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。'),
+  ]) {
+    testWidgets('Files explains $description', (tester) async {
+      final storage = SerializedStorage();
+      storage.files['Unreadable drawing'] = source;
+      await tester.pumpWidget(
+        MaterialApp(home: FilesPage(documentStorage: storage)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unreadable drawing'));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+    });
+  }
+
+  testWidgets('Files explains when a listed drawing disappears', (
+    tester,
+  ) async {
+    final storage = SerializedStorage();
+    storage.files['Missing drawing'] = '';
+    await tester.pumpWidget(
+      MaterialApp(home: FilesPage(documentStorage: storage)),
+    );
+    await tester.pumpAndSettle();
+    storage.files.remove('Missing drawing');
+    await tester.tap(find.text('Missing drawing'));
+    await tester.pumpAndSettle();
+    expect(find.text('找不到此绘图文件。请选择其他绘图。'), findsOneWidget);
+  });
+
+  testWidgets('Files explains an unexpected drawing open failure', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(home: FilesPage(documentStorage: UnavailableStorage())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unavailable drawing'));
+    await tester.pumpAndSettle();
+    expect(find.text('无法打开绘图。请重试，或选择其他绘图。'), findsOneWidget);
+  });
+
+  testWidgets('Files shows localized guidance when listing fails', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FilesPage(documentStorage: UnavailableStorage(failListing: true)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取绘图列表。请返回后重试。'), findsOneWidget);
+  });
+
   testWidgets('startup splash blocks menu taps until its exit completes', (
     tester,
   ) async {
