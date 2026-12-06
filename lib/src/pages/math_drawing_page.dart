@@ -1580,6 +1580,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       return approve();
     }
     final savedFingerprint = await _saveDrawing(openRequest: request);
+    if (savedFingerprint != null) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    }
     if (!isCurrent() || savedFingerprint == null) {
       return false;
     }
