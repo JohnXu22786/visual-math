@@ -397,7 +397,7 @@ void main() {
 
     // Formula deletion is exposed to hosts through the controller; the merged
     // formula row menu intentionally keeps only editing and visibility actions.
-    controller.setFormulas(controller.formulas.toList()..removeLast());
+    controller.setFormulas(controller.formulas.toList()..removeAt(0));
     await tester.pumpAndSettle();
 
     for (var i = 0; i < 3; i++) {

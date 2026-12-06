@@ -120,6 +120,33 @@ Future<void> _pumpWorkspace(WidgetTester tester) async {
   }
 }
 
+Future<void> _plotWithKeyboard(WidgetTester tester) async {
+  final apply = find.byTooltip('绘制');
+  if (apply.evaluate().isEmpty) {
+    await tester.tap(find.byTooltip('公式操作').first);
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('打开数学键盘'));
+    await _pumpWorkspace(tester);
+  }
+  await tester.ensureVisible(apply.first);
+  await tester.tap(apply.first);
+  await _pumpWorkspace(tester);
+  final hide = find.byTooltip('收起数学键盘');
+  if (hide.evaluate().isNotEmpty) {
+    await tester.tap(hide);
+    await _pumpWorkspace(tester);
+  }
+  final menu = find.byTooltip('公式操作').first;
+  await tester.ensureVisible(menu);
+  await tester.tap(menu);
+  await _pumpWorkspace(tester);
+  final sourceMode = find.text('切换到 LaTeX 输入');
+  if (sourceMode.evaluate().isNotEmpty) {
+    await tester.tap(sourceMode);
+    await _pumpWorkspace(tester);
+  }
+}
+
 Future<NavigatorState> _pushWorkspace(
   WidgetTester tester,
   MathDrawingPage page, {
@@ -1925,7 +1952,7 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.text('3D'));
       await _pumpWorkspace(tester);
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester);
       await _pumpWorkspace(tester);
       final canvas3D = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -1965,7 +1992,7 @@ void main() {
         hasLength(1),
       );
 
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester);
       await _pumpWorkspace(tester);
       expect(
         canvas.objects.where((object) => object.formulaRowId != null),
@@ -2026,7 +2053,7 @@ void main() {
       await tester.enterText(find.byType(TextField).last, 'x+');
       await tester.enterText(find.byType(TextField).first, '');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester);
       await _pumpWorkspace(tester);
       canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       expect(
@@ -2055,7 +2082,7 @@ void main() {
         canvas.objects.where((object) => object.formulaRowId != null),
         hasLength(1),
       );
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester);
       await _pumpWorkspace(tester);
       expect(
         canvas.objects.where((object) => object.formulaRowId != null),

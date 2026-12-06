@@ -10,6 +10,7 @@ import 'package:visual_math/visual_math.dart';
 Widget _buildTestApp({
   String? initialExpression,
   MathDrawingController? controller,
+  MathWorkspaceOptions options = const MathWorkspaceOptions(),
 }) {
   return MaterialApp(
     home: MathDrawingPage(
@@ -17,6 +18,7 @@ Widget _buildTestApp({
       controller: controller,
       initialMathematicalMode: false,
       initialShowWebView: false,
+      options: options,
     ),
     localizationsDelegates: const [
       DefaultMaterialLocalizations.delegate,
@@ -34,6 +36,19 @@ Future<void> _chooseFormulaAction(
   await tester.tap(find.byTooltip('公式操作').at(rowIndex));
   await tester.pumpAndSettle();
   await tester.tap(find.text(action).last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _switchToSourceMode(
+  WidgetTester tester, {
+  int rowIndex = 0,
+}) async {
+  final toggle = find.byTooltip('切换到系统键盘 / LaTeX 源码');
+  if (toggle.evaluate().isNotEmpty) {
+    await tester.tap(toggle.at(rowIndex));
+  } else {
+    await _chooseFormulaAction(tester, rowIndex, '切换到 LaTeX 输入');
+  }
   await tester.pumpAndSettle();
 }
 
@@ -178,14 +193,14 @@ void main() {
           _buildTestApp(initialExpression: 'A*x', controller: controller),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         controls(tester)
             .onChanged('A', controls(tester).parameters['A']!.withValue(2));
         await tester.pump();
         await tester.tap(find.text('3D'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         final canvas3d = tester.state<MathCanvas3DState>(
           find.byType(MathCanvas3D),
@@ -234,7 +249,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '(1/(A-1), t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -248,7 +263,7 @@ void main() {
       expect(plot().vertices.last.x, closeTo(1, 1e-8));
       await tester.enterText(find.byType(TextField), '(1/A, t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final id = plot().documentId;
       controls(tester)
@@ -271,11 +286,11 @@ void main() {
         _buildTestApp(initialExpression: 'A*x', controller: controller),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -360,7 +375,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), 'A*x+B');
         await tester.pump();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         controller.setParameters({'A': MathParameter(value: 2)});
         await tester.pumpAndSettle();
@@ -389,7 +404,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'X*x+a');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -432,7 +447,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '(T*t, a*t, 0)');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas3d = tester.state<MathCanvas3DState>(
         find.byType(MathCanvas3D),
@@ -456,11 +471,11 @@ void main() {
       (tester) async {
         await tester.pumpWidget(_buildTestApp(initialExpression: 'x+y'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         await tester.tap(find.text('3D'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('绘制'));
+        await _plotWithKeyboard(tester, 0);
         await tester.pumpAndSettle();
         expect(find.byType(MathParameterControls), findsNothing);
         expect(tester.takeException(), isNull);
@@ -725,7 +740,14 @@ void main() {
       (tester) async {
         for (final is3D in [false, true]) {
           for (final delete in [false, true]) {
-            await tester.pumpWidget(_buildTestApp(initialExpression: 'x'));
+            await tester.pumpWidget(
+              _buildTestApp(
+                initialExpression: 'x',
+                options: MathWorkspaceOptions(
+                  formulaEditorBuilder: _testDeleteActions,
+                ),
+              ),
+            );
             await tester.pumpAndSettle();
             await tester.tap(find.byTooltip('添加公式'));
             await tester.pump();
@@ -734,7 +756,7 @@ void main() {
               await tester.tap(find.text('3D'));
               await tester.pumpAndSettle();
             }
-            await tester.tap(find.byTooltip('绘制').first);
+            await _plotWithKeyboard(tester, 1);
             await tester.pumpAndSettle();
             final canvas2D = tester.state<MathCanvasState>(
               find.byType(MathCanvas, skipOffstage: false),
@@ -757,11 +779,11 @@ void main() {
             }
             await tester.enterText(find.byType(TextField).first, 'x+');
             if (delete) {
-              await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+              await tester.tap(find.byTooltip('测试删除公式 2'));
               await tester.pumpAndSettle();
               await tester.tap(find.text('删除').last);
             } else {
-              await tester.tap(find.byIcon(Icons.visibility).last);
+              await _chooseFormulaAction(tester, 1, '隐藏公式');
             }
             await tester.pumpAndSettle();
             if (is3D) {
@@ -796,59 +818,66 @@ void main() {
 
     testWidgets('each view tracks its own plotted expression', (tester) async {
       await tester.pumpWidget(_buildTestApp());
-      await tester.pump();
-      bool canPlot() =>
-          tester
-              .widget<IconButton>(
-                find
-                    .ancestor(
-                      of: find.byIcon(Icons.check_circle_outline),
-                      matching: find.byType(IconButton),
-                    )
-                    .first,
-              )
-              .onPressed !=
-          null;
+      await tester.pumpAndSettle();
+      final canvas2D = tester.state<MathCanvasState>(
+        find.byType(MathCanvas, skipOffstage: false),
+      );
+      final canvas3D = tester.state<MathCanvas3DState>(
+        find.byType(MathCanvas3D, skipOffstage: false),
+      );
 
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']! * point['x']!).abs() < 1e-6,
+        ),
+        isTrue,
+      );
+      expect(
+        canvas3D.objects.where((object) => object.formulaRowId != null),
+        isEmpty,
+      );
 
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
-
-      await tester.tap(find.byIcon(Icons.visibility));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('2D'));
-      await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.visibility_off));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('3D'));
-      await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
-      await tester.pumpAndSettle();
+      expect(
+        canvas3D.objects
+            .singleWhere((object) => object.formulaRowId != null)
+            .label,
+        'x^2',
+      );
 
       await tester.enterText(find.byType(TextField), 'x+y');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas3D.objects
+            .singleWhere((object) => object.formulaRowId != null)
+            .label,
+        'x+y',
+      );
       await tester.tap(find.text('2D'));
       await tester.pumpAndSettle();
-      expect(canPlot(), isTrue);
-      await tester.tap(find.byTooltip('绘制').first);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']! * point['x']!).abs() < 1e-6,
+        ),
+        isTrue,
+      );
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
-      expect(canPlot(), isFalse);
+      expect(
+        canvas2D.curvePoints.any(
+          (point) => (point['y']! - point['x']!).abs() < 1e-6,
+        ),
+        isTrue,
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -911,7 +940,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final original = canvas.objects.singleWhere((o) => o.formulaRowId != null);
@@ -927,7 +956,7 @@ void main() {
     ]);
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     void check(Object3D plot) {
@@ -962,7 +991,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -973,7 +1002,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((object) => object.formulaRowId != null),
@@ -1001,7 +1030,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'x+y');
       await tester.pump();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       var sceneChanges = 0;
@@ -1044,7 +1073,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final old = canvas.objects.singleWhere((o) => o.formulaRowId != null);
@@ -1100,7 +1129,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final replotted = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(replotted.color, plot.color);
@@ -1109,7 +1138,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final formulaRow = find
         .ancestor(of: find.byType(TextField).first, matching: find.byType(Row))
@@ -1123,7 +1152,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final recreated = canvas.objects.singleWhere((o) => o.formulaRowId != null);
     expect(recreated.color, controller.formulas.first.color.toARGB32());
@@ -1142,7 +1171,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -1174,7 +1203,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
 
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -1270,7 +1299,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), 'x+y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(canvas.objects.map((o) => o.documentId), containsAll(['p', 's']));
     expect(
@@ -1298,7 +1327,7 @@ void main() {
     controller.onSceneChanged = (_) => observed.add(controller.snapshot!);
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.surface),
@@ -1319,7 +1348,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(canvas.objects.map((o) => o.documentId), ['p', 's']);
     expect(canvas.documentPointAttachments.single.targetId, 's');
@@ -1335,7 +1364,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
@@ -1375,7 +1404,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final surface = canvas.objects.singleWhere(
@@ -1431,7 +1460,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
@@ -1487,7 +1516,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     final savedPlot = canvas.objects.singleWhere(
@@ -1526,7 +1555,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('3D'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制').first);
+      await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       final surface = canvas.objects.singleWhere(
@@ -1630,7 +1659,7 @@ void main() {
     final targetId = canvas.documentPointAttachments.single.targetId;
     await tester.enterText(find.byType(TextField), 'x-y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.surface),
@@ -1643,7 +1672,7 @@ void main() {
     expect(canvas.documentPointAttachments.single.targetId, targetId);
     await tester.enterText(find.byType(TextField), 'x+2*y');
     await tester.pump();
-    await tester.tap(find.byTooltip('绘制').first);
+    await _plotWithKeyboard(tester, 0);
     await tester.pumpAndSettle();
     expect(
       canvas.objects.where((o) => o.type == Object3DType.point),
@@ -1663,7 +1692,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('打开数学键盘'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('绘制'));
+      await _plotWithKeyboard(tester, 0);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -1742,8 +1771,7 @@ void editorInteractionTests() {
 
     editor.emit({'type': 'focus', 'revision': 0});
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(route.popGestureEnabled, isTrue);
 
     await tester.dragFrom(const Offset(1, 300), const Offset(600, 0));
@@ -1765,8 +1793,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     first.emit({'type': 'blur', 'revision': 0});
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester, rowIndex: 1);
 
     expect(find.byType(TextField), findsNWidgets(2));
     expect(route.popGestureEnabled, isTrue);
@@ -1887,8 +1914,7 @@ void editorInteractionTests() {
     );
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(find.byType(TextField), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -2680,8 +2706,7 @@ void editorInteractionTests() {
 
     final obsoleteBlur = Completer<Map<String, Object>>();
     first.nextBlur = obsoleteBlur.future;
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').first);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(first.nextBlur, isNull);
     finalPause.complete({'revision': 0, 'edited': false});
     await tester.pump();
@@ -2821,8 +2846,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     expect(storage.loadStarted, isFalse);
 
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     expect(find.byType(TextField), findsOneWidget);
     stalled.complete();
     await tester.pumpAndSettle();
@@ -3777,8 +3801,7 @@ void editorInteractionTests() {
       'edited': true,
       'latex': 'x+100',
     };
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester, rowIndex: 1);
     first.pauseFailsBeforeCapture = true;
     first.pauseFailure = StateError('MathLive pause failed');
     first.snapshotFailure = StateError('MathLive snapshot failed');
@@ -3815,8 +3838,7 @@ void editorInteractionTests() {
       if (pauseFails) {
         editor.pauseFailure = StateError('MathLive pause snapshot failed');
       }
-      await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码').last);
-      await tester.pumpAndSettle();
+      await _switchToSourceMode(tester, rowIndex: 1);
       expect(find.byType(TextField), findsNWidgets(2));
 
       await tester.tap(find.byTooltip('打开绘图'));
@@ -4334,8 +4356,7 @@ void editorInteractionTests() {
       await tester.pumpAndSettle();
       editor.snapshotFailure = StateError('MathLive snapshot failed');
 
-      await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-      await tester.pumpAndSettle();
+      await _switchToSourceMode(tester);
       if (hostEdit) {
         actions.setFormulaExpression(0, 'x+100');
       } else {
@@ -4738,8 +4759,7 @@ void editorInteractionTests() {
     editor.emit({'type': 'focus', 'revision': 0});
     await tester.pumpAndSettle();
     editor.snapshotFailure = StateError('MathLive snapshot failed');
-    await tester.tap(find.byTooltip('切换到系统键盘 / LaTeX 源码'));
-    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
     await tester.enterText(find.byType(TextField).first, 'x+100');
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -4755,7 +4775,14 @@ void editorInteractionTests() {
   testWidgets('deleting the active row keeps another unread editor protected', (
     tester,
   ) async {
-    final (_, first) = await _pushNativeWorkspace(tester);
+    final (_, first) = await _pushNativeWorkspace(
+      tester,
+      formulas: const [
+        FormulaEntry(rawExpression: 'x^2'),
+        FormulaEntry(rawExpression: 'x'),
+      ],
+      formulaEditorBuilder: _testDeleteActions,
+    );
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pump();
     final platform = InAppWebViewPlatform.instance! as _DelayedEditorPlatform;
@@ -4773,7 +4800,7 @@ void editorInteractionTests() {
     await tester.pumpAndSettle();
     first.snapshotFailure = StateError('first row snapshot failed');
 
-    await tester.tap(find.byIcon(Icons.remove_circle_outline).last);
+    await tester.tap(find.byTooltip('测试删除公式 2'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();

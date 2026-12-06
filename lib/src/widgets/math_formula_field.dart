@@ -320,7 +320,6 @@ class MathFormulaFieldState extends State<MathFormulaField>
       return;
     }
     _initializing = true;
-    _loadTimer?.cancel();
     _ready = true;
     var notifyReady = false;
     try {
@@ -340,6 +339,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
       if (!mounted || generation != _webGeneration || _failure != null) return;
       await _syncTheme();
       if (mounted && generation == _webGeneration && _failure == null) {
+        _loadTimer?.cancel();
         setState(() {});
         notifyReady = true;
       }
@@ -1481,7 +1481,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                   _loadTimer?.cancel();
                                   _loadTimer = Timer(_initialLoadTimeout, () {
                                     if (generation == _webGeneration &&
-                                        !_ready) {
+                                        (!_sourceReady || _initializing)) {
                                       _markFailed(generation);
                                     }
                                   });

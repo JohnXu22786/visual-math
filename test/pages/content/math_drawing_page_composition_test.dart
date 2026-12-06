@@ -6,6 +6,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math/visual_math.dart' as vm;
 
+Future<void> _plotFormula(WidgetTester tester) async {
+  final apply = find.byTooltip('绘制');
+  if (apply.evaluate().isEmpty) {
+    await tester.tap(find.byTooltip('公式操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开数学键盘'));
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(apply.first);
+  await tester.tap(apply.first);
+  await tester.pumpAndSettle();
+  final hide = find.byTooltip('收起数学键盘');
+  if (hide.evaluate().isNotEmpty) {
+    await tester.tap(hide);
+    await tester.pumpAndSettle();
+  }
+  final menu = find.byTooltip('公式操作').first;
+  await tester.ensureVisible(menu);
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+  final sourceMode = find.text('切换到 LaTeX 输入');
+  if (sourceMode.evaluate().isNotEmpty) {
+    await tester.tap(sourceMode);
+    await tester.pumpAndSettle();
+  }
+}
+
 Widget _app(MathWorkspaceOptions options) => MaterialApp(
   home: MathDrawingPage(
     options: options,
@@ -734,7 +761,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('绘制'));
+    await _plotFormula(tester);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'x+1');
     await tester.pumpAndSettle();
@@ -766,7 +793,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('绘制'));
+    await _plotFormula(tester);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
