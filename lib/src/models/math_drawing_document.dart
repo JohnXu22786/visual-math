@@ -797,7 +797,7 @@ Map<String, dynamic> _objectToJson(
       (o.formulaRowId != null || o.detachedFormulaRowId != null))
     'formulaRowDetached': true,
   'color': o.color,
-  'opacity': o.opacity,
+  'opacity': _validatedOpacity(o.opacity),
   'edgeWidth': o.edgeWidth,
   'showEdges': o.showEdges,
   'visible': o.visible,
@@ -830,6 +830,13 @@ Map<String, dynamic> _objectToJson(
     },
 };
 
+double _validatedOpacity(double opacity) {
+  if (!opacity.isFinite || opacity < 0 || opacity > 1) {
+    throw const FormatException('3D object opacity must be between 0 and 1.');
+  }
+  return opacity;
+}
+
 Object3D _objectFromJson(
   Map<String, dynamic> j,
   String fallbackId, {
@@ -840,12 +847,9 @@ Object3D _objectFromJson(
       .firstOrNull;
   if (type == null) throw const FormatException('Unsupported 3D object type.');
   final color = _required<int>(j, 'color'),
-      opacity = _num(j, 'opacity'),
+      opacity = _validatedOpacity(_num(j, 'opacity')),
       label = j['label'] as String?,
       edgeWidth = _num(j, 'edgeWidth');
-  if (opacity < 0 || opacity > 1) {
-    throw const FormatException('3D object opacity must be between 0 and 1.');
-  }
   final showEdges = _required<bool>(j, 'showEdges');
   final savedFormulaRowId = j['formulaRowId'] as String?;
   final rawVertices = j['vertices'];

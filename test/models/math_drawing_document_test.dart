@@ -606,6 +606,55 @@ void main() {
     expect(restored.drawing.scene3D.map((object) => object.opacity), [0, 1]);
   });
 
+  test('validates opacity when encoding scene objects and hidden plots', () {
+    MathDrawingDocument document(double opacity, {required bool hidden}) {
+      final object = Object3D.point(const Point3D(1, 2, 3), opacity: opacity);
+      return MathDrawingDocument(
+        name: 'opacity',
+        drawing: snapshot(
+          scene: hidden ? [] : [object],
+          formulas: hidden
+              ? [
+                  FormulaEntry(
+                    id: 'hidden',
+                    rawExpression: 'x',
+                    visible: false,
+                    hiddenPlot3D: object,
+                  ),
+                ]
+              : [],
+          dependencies: const [],
+          attachments: const [],
+        ),
+      );
+    }
+
+    for (final hidden in [false, true]) {
+      for (final opacity in [
+        -0.01,
+        1.01,
+        double.nan,
+        double.negativeInfinity,
+        double.infinity,
+      ]) {
+        expect(
+          document(opacity, hidden: hidden).encode,
+          throwsFormatException,
+          reason: 'opacity $opacity must be rejected (hidden: $hidden)',
+        );
+      }
+      for (final opacity in [0.0, 1.0]) {
+        final drawing = MathDrawingDocument.decode(
+          document(opacity, hidden: hidden).encode(),
+        ).drawing;
+        final restored = hidden
+            ? drawing.formulas.single.hiddenPlot3D!
+            : drawing.scene3D.single;
+        expect(restored.opacity, opacity);
+      }
+    }
+  });
+
   test('rejects unsupported versions and malformed required state', () {
     final json = MathDrawingDocument(name: 'x', drawing: snapshot()).toJson();
     json['version'] = 99;
