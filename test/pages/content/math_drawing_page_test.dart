@@ -2915,6 +2915,7 @@ void editorInteractionTests() {
           editor.sourceImportResult = editor.nativeSnapshot;
         } else {
           editor.nativeSnapshot = {'revision': 1, 'edited': false};
+          editor.sourceImportResult = editor.nativeSnapshot;
         }
         recovery.complete();
         await tester.pumpAndSettle();
@@ -2993,6 +2994,7 @@ void editorInteractionTests() {
         actions.setFormulaExpression(0, 'x+200');
         editor.sourceImportGate = null;
         editor.nativeSnapshot = {'revision': 2, 'edited': false};
+        editor.sourceImportResult = editor.nativeSnapshot;
         recovery.complete();
         stalledImport.complete();
         await tester.pumpAndSettle();
