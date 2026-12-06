@@ -7,7 +7,8 @@ import 'package:flutter/gestures.dart';
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
-import '../models/math_local_analysis.dart' show LocalDerivativeResult;
+import '../models/math_local_analysis.dart'
+    show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
 
 /// Callback types for canvas → parent communication.
@@ -731,6 +732,28 @@ class MathCanvasState extends State<MathCanvas> {
   /// edge of the sampled data is reached (pan is 1:1 with the finger),
   /// which comfortably accommodates normal interaction.
   static const double _renderMarginScale = 1.0;
+
+  double _adjacentFloat(double value, {required bool upward}) {
+    if (!value.isFinite) return value;
+    if (value == 0) return upward ? double.minPositive : -double.minPositive;
+    final data = ByteData(8)..setFloat64(0, value, Endian.big);
+    var bits = data.getUint64(0, Endian.big);
+    if ((value > 0) == upward) {
+      bits++;
+    } else {
+      bits--;
+    }
+    data.setUint64(0, bits, Endian.big);
+    return data.getFloat64(0, Endian.big);
+  }
+
+  double _floatSpacing(double value) {
+    final absolute = value.abs();
+    final next = _adjacentFloat(absolute, upward: true);
+    return next.isFinite
+        ? next - absolute
+        : absolute - _adjacentFloat(absolute, upward: false);
+  }
 
   Map<String, double> _currentParameterValues(FormulaEntry formula) => {
     ...formula.parsed!.parameterValues,
@@ -1869,11 +1892,14 @@ class MathCanvasState extends State<MathCanvas> {
                       showAxes: _showAxes,
                       showGrid: _showGrid,
                       characteristicPoints: _buildCharacteristicPoints(),
+                      localAnalysis: widget.localAnalysis,
+                      localAnalysisColor: widget.localAnalysisColor,
                       backgroundColor: cs.surface,
                       gridColor: cs.outlineVariant.withValues(alpha: 0.5),
                       axisColor: cs.onSurface,
                       labelColor: cs.onSurfaceVariant,
                     ),
+                    size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
                 Positioned(
@@ -2010,6 +2036,8 @@ class GraphPainter extends CustomPainter {
   final bool showAxes;
   final bool showGrid;
   final List<(double, double, Color)> characteristicPoints;
+  final LocalDerivativeResult? localAnalysis;
+  final Color localAnalysisColor;
 
   final Color backgroundColor;
   final Color gridColor;
@@ -2026,6 +2054,8 @@ class GraphPainter extends CustomPainter {
     this.showAxes = true,
     this.showGrid = true,
     this.characteristicPoints = const [],
+    this.localAnalysis,
+    this.localAnalysisColor = Colors.deepOrange,
     this.backgroundColor = Colors.white,
     this.gridColor = const Color(0x80CCCCCC),
     this.axisColor = Colors.black87,
@@ -2047,6 +2077,7 @@ class GraphPainter extends CustomPainter {
     if (showAxes) _drawAxes(canvas, size, eYMin, eYMax);
     _drawCurves(canvas, size, eYMin, eYMax);
     _drawCharacteristicPoints(canvas, size, eYMin, eYMax);
+    _drawLocalAnalysis(canvas, size, eYMin, eYMax);
   }
 
   @override
@@ -2063,7 +2094,9 @@ class GraphPainter extends CustomPainter {
         oldDelegate.curveColors != curveColors ||
         oldDelegate.showAxes != showAxes ||
         oldDelegate.showGrid != showGrid ||
-        oldDelegate.characteristicPoints != characteristicPoints;
+        oldDelegate.characteristicPoints != characteristicPoints ||
+        oldDelegate.localAnalysis != localAnalysis ||
+        oldDelegate.localAnalysisColor != localAnalysisColor;
   }
 
   // ==================================================================
@@ -2433,6 +2466,146 @@ class GraphPainter extends CustomPainter {
   // ==================================================================
   // Curves
   // ==================================================================
+
+  void _drawLocalAnalysis(
+    Canvas canvas,
+    Size size,
+    double effectiveYMin,
+    double effectiveYMax,
+  ) {
+    final analysis = localAnalysis;
+    final y = analysis?.y;
+    if (analysis == null || y == null || !analysis.x.isFinite || !y.isFinite) {
+      return;
+    }
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    final linePaint = Paint()
+      ..color = localAnalysisColor.withValues(alpha: 0.8)
+      ..strokeWidth = 1.8;
+    final point = _mathToScreen(
+      analysis.x,
+      y,
+      size,
+      effectiveYMin,
+      effectiveYMax,
+    );
+    final vertical =
+        analysis.status == LocalDerivativeStatus.possibleVerticalTangent;
+    if (analysis.hasFiniteTangent) {
+      final slope = analysis.derivative!;
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        slope: slope,
+        intercept: y - slope * analysis.x,
+        paint: linePaint,
+      );
+      if (slope.abs() <= 1e-10) {
+        _drawLineInViewport(
+          canvas,
+          size,
+          effectiveYMin,
+          effectiveYMax,
+          verticalX: analysis.x,
+          paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+        );
+      } else {
+        final normalSlope = -1 / slope;
+        _drawLineInViewport(
+          canvas,
+          size,
+          effectiveYMin,
+          effectiveYMax,
+          slope: normalSlope,
+          intercept: y - normalSlope * analysis.x,
+          paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+        );
+      }
+    } else if (vertical) {
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        verticalX: analysis.x,
+        paint: linePaint,
+      );
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        slope: 0,
+        intercept: y,
+        paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+      );
+    }
+    canvas.drawCircle(point, 6, Paint()..color = backgroundColor);
+    canvas.drawCircle(point, 4, Paint()..color = localAnalysisColor);
+    canvas.restore();
+  }
+
+  void _drawLineInViewport(
+    Canvas canvas,
+    Size size,
+    double effectiveYMin,
+    double effectiveYMax, {
+    double? slope,
+    double? intercept,
+    double? verticalX,
+    required Paint paint,
+  }) {
+    final candidates = <(double, double)>[];
+    if (verticalX != null) {
+      if (verticalX >= xMin && verticalX <= xMax) {
+        candidates
+          ..add((verticalX, effectiveYMin))
+          ..add((verticalX, effectiveYMax));
+      }
+    } else if (slope != null &&
+        intercept != null &&
+        slope.isFinite &&
+        intercept.isFinite) {
+      void add(double x, double y) {
+        if (x.isFinite &&
+            y.isFinite &&
+            x >= xMin &&
+            x <= xMax &&
+            y >= effectiveYMin &&
+            y <= effectiveYMax) {
+          candidates.add((x, y));
+        }
+      }
+
+      if (slope.abs() > 1e-15) {
+        add((effectiveYMin - intercept) / slope, effectiveYMin);
+        add((effectiveYMax - intercept) / slope, effectiveYMax);
+      }
+      add(xMin, slope * xMin + intercept);
+      add(xMax, slope * xMax + intercept);
+    }
+    if (candidates.length < 2) return;
+    final first = candidates.first;
+    var second = candidates[1];
+    var farthest = -1.0;
+    for (final candidate in candidates.skip(1)) {
+      final distance =
+          dart_math.pow(candidate.$1 - first.$1, 2) +
+          dart_math.pow(candidate.$2 - first.$2, 2);
+      if (distance > farthest) {
+        farthest = distance.toDouble();
+        second = candidate;
+      }
+    }
+    canvas.drawLine(
+      _mathToScreen(first.$1, first.$2, size, effectiveYMin, effectiveYMax),
+      _mathToScreen(second.$1, second.$2, size, effectiveYMin, effectiveYMax),
+      paint,
+    );
+  }
 
   void _drawCharacteristicPoints(
     Canvas canvas,
