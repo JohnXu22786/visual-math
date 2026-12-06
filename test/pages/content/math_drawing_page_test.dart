@@ -3002,7 +3002,12 @@ void editorInteractionTests() {
         expect(field.ready, isTrue);
         expect(field.failed, isFalse);
         expect(failure, findsNothing);
-        expect(editor.lastSourceImport, contains('"x+200", 2, true)'));
+        expect(
+          editor.lastSourceImport,
+          contains(
+            recoveryFailed ? '"x+200", 2, true)' : '"x+200", 2)',
+          ),
+        );
         expect(field.inputPausedForOpen, isFalse);
         expect(editor.inputPaused, isFalse);
       },
