@@ -3004,9 +3004,7 @@ void editorInteractionTests() {
         expect(failure, findsNothing);
         expect(
           editor.lastSourceImport,
-          contains(
-            recoveryFailed ? '"x+200", 2, true)' : '"x+200", 2)',
-          ),
+          contains(recoveryFailed ? '"x+200", 2, true)' : '"x+200", 2)'),
         );
         expect(field.inputPausedForOpen, isFalse);
         expect(editor.inputPaused, isFalse);
