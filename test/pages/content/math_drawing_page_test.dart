@@ -2903,12 +2903,12 @@ void editorInteractionTests() {
         await tester.pump();
         expect(editor.sourceImportCount, 3);
         expect(editor.lastSourceImport, contains(', 1, true)'));
-        expect(
-          tester
-              .state<MathFormulaFieldState>(find.byType(MathFormulaField))
-              .hasLoadedNativeEditor,
-          isFalse,
+        final field = tester.state<MathFormulaFieldState>(
+          find.byType(MathFormulaField),
         );
+        expect(field.hasLoadedNativeEditor, isTrue);
+        expect(field.inputPausedForOpen, isTrue);
+        expect(editor.inputPaused, isTrue);
 
         if (nativeEdited) {
           editor.snapshotFailure = null;
@@ -2976,8 +2976,10 @@ void editorInteractionTests() {
         await tester.pump(const Duration(seconds: 4));
         await tester.pump();
         expect(await read, isFalse);
-        expect(field.hasLoadedNativeEditor, isFalse);
         expect(editor.lastSourceImport, contains(', 1, true)'));
+        expect(field.hasLoadedNativeEditor, isTrue);
+        expect(field.inputPausedForOpen, isTrue);
+        expect(editor.inputPaused, isTrue);
 
         field.resumeInputAfterOpen(owner);
         expect(editor.inputPaused, isTrue);
