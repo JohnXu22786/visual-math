@@ -53,6 +53,20 @@ class MemoryDrawings extends MathDrawingStorage
   }
 }
 
+class PartiallyUnavailableDrawings extends MemoryDrawings {
+  final deleteAttempts = <String>[];
+  bool unavailable = true;
+
+  @override
+  Future<void> delete(String name) {
+    deleteAttempts.add(name);
+    if (unavailable && name == 'Beta') {
+      throw StateError('Storage unavailable');
+    }
+    return super.delete(name);
+  }
+}
+
 MathDrawingDocument document(String name) => MathDrawingDocument(
   name: name,
   extensions: const {'example': 42},
@@ -281,6 +295,68 @@ void main() {
       storage.items['New graph']?.drawing.formulas.single.rawExpression,
       'x^2',
     );
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('batch delete processes every confirmed file and allows retry', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    setScreen(tester, const Size(390, 844));
+    final storage = PartiallyUnavailableDrawings()
+      ..items.addAll({
+        for (final name in ['Alpha', 'Beta', 'Gamma']) name: document(name),
+      });
+    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Files'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(SearchBar), 'Beta');
+    await tester.pumpAndSettle();
+    expect(find.text('Gamma'), findsNothing);
+
+    final deleteSelected = find.text('Delete selected');
+    final confirmDelete = find.widgetWithText(TextButton, 'Delete');
+    final dialog = find.byType(AlertDialog);
+    await tester.tap(deleteSelected);
+    await tester.pumpAndSettle();
+    for (final name in ['Alpha', 'Beta', 'Gamma']) {
+      expect(
+        find.descendant(of: dialog, matching: find.text(name)),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(confirmDelete);
+    await tester.pumpAndSettle();
+    expect(storage.deleteAttempts, ['Alpha', 'Beta', 'Gamma']);
+    expect(storage.items.keys, ['Beta']);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(
+      find.text('Some drawings may not have been deleted.'),
+      findsOneWidget,
+    );
+
+    storage.unavailable = false;
+    await tester.tap(deleteSelected);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete 1 drawings?'), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('Beta')),
+      findsOneWidget,
+    );
+    await tester.tap(confirmDelete);
+    await tester.pumpAndSettle();
+    expect(storage.deleteAttempts, ['Alpha', 'Beta', 'Gamma', 'Beta']);
+    expect(storage.items, isEmpty);
+    expect(find.byTooltip('Cancel selection'), findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 
   testWidgets('wide production Files sorts, copies, renames and deletes', (
