@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:idb_shim/idb_browser.dart';
@@ -16,6 +17,10 @@ void main() {
   test(
     'recovers colliding legacy drawings in IndexedDB without changing payloads',
     () async {
+      final run = Random.secure().nextInt(1 << 31);
+      final name = 'Same $run';
+      final firstRecovery = '$name (recovered 1)';
+      final secondRecovery = '$name (recovered 2)';
       final database = await idbFactoryBrowser.open(
         'visual_math_documents',
         version: 1,
@@ -45,34 +50,30 @@ void main() {
         scene3D: const [],
       );
       await backend.saveDocument(
-        MathDrawingDocument(name: 'Same', drawing: drawing),
+        MathDrawingDocument(name: name, drawing: drawing),
         overwrite: false,
       );
       await backend.saveDocument(
-        MathDrawingDocument(name: 'Same (recovered 1)', drawing: drawing),
+        MathDrawingDocument(name: firstRecovery, drawing: drawing),
         overwrite: false,
       );
       final legacy = MathDrawingDocument(
-        name: 'Same',
+        name: name,
         drawing: drawing,
         extensions: const {'legacy': true},
       ).encode().replaceFirst('{', '{"opaque":900719925474099312345,');
       const key = 'visual_math.documents.v1';
       SharedPreferences.setMockInitialValues({
-        key: jsonEncode({'Same': legacy}),
+        key: jsonEncode({name: legacy}),
       });
 
       const storage = MathDrawingStorage();
-      expect(await storage.listNames(), [
-        'Same',
-        'Same (recovered 1)',
-        'Same (recovered 2)',
-      ]);
-      expect((await storage.load('Same'))?.extensions['legacy'], isNull);
-      final recovered = await storage.load('Same (recovered 2)');
-      expect(recovered?.name, 'Same (recovered 2)');
+      expect(await storage.listNames(), [name, firstRecovery, secondRecovery]);
+      expect((await storage.load(name))?.extensions['legacy'], isNull);
+      final recovered = await storage.load(secondRecovery);
+      expect(recovered?.name, secondRecovery);
       expect(recovered?.extensions['legacy'], isTrue);
-      expect(await backend.loadDocumentSource('Same (recovered 2)'), legacy);
+      expect(await backend.loadDocumentSource(secondRecovery), legacy);
       expect((await SharedPreferences.getInstance()).getString(key), isNull);
     },
   );
