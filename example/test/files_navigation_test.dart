@@ -98,6 +98,60 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 
+  testWidgets('Files can create two drawings with a four-method store', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': false,
+      'visual_math_app_language': 'en',
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final storage = SerializedStorage();
+    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Files'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> saveAndReturn(String name) async {
+      await tester.tap(find.byTooltip('Save drawing'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        name,
+      );
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.widgetWithText(TextButton, 'New drawing'));
+    await tester.pumpAndSettle();
+    await saveAndReturn('First drawing');
+    expect(storage.files.keys, ['First drawing']);
+    expect(find.text('First drawing'), findsOneWidget);
+
+    final newDrawing = find.byTooltip('New drawing').hitTestable();
+    expect(newDrawing, findsOneWidget);
+    await tester.tap(newDrawing);
+    await tester.pumpAndSettle();
+    await saveAndReturn('Second drawing');
+    expect(storage.files.keys, ['First drawing', 'Second drawing']);
+    expect(find.text('Second drawing'), findsOneWidget);
+    expect(find.byTooltip('File actions'), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   testWidgets(
     'Files explains an unsupported version and lets another drawing open',
     (tester) async {
