@@ -2,11 +2,11 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Example hosts may pass the package version at build time; the fallback
-/// stays aligned with the version in the repository's root pubspec.yaml.
+/// Example builds pass the package version at build time. The fallback keeps
+/// local builds clearly marked as unversioned.
 const visualMathVersion = String.fromEnvironment(
   'VISUAL_MATH_VERSION',
-  defaultValue: '0.3.0',
+  defaultValue: '0.0.0',
 );
 
 const _latestReleaseUri =

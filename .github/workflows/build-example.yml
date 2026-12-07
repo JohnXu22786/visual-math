@@ -291,8 +291,14 @@ jobs:
             fi
           fi
           if [ -z "${build_status+x}" ]; then
-            flutter build ${{ matrix.target }} --release ${{ matrix.build_args }} "${diagnostic_args[@]}" 2>&1 | tee "$RUNNER_TEMP/flutter-build.log"
-            build_status=${PIPESTATUS[0]}
+            package_version="$(awk '/^version:[[:space:]]*/ { sub(/^version:[[:space:]]*/, ""); sub(/[+].*/, ""); print; exit }' ../pubspec.yaml)"
+            if [ -z "$package_version" ]; then
+              echo 'Could not read version from root pubspec.yaml.' | tee "$RUNNER_TEMP/flutter-build.log" >&2
+              build_status=1
+            else
+              flutter build ${{ matrix.target }} --release ${{ matrix.build_args }} --dart-define=VISUAL_MATH_VERSION="$package_version" "${diagnostic_args[@]}" 2>&1 | tee "$RUNNER_TEMP/flutter-build.log"
+              build_status=${PIPESTATUS[0]}
+            fi
           else
             printf '%s\n' 'Android release signing setup failed before the Flutter build.' | tee -a "$RUNNER_TEMP/flutter-build.log"
           fi
