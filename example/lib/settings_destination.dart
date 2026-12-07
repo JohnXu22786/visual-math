@@ -146,8 +146,10 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) =>
-                        ExampleMenu(documentStorage: widget.documentStorage),
+                    builder: (_) => ExampleMenu(
+                      documentStorage: widget.documentStorage,
+                      isEnglish: isEnglish,
+                    ),
                   ),
                 ),
               ),
