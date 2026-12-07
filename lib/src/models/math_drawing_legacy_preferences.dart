@@ -12,6 +12,15 @@ class LegacyPreferenceSnapshot {
   final bool retry;
 }
 
+class LegacyPreferenceMigrationUnavailable implements Exception {
+  const LegacyPreferenceMigrationUnavailable(this.cause);
+
+  final Object cause;
+
+  @override
+  String toString() => 'Legacy drawing migration could not finish ($cause).';
+}
+
 typedef LegacyDrawingImport = Future<Map<String, String>> Function(
   Map<String, String>, [
   String?,

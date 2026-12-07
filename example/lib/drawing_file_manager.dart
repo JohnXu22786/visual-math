@@ -330,19 +330,26 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
       if (confirmed != true || !mounted || storage != widget.documentStorage) {
         return;
       }
+      final deletedNames = <String>[];
       for (final name in names) {
-        await manager.delete(name);
-        _selectedNames.remove(name);
+        try {
+          await manager.delete(name);
+          deletedNames.add(name);
+        } catch (_) {
+          // Keep failed drawings selected and finish the confirmed batch.
+        }
       }
-      if (mounted) {
-        setState(() {
+      if (!mounted || storage != widget.documentStorage) return;
+      final failed = deletedNames.length != names.length;
+      setState(() {
+        if (failed) {
+          _selectedNames.removeAll(deletedNames);
+        } else {
           _clearSelection();
-          _refresh();
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(_refresh);
+        }
+        _refresh();
+      });
+      if (failed) {
         _showError(
           multiple
               ? _text('部分绘图可能未删除。', 'Some drawings may not have been deleted.')

@@ -273,8 +273,9 @@ Future<bool> hasPendingLegacyPreferenceDocuments(
 Future<Map<String, String>?> migrateLegacyPreferenceDocuments(
   Map<String, String> documents,
   String? desktopKey,
-  LegacyPreferenceMigration migrate,
-) async {
+  LegacyPreferenceMigration migrate, {
+  required Future<bool> Function() isCurrent,
+}) async {
   if (desktopKey == null) {
     return migrate(
       documents,
@@ -695,6 +696,14 @@ Future<void> saveDocument(
   }
 });
 
+Future<bool> _nameSidecarMatches(File sidecar, String name) async {
+  try {
+    return await sidecar.readAsString() == name;
+  } on FileSystemException {
+    return false;
+  }
+}
+
 Future<void> _writeDocument(
   File target,
   String name,
@@ -709,12 +718,18 @@ Future<void> _writeDocument(
   final temp = File(
     '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
   );
+  final sidecar = _nameFile(target);
+  final tempName = await _nameSidecarMatches(sidecar, name)
+      ? null
+      : _nameFile(temp);
   try {
-    await _nameFile(target).writeAsString(name, flush: true);
+    await tempName?.writeAsString(name, flush: true);
     await temp.writeAsBytes(source, flush: true);
     if (!reservation.isOwner) {
       throw FileSystemException('Lost drawing reservation', target.path);
     }
+    // Publish a complete sidecar so an interrupted write cannot hide a drawing.
+    tempName?.renameSync(sidecar.path);
     try {
       temp.renameSync(target.path);
     } catch (_) {
@@ -732,7 +747,13 @@ Future<void> _writeDocument(
       }
     }
   } finally {
-    if (await temp.exists()) await temp.delete();
+    for (final staged in [temp, ?tempName]) {
+      try {
+        if (await staged.exists()) await staged.delete();
+      } on FileSystemException {
+        // A locked temporary file is ignored by listing and recovery.
+      }
+    }
   }
   for (final file in legacy) {
     if (await file.exists()) await file.delete();
