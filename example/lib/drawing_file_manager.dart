@@ -479,12 +479,11 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 onPressed: _busy ? null : () => setState(_refresh),
                 icon: const Icon(Icons.refresh),
               ),
-              if (widget.documentStorage.fileManagement != null)
-                IconButton(
-                  tooltip: _text('新建绘图', 'New drawing'),
-                  onPressed: _busy ? null : _open,
-                  icon: const Icon(Icons.add),
-                ),
+              IconButton(
+                tooltip: _text('新建绘图', 'New drawing'),
+                onPressed: _busy ? null : _open,
+                icon: const Icon(Icons.add),
+              ),
             ],
           ],
         ),
