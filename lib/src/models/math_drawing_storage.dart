@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'math_drawing_document.dart';
+import 'math_drawing_legacy_preferences.dart';
 import 'math_drawing_storage_error.dart';
 import 'math_drawing_storage_native.dart'
     if (dart.library.js_interop) 'math_drawing_storage_web.dart'
@@ -45,67 +46,73 @@ class MathDrawingStorage {
   static Future<void> _ensureLegacyDocumentsMigrated() {
     final current = _migration;
     if (current != null) return current;
-    final migration = _migrateLegacyPreferences();
-    _migration = migration;
-    return migration.catchError((Object error, StackTrace stack) {
-      _migration = null;
-      Error.throwWithStackTrace(error, stack);
-    });
+    final migration = _migrateLegacyPreferences()
+        .then((completed) {
+          if (!completed) _migration = null;
+        })
+        .catchError((Object error, StackTrace stack) {
+          _migration = null;
+          Error.throwWithStackTrace(error, stack);
+        });
+    return _migration = migration;
   }
 
-  static Future<void> _migrateLegacyPreferences() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.reload();
-    if (preferences.get(_legacyDocumentsKey) is! String) return;
+  static Future<bool> _migrateLegacyPreferences() async {
+    final initial = await backend.readLegacyPreference(_legacyDocumentsKey);
+    // A desktop writer can truncate its settings file mid-read. Allow a
+    // later storage operation to retry after an inconclusive snapshot.
+    if (initial.retry) return false;
+    final documents = _decodeLegacyDocuments(initial.value);
+    if (documents == null ||
+        !await backend.hasPendingLegacyPreferenceDocuments(
+          documents,
+          initial.desktopKey,
+        )) {
+      return true;
+    }
+    var completed = true;
     await backend.withLegacyPreferencesLock(() async {
-      await preferences.reload();
-      await _migrateLegacyDocuments(preferences);
+      final latest = await backend.readLegacyPreference(_legacyDocumentsKey);
+      completed = !latest.retry;
+      final current = _decodeLegacyDocuments(latest.value);
+      if (current != null)
+        await _migrateLegacyDocuments(current, latest.desktopKey);
     });
+    return completed;
   }
 
-  static Future<void> _migrateLegacyDocuments(
-    SharedPreferences preferences,
-  ) async {
-    final raw = preferences.get(_legacyDocumentsKey);
+  static Map<String, String>? _decodeLegacyDocuments(Object? raw) {
     // Keep unexpected preference values intact for recovery.
-    if (raw is! String) return;
+    if (raw is! String) return null;
     Object? decoded;
     try {
       decoded = jsonDecode(raw);
     } on FormatException {
       // Keep the original index intact for recovery, but do not let it block
       // access to documents already in the new store.
-      return;
+      return null;
     }
     if (decoded is! Map<String, dynamic> ||
         decoded.values.any((value) => value is! String)) {
       // Keep malformed legacy data available for recovery without preventing
       // the new store from being used.
-      return;
+      return null;
     }
-    final remaining = await backend.importLegacyDocuments(
-      decoded.cast<String, String>(),
+    return decoded.cast<String, String>();
+  }
+
+  static Future<void> _migrateLegacyDocuments(
+    Map<String, String> documents,
+    String? desktopKey,
+  ) async {
+    final remaining = await backend.migrateLegacyPreferenceDocuments(
+      documents,
+      desktopKey,
+      (pending, write, read) =>
+          _importLegacyDocuments(pending, documents, write, read),
     );
-    // Reserve all original keys so a recovery cannot take another legacy name.
-    for (final entry in remaining.entries.toList()) {
-      if (await backend.loadDocumentSource(entry.key) == entry.value) {
-        remaining.remove(entry.key);
-        continue;
-      }
-      var index = 1;
-      while (true) {
-        final name = '${entry.key} (recovered $index)';
-        index++;
-        if (decoded.containsKey(name)) continue;
-        final source = entry.value;
-        final existing = await backend.loadDocumentSource(name);
-        if (existing == source) break;
-        if (existing != null) continue;
-        final rejected = await backend.importLegacyDocuments({name: source});
-        if (rejected.isEmpty) break;
-      }
-      remaining.remove(entry.key);
-    }
+    if (remaining == null) return;
+    final preferences = await SharedPreferences.getInstance();
     final saved = remaining.isEmpty
         ? await preferences.remove(_legacyDocumentsKey)
         : await preferences.setString(
@@ -115,6 +122,36 @@ class MathDrawingStorage {
     if (!saved) {
       throw StateError('Migrated drawings but could not remove the old index.');
     }
+  }
+
+  static Future<Map<String, String>> _importLegacyDocuments(
+    Map<String, String> pending,
+    Map<String, String> documents,
+    LegacyDrawingImport write,
+    LegacyDrawingSource read,
+  ) async {
+    final remaining = await write(pending);
+    // Reserve all original keys so a recovery cannot take another legacy name.
+    for (final entry in remaining.entries.toList()) {
+      if (await read(entry.key, entry) == entry.value) {
+        remaining.remove(entry.key);
+        continue;
+      }
+      var index = 1;
+      while (true) {
+        final name = '${entry.key} (recovered $index)';
+        index++;
+        if (documents.containsKey(name)) continue;
+        final source = entry.value;
+        final existing = await read(name, entry);
+        if (existing == source) break;
+        if (existing != null) continue;
+        final rejected = await write({name: source}, entry.key);
+        if (rejected.isEmpty) break;
+      }
+      remaining.remove(entry.key);
+    }
+    return remaining;
   }
 }
 

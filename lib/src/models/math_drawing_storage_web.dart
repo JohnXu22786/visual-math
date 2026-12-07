@@ -4,6 +4,7 @@ import 'package:idb_shim/idb_browser.dart';
 import 'package:web/web.dart' as web;
 
 import 'math_drawing_document.dart';
+import 'math_drawing_legacy_preferences.dart';
 import 'math_drawing_storage_error.dart';
 
 const _databaseName = 'visual_math_documents';
@@ -11,6 +12,24 @@ const _storeName = 'drawings';
 
 @JS('navigator.locks')
 external web.LockManager? get _locks;
+
+Future<LegacyPreferenceSnapshot> readLegacyPreference(String key) =>
+    readCachedLegacyPreference(key);
+
+Future<bool> hasPendingLegacyPreferenceDocuments(
+  Map<String, String> documents,
+  String? desktopKey,
+) async => true;
+
+Future<Map<String, String>?> migrateLegacyPreferenceDocuments(
+  Map<String, String> documents,
+  String? desktopKey,
+  LegacyPreferenceMigration migrate,
+) => migrate(
+  documents,
+  (batch, [_]) => importLegacyDocuments(batch),
+  (name, _) => loadDocumentSource(name),
+);
 
 Future<void> withLegacyPreferencesLock(Future<void> Function() migrate) async {
   final locks = _locks;

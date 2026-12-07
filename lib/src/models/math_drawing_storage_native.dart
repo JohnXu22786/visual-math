@@ -4,21 +4,29 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_linux/shared_preferences_linux.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
+import 'package:shared_preferences_windows/shared_preferences_windows.dart';
 
 import 'math_drawing_document.dart';
 import 'math_drawing_file_reservation.dart';
+import 'math_drawing_legacy_preferences.dart';
 import 'math_drawing_storage_error.dart';
 
-Future<Directory> _documentsDirectory() async {
+Future<Directory> _storagePath() async {
   // Documents is shared by every desktop host and, on Linux, may not exist if
   // the user's xdg-user-dir configuration is unavailable. The support paths
   // provided by path_provider are scoped to the running application.
   final app = Platform.isWindows || Platform.isLinux
       ? await getApplicationSupportDirectory()
       : await getApplicationDocumentsDirectory();
-  final directory = Directory(
-    '${app.path}${Platform.pathSeparator}visual_math',
-  );
+  return Directory('${app.path}${Platform.pathSeparator}visual_math');
+}
+
+Future<Directory> _documentsDirectory() async {
+  final directory = await _storagePath();
   await directory.create(recursive: true);
   if (Platform.isWindows || Platform.isLinux) {
     await _migrateLegacyDirectory(directory);
@@ -87,6 +95,243 @@ Future<void> _migrateLegacyDirectory(Directory destination) async {
   } finally {
     await reservation.release();
   }
+}
+
+Future<LegacyPreferenceSnapshot> readLegacyPreference(String key) async {
+  final store = SharedPreferencesStorePlatform.instance;
+  final (getSupportPath, fs) = switch (store) {
+    SharedPreferencesLinux linux
+        when store.runtimeType == SharedPreferencesLinux =>
+      (
+        // The platform plugins expose these fields as test hooks. Reading
+        // through them uses the same filesystem and directory as the app.
+        // ignore: invalid_use_of_visible_for_testing_member
+        linux.pathProvider.getApplicationSupportPath,
+        // ignore: invalid_use_of_visible_for_testing_member
+        linux.fs,
+      ),
+    SharedPreferencesWindows windows
+        when store.runtimeType == SharedPreferencesWindows =>
+      (
+        // ignore: invalid_use_of_visible_for_testing_member
+        windows.pathProvider.getApplicationSupportPath,
+        // ignore: invalid_use_of_visible_for_testing_member
+        windows.fs,
+      ),
+    _ => (null, null),
+  };
+  if (getSupportPath == null || fs == null)
+    return readCachedLegacyPreference(key);
+
+  try {
+    final support = await getSupportPath();
+    if (support == null)
+      return const LegacyPreferenceSnapshot(null, retry: true);
+    // The Linux and Windows legacy stores both persist this JSON file and
+    // cache it indefinitely. An empty or truncated write is inconclusive.
+    final file = fs.file(
+      '$support${Platform.pathSeparator}shared_preferences.json',
+    );
+    final Object? values;
+    try {
+      values = jsonDecode(utf8.decode(file.readAsBytesSync()));
+    } on PathNotFoundException {
+      return const LegacyPreferenceSnapshot(null);
+    }
+    if (values is! Map<String, dynamic>)
+      return const LegacyPreferenceSnapshot(null);
+
+    final selection = _LegacyPreferenceSelection(store, values);
+    // A first getInstance() can initialize from this snapshot without making
+    // the platform plugin read and cache a second copy of the file.
+    final preferences = await _withLegacyPreferenceSelection(
+      selection,
+      SharedPreferences.getInstance,
+    );
+    if (selection.filter == null) {
+      selection.initialValues = null;
+      try {
+        await _withLegacyPreferenceSelection(selection, preferences.reload);
+      } on _LegacyPreferenceFilterSelected {
+        // The probe stops before reload can apply a snapshot to a live cache.
+      }
+    }
+    final filter = selection.filter!;
+    final storedKey = '${filter.prefix}$key';
+    if (filter.allowList?.contains(storedKey) == false) {
+      return const LegacyPreferenceSnapshot(null);
+    }
+    return LegacyPreferenceSnapshot(values[storedKey], desktopKey: storedKey);
+  } on FormatException {
+    // Both this snapshot and the plugin's first load can see a partial write.
+    return const LegacyPreferenceSnapshot(null, retry: true);
+  } on FileSystemException {
+    // Drawing storage can remain readable while preferences are unavailable.
+    return const LegacyPreferenceSnapshot(null, retry: true);
+  }
+}
+
+Future<T> _withLegacyPreferenceSelection<T>(
+  _LegacyPreferenceSelection selection,
+  Future<T> Function() read,
+) {
+  final store = SharedPreferencesStorePlatform.instance;
+  // The preference method chooses its platform store before its first await.
+  SharedPreferencesStorePlatform.instance = selection;
+  try {
+    return read();
+  } finally {
+    SharedPreferencesStorePlatform.instance = store;
+  }
+}
+
+class _LegacyPreferenceFilterSelected implements Exception {
+  const _LegacyPreferenceFilterSelected();
+}
+
+class _LegacyPreferenceSelection extends SharedPreferencesStorePlatform {
+  _LegacyPreferenceSelection(this.store, this.initialValues);
+
+  final SharedPreferencesStorePlatform store;
+  Map<String, dynamic>? initialValues;
+  PreferencesFilter? filter;
+
+  @override
+  Future<Map<String, Object>> getAll() =>
+      _select(PreferencesFilter(prefix: 'flutter.'));
+
+  @override
+  Future<Map<String, Object>> getAllWithParameters(
+    GetAllParameters parameters,
+  ) => _select(parameters.filter);
+
+  Future<Map<String, Object>> _select(PreferencesFilter selected) {
+    filter = selected;
+    final values = initialValues;
+    if (values == null) {
+      return Future.error(const _LegacyPreferenceFilterSelected());
+    }
+    return Future.value({
+      for (final entry in values.entries)
+        if (entry.key.startsWith(selected.prefix) &&
+            (selected.allowList?.contains(entry.key) ?? true) &&
+            entry.value != null)
+          entry.key: entry.value as Object,
+    });
+  }
+
+  @override
+  Future<bool> clear() => store.clear();
+
+  @override
+  Future<bool> remove(String key) => store.remove(key);
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) =>
+      store.setValue(type, key, value);
+}
+
+File _stagedPreferenceDrawing(File receipt) => File('${receipt.path}.pending');
+
+Future<Directory> _legacyPreferenceProgressDirectory() async {
+  final directory = await _storagePath();
+  return Directory(
+    '${directory.path}${Platform.pathSeparator}.legacy-preference-imports-v1',
+  );
+}
+
+File _legacyPreferenceReceipt(
+  Directory progress,
+  String desktopKey,
+  MapEntry<String, String> entry,
+) {
+  final digest = sha256.convert(
+    utf8.encode(jsonEncode([desktopKey, entry.key, entry.value])),
+  );
+  return File('${progress.path}${Platform.pathSeparator}$digest');
+}
+
+Future<bool> _isLegacyPreferenceImportComplete(File receipt) async =>
+    await receipt.exists() && !await _stagedPreferenceDrawing(receipt).exists();
+
+Future<bool> hasPendingLegacyPreferenceDocuments(
+  Map<String, String> documents,
+  String? desktopKey,
+) async {
+  if (desktopKey == null) return true;
+  final progress = await _legacyPreferenceProgressDirectory();
+  for (final entry in documents.entries) {
+    if (!await _isLegacyPreferenceImportComplete(
+      _legacyPreferenceReceipt(progress, desktopKey, entry),
+    )) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Future<Map<String, String>?> migrateLegacyPreferenceDocuments(
+  Map<String, String> documents,
+  String? desktopKey,
+  LegacyPreferenceMigration migrate,
+) async {
+  if (desktopKey == null) {
+    return migrate(
+      documents,
+      (batch, [_]) => importLegacyDocuments(batch),
+      (name, _) => loadDocumentSource(name),
+    );
+  }
+  // Removing a key through the desktop plugin rewrites the entire settings
+  // file. Track progress beside the drawings so migrating never rewrites it.
+  final progress = await _legacyPreferenceProgressDirectory();
+  final receipts = <String, File>{};
+  final pending = <String, String>{};
+  for (final entry in documents.entries) {
+    final receipt = _legacyPreferenceReceipt(progress, desktopKey, entry);
+    if (await _isLegacyPreferenceImportComplete(receipt)) continue;
+    receipts[entry.key] = receipt;
+    pending[entry.key] = entry.value;
+  }
+  if (pending.isEmpty) return null;
+
+  await progress.create(recursive: true);
+  await migrate(
+    pending,
+    (batch, [recoveredFrom]) => _locked(
+      () => _importLegacyDocuments(
+        batch,
+        receipts: receipts,
+        recoveredFrom: recoveredFrom,
+      ),
+    ),
+    (name, original) => _locked(
+      () => _readLegacyImportSource(name, original, receipts[original.key]!),
+    ),
+  );
+  return null;
+}
+
+Future<Object?> _readLegacyImportSource(
+  String name,
+  MapEntry<String, String> original,
+  File receipt,
+) async {
+  final target = await _fileFor(name);
+  final reservation = await _waitForMigrationLock('${target.path}.reserve');
+  try {
+    final source = await _loadDocumentSource(target, name);
+    if (source == original.value) await _recordLegacyPreferenceMatch(receipt);
+    return source;
+  } finally {
+    await reservation.release();
+  }
+}
+
+Future<void> _recordLegacyPreferenceMatch(File receipt) async {
+  await receipt.create();
+  final staged = _stagedPreferenceDrawing(receipt);
+  if (await staged.exists()) await staged.delete();
 }
 
 Future<void> withLegacyPreferencesLock(Future<void> Function() migrate) async {
@@ -375,8 +620,11 @@ Future<File?> _findDocumentFile(File file, String name) async {
   return legacy.isEmpty ? null : legacy.first;
 }
 
-Future<Object?> loadDocumentSource(String name) => _locked(() async {
-  final source = await _findDocumentFile(await _fileFor(name), name);
+Future<Object?> loadDocumentSource(String name) =>
+    _locked(() async => _loadDocumentSource(await _fileFor(name), name));
+
+Future<Object?> _loadDocumentSource(File target, String name) async {
+  final source = await _findDocumentFile(target, name);
   if (source == null) return null;
   final bytes = await source.readAsBytes();
   try {
@@ -384,7 +632,7 @@ Future<Object?> loadDocumentSource(String name) => _locked(() async {
   } on FormatException {
     return bytes;
   }
-});
+}
 
 Future<MathDrawingDocument?> loadDocument(String name) =>
     _locked(() => _loadDocument(name));
@@ -603,29 +851,67 @@ Future<Map<String, String>> importLegacyDocuments(
 ) => _locked(() => _importLegacyDocuments(documents));
 
 Future<Map<String, String>> _importLegacyDocuments(
-  Map<String, String> documents,
-) async {
+  Map<String, String> documents, {
+  Map<String, File> receipts = const {},
+  String? recoveredFrom,
+}) async {
   final remaining = <String, String>{};
   for (final entry in documents.entries) {
     final target = await _fileFor(entry.key);
-    if (await target.exists() ||
-        (await _legacyFiles(target.parent, entry.key)).isNotEmpty) {
+    final receipt = receipts[recoveredFrom ?? entry.key];
+    if (!await _importLegacyDocument(target, entry, receipt)) {
       remaining[entry.key] = entry.value;
-      continue;
-    }
-    final temp = File(
-      '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.migration.tmp',
-    );
-    await _nameFile(target).writeAsString(entry.key, flush: true);
-    await temp.writeAsString(entry.value, flush: true);
-    try {
-      await temp.rename(target.path);
-    } catch (_) {
-      if (!await target.exists()) rethrow;
-      remaining[entry.key] = entry.value;
-    } finally {
-      if (await temp.exists()) await temp.delete();
     }
   }
   return remaining;
+}
+
+Future<bool> _importLegacyDocument(
+  File target,
+  MapEntry<String, String> entry,
+  File? receipt,
+) async {
+  final reservation = receipt == null
+      ? null
+      : await _waitForMigrationLock('${target.path}.reserve');
+  try {
+    if (receipt != null) {
+      final existing = await _loadDocumentSource(target, entry.key);
+      if (existing != null) {
+        if (existing != entry.value) return false;
+        await _recordLegacyPreferenceMatch(receipt);
+        return true;
+      }
+    } else if (await target.exists() ||
+        (await _legacyFiles(target.parent, entry.key)).isNotEmpty) {
+      return false;
+    }
+    final temp = receipt == null
+        ? File(
+            '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.migration.tmp',
+          )
+        : _stagedPreferenceDrawing(receipt);
+    await _nameFile(target).writeAsString(entry.key, flush: true);
+    await temp.writeAsString(entry.value, flush: true);
+    if (receipt != null) {
+      // Once the receipt exists, renaming the staged payload publishes the
+      // drawing and removes its pending file in the same filesystem action.
+      // A later delete or rename cannot make the import appear incomplete.
+      await receipt.create();
+    }
+    if (reservation != null && !reservation.isOwner) {
+      throw FileSystemException('Lost drawing reservation', target.path);
+    }
+    try {
+      await temp.rename(target.path);
+      return true;
+    } catch (_) {
+      if (!await target.exists()) rethrow;
+      return false;
+    } finally {
+      if (receipt == null && await temp.exists()) await temp.delete();
+    }
+  } finally {
+    await reservation?.release();
+  }
 }
