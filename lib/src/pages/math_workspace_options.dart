@@ -186,7 +186,7 @@ class MathWorkspaceRegionActions {
   /// Whether the active editor is ready to receive commands.
   final bool editorReady;
 
-  /// Whether the active editor supports directional structural navigation.
+  /// Whether directional structural navigation is supported by the editor.
   final bool supportsStructuralNavigation;
 
   /// Whether the active editor supports structured editing commands.

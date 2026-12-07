@@ -200,6 +200,34 @@ void main() {
     expect(commands[5], 'window.resetView();');
   });
 
+  testWidgets('leading-underscore parameters survive expression and updates', (
+    tester,
+  ) async {
+    final previous = InAppWebViewPlatform.instance;
+    final platform = _CanvasPlatform()..initialized = true;
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () => InAppWebViewPlatform.instance = previous ?? _CanvasPlatform(),
+    );
+    final key = GlobalKey<MathCanvasWebViewState>();
+    await tester.pumpWidget(
+      MaterialApp(home: MathCanvasWebView(key: key, initialShowWebView: true)),
+    );
+    final view = platform.view!;
+    final controller = view.controllerFromPlatform<InAppWebViewController>(
+      view.controller,
+    );
+    view.params.onWebViewCreated!(controller);
+    view.params.onLoadStop!(controller, null);
+    await tester.pump();
+
+    await key.currentState!.setExpression('_a*x', {'_a': 2});
+    await key.currentState!.updateParameters({'_a': 4});
+
+    expect(view.controller.sources[1], contains(r'\"_a\":2.0'));
+    expect(view.controller.sources[2], contains(r'\"_a\":4.0'));
+  });
+
   testWidgets(
     'replacement settles interrupted commands and replays their expression',
     (tester) async {
@@ -394,6 +422,27 @@ void main() {
   });
 
   group('MathCanvasWebView - buildMathHtml', () {
+    test('parameter named __vmParams remains available to plotted formula', () {
+      const parameterValue = 3.5;
+      final expression = MathExpression.toJsExpression('__vmParams');
+      final html = MathCanvasWebView.buildMathHtml(
+        expression,
+        initialParameters: {'__vmParams': parameterValue},
+      );
+      final plotFunction = RegExp(
+        r'function plotFunction\(expression, parameters\) \{([\s\S]*?)\n    \}',
+      ).firstMatch(html);
+
+      expect(expression, '__vmParams["__vmParams"]');
+      expect(html, contains('var initialParameters = {"__vmParams":3.5};'));
+      expect(plotFunction, isNotNull);
+      expect(plotFunction!.group(1), contains("key !== '__vmParams'"));
+      expect(
+        plotFunction.group(1),
+        contains("'var __vmParams = ' + JSON.stringify(parameters || {})"),
+      );
+    });
+
     test('replaces EXPRESSION_PLACEHOLDER with JS expression', () {
       final html = MathCanvasWebView.buildMathHtml('Math.pow(x,2)');
       expect(html, contains('Math.pow(x,2)'));

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as dart_math;
 
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,11 +10,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/math_3d_object.dart';
 import '../models/math_3d_scene.dart';
 import '../models/math_3d_tool.dart';
+import '../models/definite_integral.dart';
 import '../models/math_drawing_controller.dart';
 import '../models/math_drawing_document.dart';
 import '../models/math_drawing_storage.dart';
 import '../models/math_drawing_state.dart';
-import '../models/math_expression.dart' show MathExpression;
+import '../models/math_expression.dart' show MathExpression, MathExpressionType;
+import '../models/math_local_analysis.dart';
 import '../models/math_expression_3d.dart';
 import '../models/math_parameter.dart';
 import '../models/formula_entry.dart';
@@ -43,6 +47,9 @@ class MathDrawingPage extends StatefulWidget {
   /// Initial input mode; defaults to the platform's supported editor mode.
   final bool? initialMathematicalMode;
 
+  /// Notifies the host when the user changes the mathematical input mode.
+  final ValueChanged<bool>? onMathematicalModeChanged;
+
   /// Optional host controller for formulas, canvas state, commands, and events.
   final MathDrawingController? controller;
 
@@ -59,6 +66,7 @@ class MathDrawingPage extends StatefulWidget {
     this.initialDocument,
     this.initialShowWebView = true,
     this.initialMathematicalMode,
+    this.onMathematicalModeChanged,
     this.controller,
     this.documentStorage = const MathDrawingStorage(),
     this.options = const MathWorkspaceOptions(),
@@ -69,7 +77,8 @@ class MathDrawingPage extends StatefulWidget {
 }
 
 class _MathDrawingPageState extends State<MathDrawingPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin
+    implements PopEntry<Object?> {
   late final TabController _tabController;
   final GlobalKey<MathCanvasState> _canvasKey = GlobalKey();
   final GlobalKey<MathCanvas3DState> _canvas3DKey = GlobalKey();
@@ -86,20 +95,23 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   final List<_FormulaState> _formulas = [];
   bool _autoColorCycleStarted = false;
   final ScrollController _formulaScroll = ScrollController();
+  final TextEditingController _analysisXController = TextEditingController(
+    text: '0',
+  );
   _FormulaState? _activeFormula;
   bool _mathMode = true;
   bool _keyboardVisible = false;
+  int _editorActivation = 0;
   bool _modeTouched = false;
   static const _modePreference = 'math_drawing_mathematical_input';
   final Map<String, MathParameter> _parameters = {};
   Set<String> _activeParameterNames = {};
   List<FormulaEntry> _plottedFormulas = [];
-  bool _plot2DDirty = false;
-  bool _plot3DDirty = false;
+  String? _analysisFormulaIdentity;
+  bool _needsRestore3DReplot = false;
 
   void _invalidatePlots() {
-    _plot2DDirty = true;
-    _plot3DDirty = true;
+    _drawingRevision++;
   }
 
   String? _plotError;
@@ -107,6 +119,30 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   MathDrawingSnapshot? _restoredSnapshot;
   String? _currentDocumentName;
   Map<String, dynamic> _currentDocumentExtensions = const {};
+  String? _savedDrawingFingerprint;
+  bool _restorePending = false;
+  int _restoreRequest = 0;
+  bool _recordingRestoreBaseline = false;
+  bool _deferredRestoreViewportChange = false;
+  final List<VoidCallback> _deferredRestoreCallbacks = [];
+  int _drawingRevision = 0;
+  int _drawingOpenRequest = 0;
+  Completer<void>? _openSaveValidation;
+  _PausedNativeEditors? _activeOpenPauses;
+  VoidCallback? _recheckOpenAfterInputSettles;
+  int _drawingDocumentGeneration = 0;
+  Future<String?>? _pendingDrawingSave;
+  Completer<void>? _saveRouteChanged;
+  final Set<ModalRoute<Object?>> _workspaceDialogs = {};
+
+  ModalRoute<Object?>? _route;
+  bool _handlingBack = false;
+  bool Function()? _canCompleteWorkspacePop;
+
+  @override
+  late final _WorkspacePopNotifier canPopNotifier = _WorkspacePopNotifier(
+    () => _canPopWorkspace,
+  );
 
   @override
   void initState() {
@@ -136,7 +172,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
     widget.controller?.attach(
       initialSnapshot: _makeSnapshot(),
-      plot: _plotAll,
+      plot: _plotExplicitly,
       reset2D: () => _canvasKey.currentState?.resetView(),
       reset3D: () => _canvas3DKey.currentState?.resetView(),
       fit2D: () => _canvasKey.currentState?.fitToView(),
@@ -165,19 +201,38 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (document != null) {
       _currentDocumentName = document.name;
       _currentDocumentExtensions = document.extensions;
-      _restoreSnapshot(document.drawing);
+      _restoreSnapshot(document.drawing, markSaved: true);
+    } else {
+      _savedDrawingFingerprint = _currentDrawingFingerprint();
     }
     _syncController();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    _notifySaveRouteChanged();
+    if (route == _route) return;
+    _route?.unregisterPopEntry(this);
+    _route = route;
+    route?.registerPopEntry(this);
+  }
+
+  @override
   void didUpdateWidget(MathDrawingPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialMathematicalMode != widget.initialMathematicalMode &&
+        widget.initialMathematicalMode != null) {
+      _modeTouched = true;
+      _mathMode = widget.initialMathematicalMode!;
+      if (!_mathMode) _keyboardVisible = false;
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach();
       widget.controller?.attach(
         initialSnapshot: _makeSnapshot(),
-        plot: _plotAll,
+        plot: _plotExplicitly,
         reset2D: () => _canvasKey.currentState?.resetView(),
         reset3D: () => _canvas3DKey.currentState?.resetView(),
         fit2D: () => _canvasKey.currentState?.fitToView(),
@@ -208,10 +263,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   @override
   void dispose() {
+    _cancelOpenSaveValidation();
+    _notifySaveRouteChanged();
+    for (final dialog in _workspaceDialogs) {
+      _removeWorkspaceDialog(dialog);
+    }
+    _workspaceDialogs.clear();
+    _route?.unregisterPopEntry(this);
+    canPopNotifier.dispose();
     for (final f in _formulas) {
       f.controller.dispose();
+      f.domainMinController.dispose();
+      f.domainMaxController.dispose();
     }
     _formulaScroll.dispose();
+    _analysisXController.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -232,18 +298,24 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setMode(bool mathematical, _FormulaState formula) {
+    if (mathematical) {
+      _editorActivation++;
+    } else if (_activeFormula != formula &&
+        _activeFormula?.webEditorActive == true) {
+      if (_activeEditor case final previousEditor?) {
+        unawaited(_dismissEditor(previousEditor));
+      }
+    }
     _modeTouched = true;
     setState(() {
       _mathMode = mathematical;
-      _activeFormula = formula;
+      _changeActiveFormula(formula);
       _keyboardVisible =
           mathematical &&
           (widget.options.showKeyboard ||
               widget.options.keyboardBuilder != null);
     });
-    if (mathematical) {
-      _ensureFormulaVisible(formula);
-    }
+    if (mathematical) _ensureFormulaVisible(formula);
     if (widget.options.persistence.enabled) {
       unawaited(
         SharedPreferences.getInstance().then(
@@ -254,6 +326,26 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         ),
       );
     }
+    widget.onMathematicalModeChanged?.call(mathematical);
+  }
+
+  void _openMathKeyboard(_FormulaState formula) {
+    _setMode(true, formula);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(formula.editorKey.currentState?.activate());
+    });
+  }
+
+  void _revertFormula(_FormulaState formula) {
+    final index = _formulas.indexOf(formula);
+    if (index >= 0) {
+      _setFormulaExpression(index, formula.committedText(_currentView));
+    }
+  }
+
+  void _cancelCurrentFormulaEdit() {
+    final formula = _activeFormula;
+    if (formula != null) _revertFormula(formula);
   }
 
   void _ensureFormulaVisible(_FormulaState formula) {
@@ -271,11 +363,18 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _activateFormula(_FormulaState formula) {
     if (!_mathMode) return;
+    final activation = ++_editorActivation;
+    if (_activeFormula != formula) _activeFormula?.webEditorActive = false;
+    final editor = formula.editorKey.currentState;
+    if (editor?.supportsStructuredEditing == true &&
+        !editor!.inputPausedForOpen) {
+      formula.recordNativeActivation(editor, activation);
+    }
     _modeTouched = true;
     final keyboardWasHidden = !_keyboardVisible;
     if (!keyboardWasHidden && _activeFormula == formula) return;
     setState(() {
-      _activeFormula = formula;
+      _changeActiveFormula(formula);
       _keyboardVisible =
           widget.options.showKeyboard || widget.options.keyboardBuilder != null;
     });
@@ -285,15 +384,197 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _ensureFormulaVisible(formula);
   }
 
-  Future<void> _flushEditors() async {
-    for (final formula in List<_FormulaState>.of(_formulas)) {
-      await formula.editorKey.currentState?.flush();
+  void _changeActiveFormula(_FormulaState? formula) {
+    final previous = _activeFormula;
+    _activeFormula = formula;
+    if (previous != null && previous != formula && _activeOpenPauses != null) {
+      previous.cancelPendingClipboardCommands();
     }
   }
 
-  MathDrawingSnapshot _makeSnapshot() {
+  Future<bool> _flushEditors({
+    bool Function()? isCurrent,
+    _PausedNativeEditors? pausedEditors,
+    Set<_FormulaState>? unreadRows,
+    Iterable<_FormulaState>? rows,
+    bool wasMathematical = false,
+  }) async {
+    final editorActivation = _editorActivation;
+    final inactiveSnapshots = <_FormulaState, int>{};
+    var synced = true;
+    for (final formula in List<_FormulaState>.of(rows ?? _formulas)) {
+      if (isCurrent?.call() == false) break;
+      final activation = formula.webActivationAwaitingFlush;
+      final editor = formula.editorKey.currentState;
+      final nativeEditor = editor?.supportsStructuredEditing == true;
+      final nativeWasReady = editor?.hasLoadedNativeEditor == true;
+      final bool? flushed;
+      final bool sampled;
+      if (pausedEditors != null && nativeEditor) {
+        final draft = (editor!, editor.nativeGeneration, editor.revision);
+        pausedEditors[editor] = (
+          editor.nativeGeneration,
+          nativeWasReady,
+          editor.revision,
+        );
+        flushed = await editor.pauseInputForOpen(pausedEditors);
+        if (isCurrent?.call() == false) return false;
+        sampled = flushed != null;
+        if (sampled) {
+          formula.unreadNativeOpenDraft = null;
+        } else if (nativeWasReady && (wasMathematical || _mathMode)) {
+          formula.unreadNativeOpenDraft = draft;
+        }
+      } else {
+        flushed = await editor?.flushSnapshot(
+          reportFailure: unreadRows == null,
+          canReadForOpen: unreadRows == null ? null : isCurrent,
+        );
+        if (isCurrent?.call() == false) return false;
+        sampled = flushed == true;
+        if (nativeEditor && sampled) formula.unreadNativeOpenDraft = null;
+      }
+      if (formula.hasUnreadNativeOpenDraft) {
+        unreadRows?.add(formula);
+        synced = false;
+      }
+      if (formula.webActivationAwaitingFlush == null) continue;
+      if (!nativeEditor ||
+          !sampled ||
+          formula.webActivationAwaitingFlush != activation) {
+        unreadRows?.add(formula);
+        synced = false;
+      } else if (flushed == true &&
+          activation != null &&
+          !formula.webEditorActive) {
+        inactiveSnapshots[formula] = activation;
+      }
+    }
+    if (isCurrent?.call() == false) return false;
+    if (editorActivation == _editorActivation) {
+      for (final MapEntry(key: formula, value: activation)
+          in inactiveSnapshots.entries) {
+        if (formula.webActivationAwaitingFlush == activation) {
+          formula.webActivationAwaitingFlush = null;
+        }
+      }
+    }
+    return synced &&
+        (unreadRows != null ||
+            !_formulas.any((row) => row.hasPendingOpenInput));
+  }
+
+  bool _coversNativeEditors(_PausedNativeEditors pausedEditors) {
+    for (final formula in _formulas) {
+      final editor = formula.editorKey.currentState;
+      if (editor?.supportsStructuredEditing == true &&
+          pausedEditors[editor] !=
+              (
+                editor!.nativeGeneration,
+                editor.hasLoadedNativeEditor,
+                editor.revision,
+              )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<({Set<_FormulaState> unread, Set<_FormulaState> failedReads})?>
+  _flushEditorsForOpen(
+    bool Function() isLive, {
+    _PausedNativeEditors? pausedEditors,
+    bool Function()? isVisible,
+  }) async {
+    bool workspaceIsVisible() => isVisible?.call() ?? _isWorkspaceRouteCurrent;
+    while (isLive()) {
+      await _waitForVisibleWorkspace(isLive, isVisible: workspaceIsVisible);
+      if (!isLive()) return null;
+
+      for (final formula in _formulas) {
+        if (formula != _activeFormula) formula.cancelPendingClipboardCommands();
+      }
+
+      final activation = _editorActivation;
+      final restore = _restoreRequest;
+      final wasMathematical = _mathMode;
+      final formulas = List<_FormulaState>.of(_formulas);
+      bool isStable() =>
+          workspaceIsVisible() &&
+          _editorActivation == activation &&
+          _restoreRequest == restore &&
+          listEquals(formulas, _formulas);
+
+      final unreadRows = <_FormulaState>{};
+      await _flushEditors(isCurrent: isLive, unreadRows: unreadRows);
+      if (!isLive()) return null;
+      if (!isStable()) continue;
+
+      final formula = _activeFormula;
+      if (formula != null && formula.webEditorActive) {
+        // A focused row can change after its snapshot while another row is
+        // still being read. Blur it and take its final snapshot last.
+        final editor = formula.editorKey.currentState;
+        final blurred =
+            editor?.supportsStructuredEditing == true &&
+            await editor!.blurAndFlushForOpen(isLive);
+        if (!isLive()) return null;
+        if (!isStable()) continue;
+        if (blurred) {
+          formula.webEditorActive = false;
+          formula.webActivationAwaitingFlush = null;
+          unreadRows.remove(formula);
+        } else {
+          unreadRows.add(formula);
+        }
+      }
+      if (pausedEditors != null) {
+        // Close the gap between sampling MathLive and replacing the drawing.
+        // Every live row stays paused until this Open releases its editors.
+        unreadRows.clear();
+        await _flushEditors(
+          isCurrent: isLive,
+          pausedEditors: pausedEditors,
+          unreadRows: unreadRows,
+          wasMathematical: wasMathematical,
+        );
+        if (!isLive()) return null;
+        if (!isStable() || !_coversNativeEditors(pausedEditors)) continue;
+
+        // A clipboard read can fail and settle while another row's snapshot
+        // is pending. Refresh that evidence once, while input remains paused.
+        final pendingInputRows = _formulas
+            .where(
+              (row) =>
+                  row.editorKey.currentState?.hasPendingNativeInput == true,
+            )
+            .toList();
+        if (pendingInputRows.isNotEmpty) {
+          unreadRows.removeAll(pendingInputRows);
+          await _flushEditors(
+            isCurrent: isLive,
+            pausedEditors: pausedEditors,
+            unreadRows: unreadRows,
+            rows: pendingInputRows,
+            wasMathematical: wasMathematical,
+          );
+          if (!isLive()) return null;
+          if (!isStable() || !_coversNativeEditors(pausedEditors)) continue;
+        }
+      }
+      final failedReads = Set<_FormulaState>.of(unreadRows);
+      unreadRows.addAll(_formulas.where((row) => row.hasPendingOpenInput));
+      return (unread: unreadRows, failedReads: failedReads);
+    }
+    return null;
+  }
+
+  MathDrawingSnapshot _makeSnapshot({
+    Map<_FormulaState, String> formulaDrafts = const {},
+  }) {
     final formulas = [
-      for (final formula in _formulas) _formulaEntryForSnapshot(formula),
+      for (final formula in _formulas)
+        _formulaEntryForSnapshot(formula, formulaDrafts[formula]),
     ];
     final viewport =
         _canvasKey.currentState?.viewport ??
@@ -371,8 +652,46 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  FormulaEntry _formulaEntryForSnapshot(_FormulaState formula) {
-    final parsed = MathExpression.fromInput(formula.controller.text);
+  double _drawingViewportCenterY(MathDrawingSnapshot snapshot) {
+    final viewport = snapshot.viewport2D;
+    return _canvasKey.currentState?.viewportCenterY ??
+        viewport.yMin + (viewport.yMax - viewport.yMin) / 2;
+  }
+
+  String? _drawingFingerprint(MathDrawingSnapshot snapshot, double centerY) {
+    try {
+      final document = MathDrawingDocument(
+        name: '__untitled__',
+        drawing: snapshot,
+      );
+      final content = document.toJson()['drawing'] as Map<String, dynamic>;
+      // Only the center and horizontal bounds persist through layout changes.
+      content['viewport2D'] = {
+        'xMin': snapshot.viewport2D.xMin,
+        'xMax': snapshot.viewport2D.xMax,
+        'centerY': centerY,
+      };
+      return jsonEncode(content);
+    } on FormatException {
+      return null;
+    } on JsonUnsupportedObjectError {
+      return null;
+    }
+  }
+
+  String? _currentDrawingFingerprint({
+    Map<_FormulaState, String> formulaDrafts = const {},
+  }) {
+    final snapshot = _makeSnapshot(formulaDrafts: formulaDrafts);
+    return _drawingFingerprint(snapshot, _drawingViewportCenterY(snapshot));
+  }
+
+  FormulaEntry _formulaEntryForSnapshot(
+    _FormulaState formula, [
+    String? draft,
+  ]) {
+    final source = draft ?? formula.controller.text;
+    final parsed = MathExpression.fromInput(source);
     final parameterNames = {
       ...parsed.parameters,
       ..._domainParameterNames(
@@ -382,7 +701,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     };
     return FormulaEntry(
       id: formula.id,
-      rawExpression: formula.controller.text,
+      rawExpression: source,
       parsed: parsed,
       color: formula.color,
       autoColor: formula.autoColor,
@@ -392,6 +711,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       domainEndExpression: formula.domainEndExpression,
       includeDomainStart: formula.includeDomainStart,
       includeDomainEnd: formula.includeDomainEnd,
+      domainMin: _resolveDomainEndpoint(formula.domainMinController.text),
+      domainMax: _resolveDomainEndpoint(formula.domainMaxController.text),
+      domainMinExpression: formula.domainMinController.text,
+      domainMaxExpression: formula.domainMaxController.text,
+      includeDomainMin: formula.includeDomainMin,
+      includeDomainMax: formula.includeDomainMax,
+      identity: formula.identity,
       parameterValues: {
         for (final name in parameterNames)
           if (_parameters.containsKey(name)) name: _parameters[name]!.value,
@@ -406,13 +732,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             .where((name) => name != 'x' && name != 'y'),
   };
 
-  void _syncController() {
+  void _syncController({_FormulaState? draftRow}) {
+    if (_recordingRestoreBaseline) return;
+    _drawingRevision++;
+    if (draftRow != null) draftRow.draftUpdates++;
     final controller = widget.controller;
     if (controller != null) controller.publish(_makeSnapshot());
+    // A replacement source can invalidate pending edits for the old draft.
+    _recheckOpenAfterInputSettles?.call();
   }
 
   void _setActiveTool(ConstructionTool tool) {
     setState(() {
+      if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
     });
@@ -433,6 +765,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _publish3DChange() {
+    if (_recordingRestoreBaseline) return;
+    _drawingRevision++;
     final controller = widget.controller;
     if (controller == null) return;
     final previousScene = _lastReportedScene;
@@ -489,26 +823,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       if (!removingExistingRows) _autoColorCycleStarted = false;
       for (final formula in _formulas) {
         formula.controller.dispose();
+        formula.domainMinController.dispose();
+        formula.domainMaxController.dispose();
       }
       _invalidatePlots();
       _formulas
         ..clear()
-        ..addAll([
-          for (final entry in formulas)
-            _FormulaState(
-              controller: TextEditingController(text: entry.rawExpression),
-              id: entry.id.isEmpty ? null : entry.id,
-              color: entry.color,
-              autoColor: entry.autoColor,
-              visible: entry.visible,
-              hiddenPlot3D: entry.hiddenPlot3D,
-              domainStartExpression: entry.domainStartExpression ?? '',
-              domainEndExpression: entry.domainEndExpression ?? '',
-              includeDomainStart: entry.includeDomainStart,
-              includeDomainEnd: entry.includeDomainEnd,
-            ),
-        ]);
-      _activeFormula = null;
+        ..addAll([for (final entry in formulas) _formulaStateFromEntry(entry)]);
+      _changeActiveFormula(null);
       _keyboardVisible = false;
       if (_formulas.isEmpty) {
         _formulas.add(
@@ -523,7 +845,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setParameters(Map<String, MathParameter> parameters) {
+    final wasInvalid = _hasInvalidDomainOrder();
     setState(() {
+      _drawingRevision++;
       _parameters
         ..clear()
         ..addAll(parameters);
@@ -546,41 +870,59 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     });
     _refreshParameterCurves();
     _refreshParameterPlots3D();
+    if (!wasInvalid && _hasInvalidDomainOrder()) {
+      _showError('参数变化后，定义域端点或范围无效。');
+    }
     _syncController();
   }
 
-  void _restoreSnapshot(MathDrawingSnapshot snapshot) {
+  void _restoreSnapshot(
+    MathDrawingSnapshot snapshot, {
+    bool markSaved = false,
+  }) {
+    final request = ++_restoreRequest;
+    if (_recordingRestoreBaseline) {
+      // A superseded restore cannot establish the current drawing as saved.
+      _savedDrawingFingerprint = null;
+      _deferredRestoreCallbacks.clear();
+      _deferredRestoreViewportChange = false;
+    }
+    _recordingRestoreBaseline = markSaved;
+    _restorePending = true;
     _restoredSnapshot = snapshot;
-    final controller = widget.controller;
     final restoredView = switch (snapshot.activeView) {
       ViewMode.mode2D when widget.options.show2D => ViewMode.mode2D,
       ViewMode.mode3D when widget.options.show3D => ViewMode.mode3D,
       _ => widget.options.initialView,
     };
+    _needsRestore3DReplot = restoredView == ViewMode.mode2D;
     setState(() {
       _autoColorCycleStarted = false;
       for (final formula in _formulas) {
         formula.controller.dispose();
+        formula.domainMinController.dispose();
+        formula.domainMaxController.dispose();
       }
       _invalidatePlots();
       _formulas
         ..clear()
         ..addAll([
           for (final entry in snapshot.formulas)
-            _FormulaState(
-              controller: TextEditingController(text: entry.rawExpression),
-              id: entry.id.isEmpty ? null : entry.id,
-              color: entry.color,
-              autoColor: entry.autoColor,
-              visible: entry.visible,
-              hiddenPlot3D: entry.hiddenPlot3D,
-              domainStartExpression: entry.domainStartExpression ?? '',
-              domainEndExpression: entry.domainEndExpression ?? '',
-              includeDomainStart: entry.includeDomainStart,
-              includeDomainEnd: entry.includeDomainEnd,
-            ),
+            _formulaStateFromEntry(entry)
+              ..committedText2D = restoredView == ViewMode.mode2D
+                  ? entry.rawExpression.trim()
+                  : ''
+              ..committedText3D = restoredView == ViewMode.mode3D
+                  ? entry.rawExpression.trim()
+                  : ''
+              // The saved scene is authoritative for a visible blank row.
+              // Older files may still carry a removed surface in this cache.
+              ..hiddenPlot3D =
+                  entry.visible && entry.rawExpression.trim().isEmpty
+                  ? null
+                  : entry.hiddenPlot3D,
         ]);
-      _activeFormula = null;
+      _changeActiveFormula(null);
       _keyboardVisible = false;
       if (_formulas.isEmpty) {
         _formulas.add(
@@ -598,8 +940,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _polygonSides = snapshot.polygonSides3D;
       _activeParameterNames = _parameters.keys.toSet();
     });
+    final restoredRevision = _drawingRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || request != _restoreRequest) return;
+      final finishBaseline = markSaved
+          ? () => _recordRestoreBaseline(
+              unchanged: _drawingRevision == restoredRevision,
+            )
+          : null;
+      _restorePending = false;
       _canvasKey.currentState?.setViewport(
         snapshot.viewport2D.xMin,
         snapshot.viewport2D.yMin,
@@ -631,107 +980,841 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _plottedFormulas = [];
       unawaited(_canvasKey.currentState?.setFormulas([]) ?? Future.value());
       if (restoredView == ViewMode.mode2D) {
-        unawaited(_plotAll());
+        // The restored source is already in the Dart controllers. Normalize
+        // the drawing before the saved fingerprint is captured this frame.
+        _plotCurrentView(
+          removeEmptyFormulaCache: false,
+          beforePublish: finishBaseline,
+        );
       } else {
-        // Keep the offstage 2D canvas synchronized too, so switching views
-        // after reopening a 3D drawing cannot reveal the previously open plot.
-        _plotAll2D();
+        // Rebuild formula geometry from its source in the saved view. Parsing
+        // a valid 3D parametric formula as a 2D expression can fail, so only
+        // formulas valid in 2D are also plotted on the offstage canvas.
+        _plotAll2D(skipInvalid: true);
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
+        finishBaseline?.call();
         _syncController();
       }
     });
     _syncController();
-    controller?.publish(_makeSnapshot());
   }
 
-  Future<String?> _askDocumentName() async {
-    var value = '';
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('保存绘图'),
-        content: TextField(
-          autofocus: true,
-          onChanged: (text) => value = text,
-          decoration: InputDecoration(
-            labelText: '名称',
-            hintText: _currentDocumentName,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, value.trim()),
-            child: const Text('继续'),
+  void _recordRestoreBaseline({required bool unchanged}) {
+    _savedDrawingFingerprint = unchanged ? _currentDrawingFingerprint() : null;
+    _recordingRestoreBaseline = false;
+    final callbacks = List<VoidCallback>.of(_deferredRestoreCallbacks);
+    _deferredRestoreCallbacks.clear();
+    _publish3DChange();
+    for (final callback in callbacks) {
+      callback();
+    }
+    if (_deferredRestoreViewportChange) {
+      _deferredRestoreViewportChange = false;
+      _report2DViewportChange();
+    }
+  }
+
+  void _notifyHost(VoidCallback callback) {
+    if (_recordingRestoreBaseline) {
+      _deferredRestoreCallbacks.add(callback);
+    } else {
+      callback();
+    }
+  }
+
+  void _report2DViewportChange() {
+    if (_recordingRestoreBaseline) {
+      _deferredRestoreViewportChange = true;
+      return;
+    }
+    _syncController();
+    widget.controller?.onViewportChanged?.call(_makeSnapshot());
+  }
+
+  Future<T?> _showWorkspaceDialog<T>({required WidgetBuilder builder}) async {
+    ModalRoute<T>? dialog;
+    try {
+      return await showDialog<T>(
+        context: context,
+        builder: (dialogContext) {
+          final route = ModalRoute.of<T>(dialogContext);
+          if (!mounted) {
+            if (route != null) _removeWorkspaceDialog(route);
+            return const SizedBox.shrink();
+          }
+          if (route != null) {
+            dialog = route;
+            _workspaceDialogs.add(route);
+          }
+          return builder(dialogContext);
+        },
+      );
+    } finally {
+      _workspaceDialogs.remove(dialog);
+      _notifySaveRouteChanged();
+    }
+  }
+
+  void _removeWorkspaceDialog(ModalRoute<Object?> dialog) {
+    // The navigator can still be updating its history during disposal.
+    scheduleMicrotask(() {
+      final navigator = dialog.navigator;
+      if (navigator != null && navigator.mounted && dialog.isActive) {
+        navigator.removeRoute(dialog);
+      }
+    });
+  }
+
+  Widget _drawingDecisionDialog(
+    BuildContext context, {
+    required Widget title,
+    required Widget content,
+    required List<Widget> actions,
+  }) {
+    final view = MediaQuery.of(context);
+    final height = view.size.height - view.viewInsets.vertical;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: 40,
+        vertical: height < 320 ? 8 : 24,
+      ),
+      title: title,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          content,
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            overflowAlignment: OverflowBarAlignment.end,
+            children: actions,
           ),
         ],
       ),
     );
   }
 
-  Future<void> _saveDrawing() async {
-    await _flushEditors();
-    if (!mounted) return;
-    var name = await _askDocumentName();
-    if (!mounted || name == null || name.isEmpty) return;
+  Future<String?> _askDocumentName() async {
+    final resolve = widget.options.presentation.labels.resolve;
+    var value = '';
+    var validationMessage = '';
+    return _showWorkspaceDialog<String>(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => _drawingDecisionDialog(
+          context,
+          title: Text(resolve('保存绘图')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                autofocus: true,
+                onChanged: (text) {
+                  value = text;
+                  if (validationMessage.isNotEmpty && text.trim().isNotEmpty) {
+                    setDialogState(() => validationMessage = '');
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: resolve('名称'),
+                  hintText: _currentDocumentName,
+                ),
+              ),
+              if (validationMessage.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  validationMessage,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(resolve('取消')),
+            ),
+            TextButton(
+              onPressed: () {
+                final name = value.trim();
+                if (name.isEmpty) {
+                  setDialogState(
+                    () => validationMessage = resolve('请输入绘图名称后继续。'),
+                  );
+                  return;
+                }
+                Navigator.pop(context, name);
+              },
+              child: Text(resolve('继续')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<String?> _saveDrawing({int? openRequest}) async {
+    if (_pendingDrawingSave case final pending?) {
+      if (openRequest == null) return pending;
+      final generation = _drawingDocumentGeneration;
+      final leaving = _handlingBack;
+      final saved = await pending;
+      if (saved != null ||
+          generation != _drawingDocumentGeneration ||
+          !_isCurrentDrawingRequest(openRequest, leaving: leaving)) {
+        return saved;
+      }
+      // The current request chose Save independently of the earlier write.
+      // A superseded request may no longer be allowed to offer overwrite.
+      return _saveDrawing(openRequest: openRequest);
+    }
+    final save = _writeDrawing(openRequest: openRequest);
+    setState(() {
+      _pendingDrawingSave = save;
+    });
+    try {
+      return await save;
+    } finally {
+      if (mounted && identical(_pendingDrawingSave, save)) {
+        setState(() => _pendingDrawingSave = null);
+      }
+    }
+  }
+
+  void _notifySaveRouteChanged() {
+    _saveRouteChanged?.complete();
+    _saveRouteChanged = null;
+  }
+
+  Future<void> _waitForVisibleWorkspace(
+    bool Function() canWait, {
+    bool Function()? isVisible,
+  }) async {
+    // A drawing list or host dialog can cover this route while storage
+    // finishes. Present the result once the drawing is visible again.
+    while (canWait() && !(isVisible?.call() ?? _isWorkspaceRouteCurrent)) {
+      final changed = _saveRouteChanged ??= Completer<void>();
+      // A host dialog may close without notifying this workspace, including
+      // when it is pushed and dismissed before the next layout.
+      final retry = Timer(
+        const Duration(milliseconds: 100),
+        _notifySaveRouteChanged,
+      );
+      await changed.future;
+      retry.cancel();
+    }
+  }
+
+  Future<String?> _writeDrawing({int? openRequest}) async {
+    final generation = _drawingDocumentGeneration;
+    bool isCurrentDocument() =>
+        mounted && generation == _drawingDocumentGeneration;
+    bool isCurrentSave() =>
+        isCurrentDocument() &&
+        (openRequest == null || openRequest == _drawingOpenRequest);
+    bool canContinue() => isCurrentSave() && _isWorkspaceRouteCurrent;
+
+    final savingForOpen = openRequest != null && !_handlingBack;
+    final pausedEditors = savingForOpen ? _activeOpenPauses : null;
+    Future<Set<_FormulaState>?> readForSave() async {
+      final canceled = Completer<void>();
+      _openSaveValidation = canceled;
+      try {
+        return await Future.any([
+          _flushEditorsForOpen(
+            () => isCurrentSave() && !canceled.isCompleted,
+            pausedEditors: pausedEditors,
+          ).then((result) => result?.unread),
+          canceled.future.then((_) => null),
+        ]);
+      } finally {
+        if (identical(_openSaveValidation, canceled))
+          _openSaveValidation = null;
+      }
+    }
+
+    final synced = savingForOpen
+        ? (await readForSave())?.isEmpty
+        : await _flushEditors();
+    await _waitForVisibleWorkspace(isCurrentSave);
+    if (!canContinue() || synced == null) return null;
+    if (!synced && (savingForOpen || _hasUnflushedWebInput)) {
+      _showError('无法读取公式编辑器中的更改，请重试。');
+      return null;
+    }
+    final name = await _askDocumentName();
+    if (!canContinue() || name == null || name.isEmpty) return null;
+    if (savingForOpen) {
+      final unreadAfterNaming = await readForSave();
+      if (!canContinue() || unreadAfterNaming == null) return null;
+      if (unreadAfterNaming.isNotEmpty) {
+        _showError('无法读取公式编辑器中的更改，请重试。');
+        return null;
+      }
+    }
     final document = MathDrawingDocument(
       name: name,
       drawing: _makeSnapshot(),
       extensions: _currentDocumentExtensions,
     );
+    final savedFingerprint = _drawingFingerprint(
+      document.drawing,
+      _drawingViewportCenterY(document.drawing),
+    );
+    if (savedFingerprint == null) {
+      _showError('绘图数据无效，无法保存。');
+      return null;
+    }
     try {
       await widget.documentStorage.save(document);
     } on DuplicateDrawingException {
-      if (!mounted) return;
-      final overwrite = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('同名绘图已存在'),
-          content: Text('要覆盖“$name”吗？'),
+      await _waitForVisibleWorkspace(isCurrentSave);
+      if (!canContinue()) return null;
+      final resolve = widget.options.presentation.labels.resolve;
+      final overwrite = await _showWorkspaceDialog<bool>(
+        builder: (context) => _drawingDecisionDialog(
+          context,
+          title: Text(resolve('同名绘图已存在')),
+          content: Text(resolve('要覆盖“{name}”吗？').replaceAll('{name}', name)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
+              child: Text(resolve('取消')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('覆盖'),
+              child: Text(resolve('覆盖')),
             ),
           ],
         ),
       );
-      if (overwrite != true) return;
+      if (!canContinue() || overwrite != true) return null;
       try {
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
-        _showError('无法保存绘图：$error');
-        return;
+        await _waitForVisibleWorkspace(isCurrentSave);
+        if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
+        return null;
       }
     } catch (error) {
-      _showError('无法保存绘图：$error');
-      return;
+      await _waitForVisibleWorkspace(isCurrentSave);
+      if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
+      return null;
     }
-    if (mounted) setState(() => _currentDocumentName = name);
+    // A write that already started can finish even if another drawing opens.
+    if (!isCurrentDocument()) return null;
+    setState(() => _currentDocumentName = name);
+    _savedDrawingFingerprint = savedFingerprint;
+    return savedFingerprint;
+  }
+
+  bool _cancelOpenSaveValidation() {
+    final validation = _openSaveValidation;
+    if (validation == null) return false;
+    _openSaveValidation = null;
+    validation.complete();
+    return true;
+  }
+
+  int _beginDrawingRequest() {
+    _cancelOpenSaveValidation();
+    return ++_drawingOpenRequest;
+  }
+
+  bool _isLiveDrawingRequest(int request, {bool leaving = false}) =>
+      mounted && request == _drawingOpenRequest && leaving == _handlingBack;
+
+  bool _isCurrentDrawingRequest(int request, {bool leaving = false}) =>
+      _isLiveDrawingRequest(request, leaving: leaving) &&
+      _isWorkspaceRouteCurrent;
+
+  bool get _isWorkspaceRouteCurrent {
+    // A dialog on a parent navigator can cover a nested workspace even
+    // while the drawing remains the nested navigator's current route.
+    var route = _route;
+    while (route != null) {
+      if (!route.isCurrent) return false;
+      final navigator = route.navigator;
+      route = navigator == null ? null : ModalRoute.of(navigator.context);
+    }
+    return true;
+  }
+
+  ({String? fingerprint, int coveredUpdates}) _discardedDraftFingerprint(
+    Map<_FormulaState, _DiscardedFormulaDraft> drafts,
+  ) {
+    final sources = <_FormulaState, String>{};
+    var coveredUpdates = 0;
+    for (final MapEntry(key: formula, value: draft) in drafts.entries) {
+      if (formula.draftIdentity == draft.identity) {
+        sources[formula] = draft.source;
+        coveredUpdates += formula.draftUpdates - draft.updates;
+      }
+    }
+    return (
+      fingerprint: _currentDrawingFingerprint(formulaDrafts: sources),
+      coveredUpdates: coveredUpdates,
+    );
+  }
+
+  Future<bool> _confirmUnsavedChanges(
+    int request, {
+    int? backActivation,
+    String? baselineFingerprint,
+    int? baselineRevision,
+    Future<bool> Function()? loadAfterUnreadDiscard,
+    _PausedNativeEditors? pausedEditors,
+    Map<_FormulaState, _DiscardedFormulaDraft>? approvedUnreadDrafts,
+    ValueChanged<_DrawingOpenApproval>? onApproved,
+  }) async {
+    final leaving = backActivation != null;
+    bool isCurrent() =>
+        _isCurrentDrawingRequest(request, leaving: leaving) &&
+        (!leaving ||
+            (!_keyboardVisible && backActivation == _editorActivation));
+
+    // When the workspace is uncovered, a failed pause may have left a
+    // native row editable. Only reuse approval for a confirmed pause.
+    approvedUnreadDrafts?.removeWhere(
+      (formula, _) => !formula.hasConfirmedOpenPause,
+    );
+
+    bool approve() {
+      if (onApproved != null) {
+        final approved = _discardedDraftFingerprint(
+          approvedUnreadDrafts ?? const {},
+        );
+        onApproved((
+          fingerprint: approved.fingerprint,
+          revision: _drawingRevision - approved.coveredUpdates,
+        ));
+      }
+      return true;
+    }
+
+    final approvedAtStart = {
+      for (final MapEntry(key: formula, value: draft)
+          in (approvedUnreadDrafts ??
+                  const <_FormulaState, _DiscardedFormulaDraft>{})
+              .entries)
+        if (formula.draftIdentity == draft.identity)
+          formula: (
+            identity: draft.identity,
+            source: draft.source,
+            updates: baselineRevision == null
+                ? formula.draftUpdates
+                : draft.updates,
+          ),
+    };
+    final initialRevision = baselineRevision ?? _drawingRevision;
+    final initialRestore = _restoreRequest;
+    final Set<_FormulaState> unreadRows;
+    final Set<_FormulaState> failedReads;
+    final bool hasUnreadEdits;
+    if (leaving) {
+      var blurred = true;
+      final formula = _activeFormula;
+      if (formula != null && formula.webEditorActive) {
+        blurred = await formula.editorKey.currentState?.blurAndFlush() == true;
+        if (!isCurrent()) return false;
+        if (blurred) formula.webEditorActive = false;
+      }
+      final synced = await _flushEditors();
+      if (!isCurrent()) return false;
+      unreadRows = {};
+      failedReads = {};
+      hasUnreadEdits = !blurred || (!synced && _hasUnflushedWebInput);
+    } else {
+      final result = await _flushEditorsForOpen(
+        () => _isLiveDrawingRequest(request),
+        pausedEditors: pausedEditors,
+      );
+      if (!isCurrent() || result == null) return false;
+      unreadRows = result.unread;
+      failedReads = result.failedReads;
+      hasUnreadEdits = unreadRows.isNotEmpty;
+    }
+    if (approvedAtStart.isNotEmpty &&
+        unreadRows.every(
+          (formula) =>
+              approvedAtStart[formula]?.identity == formula.draftIdentity,
+        )) {
+      final current = _discardedDraftFingerprint(approvedAtStart);
+      if (initialRestore == _restoreRequest &&
+          (baselineFingerprint == null
+              ? initialRevision == _drawingRevision - current.coveredUpdates
+              : baselineFingerprint == current.fingerprint)) {
+        return approve();
+      }
+    }
+    final currentFingerprint = _currentDrawingFingerprint();
+    final canSave = currentFingerprint != null && !hasUnreadEdits;
+    if (canSave &&
+        (currentFingerprint == baselineFingerprint ||
+            currentFingerprint == _savedDrawingFingerprint)) {
+      return approve();
+    }
+    final decisionRevision = _drawingRevision;
+    final decisionRestore = _restoreRequest;
+    var validatedActivation = _editorActivation;
+    final unreadDrafts = {
+      for (final formula in unreadRows) formula: formula.draftForOpen,
+    };
+    var loading = false;
+    final watchUnreadInput = !leaving && hasUnreadEdits;
+    Set<_FormulaState>? unreadAfterLoad;
+    ModalRoute<_UnsavedDecision>? confirmationRoute;
+    var recheckQueued = false;
+    Future<void> recheckWhenPendingInputSettles() async {
+      final dialog = confirmationRoute;
+      if (!watchUnreadInput ||
+          loading ||
+          recheckQueued ||
+          dialog == null ||
+          unreadRows.any(
+            (row) =>
+                _formulas.contains(row) &&
+                (row.hasPendingOpenInput ||
+                    (failedReads.contains(row) &&
+                        unreadDrafts[row]?.identity == row.draftIdentity &&
+                        row.editorKey.currentState?.hasSettledOpenDraft !=
+                            true)),
+          )) {
+        return;
+      }
+      recheckQueued = true;
+      bool isLive() => dialog.isActive && _isLiveDrawingRequest(request);
+      await _waitForVisibleWorkspace(isLive, isVisible: () => dialog.isCurrent);
+      if (isLive() && dialog.isCurrent && !loading) {
+        dialog.navigator?.pop(_UnsavedDecision.recheck);
+      }
+    }
+
+    void onPendingInputSettled() => unawaited(recheckWhenPendingInputSettles());
+    if (watchUnreadInput) {
+      _recheckOpenAfterInputSettles = onPendingInputSettled;
+    }
+    final resolve = widget.options.presentation.labels.resolve;
+    final decision =
+        await _showWorkspaceDialog<_UnsavedDecision>(
+          builder: (context) => StatefulBuilder(
+            builder: (context, setDialogState) {
+              if (watchUnreadInput && confirmationRoute == null) {
+                confirmationRoute = ModalRoute.of<_UnsavedDecision>(context);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  onPendingInputSettled();
+                });
+              }
+              return _drawingDecisionDialog(
+                context,
+                title: Text(resolve('有未保存的更改')),
+                content: Text(
+                  resolve(
+                    hasUnreadEdits
+                        ? '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？'
+                        : currentFingerprint == null
+                        ? '绘图数据无法保存。要放弃更改，还是取消后继续编辑？'
+                        : leaving
+                        ? '离开绘图前，如何处理当前更改？'
+                        : '打开其他绘图前，如何处理当前更改？',
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(resolve('取消')),
+                  ),
+                  TextButton(
+                    onPressed: loading
+                        ? null
+                        : () async {
+                            if (!hasUnreadEdits ||
+                                loadAfterUnreadDiscard == null) {
+                              Navigator.pop(context, _UnsavedDecision.discard);
+                              return;
+                            }
+                            // Keep the workspace covered while loading a target
+                            // when the native draft cannot be checked again.
+                            final dialog = ModalRoute.of<_UnsavedDecision>(
+                              context,
+                            )!;
+                            setDialogState(() => loading = true);
+                            final targetAvailable =
+                                await loadAfterUnreadDiscard();
+                            bool isLive() =>
+                                dialog.isActive &&
+                                _isLiveDrawingRequest(request);
+                            bool isVisible() => dialog.isCurrent;
+                            if (targetAvailable &&
+                                pausedEditors != null &&
+                                (!_coversNativeEditors(pausedEditors) ||
+                                    validatedActivation != _editorActivation)) {
+                              final result = await _flushEditorsForOpen(
+                                isLive,
+                                pausedEditors: pausedEditors,
+                                isVisible: isVisible,
+                              );
+                              unreadAfterLoad = result?.unread;
+                              if (unreadAfterLoad != null) {
+                                validatedActivation = _editorActivation;
+                              }
+                            }
+                            await _waitForVisibleWorkspace(
+                              isLive,
+                              isVisible: isVisible,
+                            );
+                            if (isVisible()) {
+                              dialog.navigator?.pop(
+                                targetAvailable
+                                    ? _UnsavedDecision.discard
+                                    : _UnsavedDecision.targetUnavailable,
+                              );
+                            }
+                          },
+                    child: Text(resolve('放弃')),
+                  ),
+                  TextButton(
+                    onPressed: canSave
+                        ? () => Navigator.pop(context, _UnsavedDecision.save)
+                        : null,
+                    child: Text(resolve('保存')),
+                  ),
+                ],
+              );
+            },
+          ),
+        ).whenComplete(() {
+          if (identical(_recheckOpenAfterInputSettles, onPendingInputSettled)) {
+            _recheckOpenAfterInputSettles = null;
+          }
+        });
+    if (decision == null) return false;
+    final coveredAfterDecision = !leaving && !_isWorkspaceRouteCurrent;
+    if (coveredAfterDecision) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    }
+    if (!isCurrent()) return false;
+    // The caller reports an unavailable target without using a draft approval.
+    if (decision == _UnsavedDecision.targetUnavailable) return true;
+    if (decision == _UnsavedDecision.recheck) {
+      return _confirmUnsavedChanges(
+        request,
+        baselineFingerprint: baselineFingerprint,
+        baselineRevision: baselineRevision,
+        loadAfterUnreadDiscard: loadAfterUnreadDiscard,
+        pausedEditors: pausedEditors,
+        approvedUnreadDrafts: approvedUnreadDrafts,
+        onApproved: onApproved,
+      );
+    }
+    if (decision == _UnsavedDecision.discard) {
+      // A notification from an unread row can arrive while the dialog
+      // covers the workspace. Discard already includes that row's draft.
+      final current = _discardedDraftFingerprint(unreadDrafts);
+      final newUnreadDraft =
+          unreadAfterLoad?.any(
+            (formula) =>
+                unreadDrafts[formula]?.identity != formula.draftIdentity,
+          ) ??
+          false;
+      final changed =
+          newUnreadDraft ||
+          (coveredAfterDecision &&
+              unreadDrafts.keys.any(
+                (formula) => !formula.hasConfirmedOpenPause,
+              )) ||
+          decisionRestore != _restoreRequest ||
+          validatedActivation != _editorActivation ||
+          (currentFingerprint == null
+              ? decisionRevision != _drawingRevision - current.coveredUpdates
+              : currentFingerprint != current.fingerprint);
+      approvedUnreadDrafts?.addAll(unreadDrafts);
+      if (changed) {
+        return _confirmUnsavedChanges(
+          request,
+          backActivation: backActivation,
+          baselineFingerprint: leaving
+              ? baselineFingerprint
+              : currentFingerprint,
+          baselineRevision: leaving ? null : decisionRevision,
+          loadAfterUnreadDiscard: loadAfterUnreadDiscard,
+          pausedEditors: pausedEditors,
+          approvedUnreadDrafts: approvedUnreadDrafts,
+          onApproved: onApproved,
+        );
+      }
+      return approve();
+    }
+    final savedFingerprint = await _saveDrawing(openRequest: request);
+    if (savedFingerprint != null) {
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    }
+    if (!isCurrent() || savedFingerprint == null) {
+      return false;
+    }
+    return _confirmUnsavedChanges(
+      request,
+      backActivation: backActivation,
+      baselineFingerprint: savedFingerprint,
+      loadAfterUnreadDiscard: loadAfterUnreadDiscard,
+      pausedEditors: pausedEditors,
+      approvedUnreadDrafts: approvedUnreadDrafts,
+      onApproved: onApproved,
+    );
+  }
+
+  bool get _guardsRouteExit {
+    final route = _route;
+    return widget.options.showScaffold &&
+        route != null &&
+        !route.isFirst &&
+        !route.willHandlePopInternally;
+  }
+
+  bool get _hasUnflushedWebInput => _formulas.any(
+    (formula) =>
+        formula.webActivationAwaitingFlush != null ||
+        formula.hasUnreadNativeOpenDraft ||
+        formula.hasPendingOpenInput,
+  );
+
+  bool get _canPopWorkspace {
+    if (_canCompleteWorkspacePop case final canComplete?) return canComplete();
+    if (_keyboardVisible) return false;
+    if (!_guardsRouteExit) return true;
+    // The WebView may still have an edit to flush after its keypad closes.
+    return !_handlingBack &&
+        !_restorePending &&
+        _activeOpenPauses == null &&
+        _pendingDrawingSave == null &&
+        !_hasUnflushedWebInput &&
+        _savedDrawingFingerprint != null &&
+        _currentDrawingFingerprint() == _savedDrawingFingerprint;
+  }
+
+  @override
+  void onPopInvoked(bool didPop) => onPopInvokedWithResult(didPop, null);
+
+  @override
+  void onPopInvokedWithResult(bool didPop, Object? result) {
+    if (didPop) return;
+    if (_keyboardVisible) {
+      _dismissKeyboard();
+    } else if (_guardsRouteExit && !_handlingBack && !_canPopWorkspace) {
+      unawaited(_confirmRouteExit(_route!, result));
+    }
+  }
+
+  Future<void> _confirmRouteExit(
+    ModalRoute<Object?> route,
+    Object? result,
+  ) async {
+    _handlingBack = true;
+    final canceledOpenValidation = _cancelOpenSaveValidation();
+    if (_activeOpenPauses case final pauses?) {
+      for (final row in _formulas) {
+        if (row.editorKey.currentState case final editor?
+            when !editor.hasConfirmedInputPause &&
+                pauses[editor] ==
+                    (editor.nativeGeneration, true, editor.revision)) {
+          row.unreadNativeOpenDraft = (
+            editor,
+            editor.nativeGeneration,
+            editor.revision,
+          );
+        }
+      }
+    }
+    _releaseSupersededOpenPauses();
+    final activation = _editorActivation;
+    bool editorStayedInactive() =>
+        !_keyboardVisible && activation == _editorActivation;
+    try {
+      // Pause the older open request without invalidating its save. The
+      // write may still need to ask about overwriting or report an error.
+      final pendingSave = _pendingDrawingSave;
+      final saveFinished =
+          pendingSave == null ||
+          await pendingSave != null ||
+          canceledOpenValidation;
+      if (_restorePending && mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      final request = _beginDrawingRequest();
+      if (!saveFinished ||
+          _restorePending ||
+          !editorStayedInactive() ||
+          !_isCurrentDrawingRequest(request, leaving: true) ||
+          !await _confirmUnsavedChanges(request, backActivation: activation) ||
+          !editorStayedInactive() ||
+          !_isCurrentDrawingRequest(request, leaving: true) ||
+          !_guardsRouteExit ||
+          !identical(_route, route)) {
+        return;
+      }
+      final approvedFingerprint = _currentDrawingFingerprint();
+      final approvedRevision = _drawingRevision;
+      final approvedRestore = _restoredSnapshot;
+      // Let the navigator recheck host vetoes. The host may await, so this
+      // approval remains valid only while the route and drawing still match.
+      _canCompleteWorkspacePop = () =>
+          editorStayedInactive() &&
+          _isCurrentDrawingRequest(request, leaving: true) &&
+          _guardsRouteExit &&
+          !_restorePending &&
+          identical(_route, route) &&
+          identical(_restoredSnapshot, approvedRestore) &&
+          (approvedFingerprint == null
+              ? _drawingRevision == approvedRevision
+              : _currentDrawingFingerprint() == approvedFingerprint);
+      await route.navigator?.maybePop(result);
+    } finally {
+      _canCompleteWorkspacePop = null;
+      _handlingBack = false;
+    }
+  }
+
+  void _resumeOpenEditors(_PausedNativeEditors pausedEditors) {
+    for (final editor in pausedEditors.keys) {
+      editor.resumeInputAfterOpen(pausedEditors);
+    }
+    pausedEditors.clear();
+  }
+
+  void _releaseSupersededOpenPauses() {
+    if (_activeOpenPauses case final pausedEditors?) {
+      _activeOpenPauses = null;
+      _resumeOpenEditors(pausedEditors);
+    }
   }
 
   Future<void> _openDrawingList() async {
+    if (_handlingBack) return;
+    final request = _beginDrawingRequest();
+    _releaseSupersededOpenPauses();
     final List<String> names;
     try {
       names = await widget.documentStorage.listNames();
     } catch (error) {
-      _showError('无法读取绘图列表：$error');
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (_isCurrentDrawingRequest(request)) {
+        _showError('无法读取绘图列表：{error}', detail: error);
+      }
       return;
     }
-    if (!mounted) return;
-    final selected = await showDialog<String>(
-      context: context,
+    await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+    if (!_isCurrentDrawingRequest(request)) return;
+    final resolve = widget.options.presentation.labels.resolve;
+    final selected = await _showWorkspaceDialog<String>(
       builder: (context) => SimpleDialog(
-        title: const Text('打开绘图'),
+        title: Text(resolve('打开绘图')),
         children: names.isEmpty
-            ? const [
-                Padding(padding: EdgeInsets.all(20), child: Text('没有已保存的绘图')),
+            ? [
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(resolve('没有已保存的绘图')),
+                ),
               ]
             : [
                 for (final name in names)
@@ -742,24 +1825,176 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ],
       ),
     );
-    if (!mounted || selected == null) return;
+    if (!_isLiveDrawingRequest(request) || selected == null) return;
+    final pausedEditors = _PausedNativeEditors();
+    _activeOpenPauses = pausedEditors;
+    final approvedUnreadDrafts = <_FormulaState, _DiscardedFormulaDraft>{};
+    late _DrawingOpenApproval approval;
+    void recordApproval(_DrawingOpenApproval current) => approval = current;
+    bool approvalMatches() {
+      final current = _discardedDraftFingerprint(approvedUnreadDrafts);
+      return current.fingerprint == approval.fingerprint &&
+          (current.fingerprint != null ||
+              _drawingRevision - current.coveredUpdates == approval.revision);
+    }
+
+    Future<MathDrawingDocument?>? pendingLoad;
+    Object? loadError;
+    Future<MathDrawingDocument?> loadTarget() async {
+      try {
+        return await widget.documentStorage.load(selected);
+      } catch (error) {
+        loadError = error;
+        return null;
+      }
+    }
+
     try {
-      final document = await widget.documentStorage.load(selected);
-      if (!mounted || document == null) return;
-      _restoreSnapshot(document.drawing);
+      if (!await _confirmUnsavedChanges(
+            request,
+            pausedEditors: pausedEditors,
+            approvedUnreadDrafts: approvedUnreadDrafts,
+            onApproved: recordApproval,
+            loadAfterUnreadDiscard: () async {
+              return await (pendingLoad ??= loadTarget()) != null;
+            },
+          ) ||
+          !_isCurrentDrawingRequest(request)) {
+        return;
+      }
+      final loadedBeforeApproval = pendingLoad != null;
+      if (!loadedBeforeApproval) _resumeOpenEditors(pausedEditors);
+      final document = await (pendingLoad ??= loadTarget());
+      final coveredAfterLoad = !_isWorkspaceRouteCurrent;
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (!_isCurrentDrawingRequest(request)) return;
+      if (loadError case final error?) throw error;
+      if (document == null) return;
+
+      final needsFinalConfirmation =
+          !loadedBeforeApproval ||
+          (coveredAfterLoad &&
+              approvedUnreadDrafts.keys.any(
+                (formula) => !formula.hasConfirmedOpenPause,
+              ));
+      if (needsFinalConfirmation &&
+          (!await _confirmUnsavedChanges(
+                request,
+                baselineFingerprint: approval.fingerprint,
+                baselineRevision: approval.revision,
+                pausedEditors: pausedEditors,
+                approvedUnreadDrafts: approvedUnreadDrafts,
+                onApproved: recordApproval,
+              ) ||
+              !_isCurrentDrawingRequest(request))) {
+        return;
+      }
+      while (!_coversNativeEditors(pausedEditors) || !approvalMatches()) {
+        if (!await _confirmUnsavedChanges(
+              request,
+              baselineFingerprint: approval.fingerprint,
+              baselineRevision: approval.revision,
+              pausedEditors: pausedEditors,
+              approvedUnreadDrafts: approvedUnreadDrafts,
+              onApproved: recordApproval,
+            ) ||
+            !_isCurrentDrawingRequest(request)) {
+          return;
+        }
+      }
+      for (final formula in _formulas) {
+        formula.editorKey.currentState?.invalidateNativeBridge();
+      }
+      pausedEditors.clear();
+      _drawingDocumentGeneration++;
+      _pendingDrawingSave = null;
       setState(() {
         _currentDocumentName = document.name;
         _currentDocumentExtensions = document.extensions;
       });
+      _restoreSnapshot(document.drawing, markSaved: true);
     } catch (error) {
-      if (!mounted) return;
-      _showError('无法打开绘图：$error');
+      await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+      if (!_isCurrentDrawingRequest(request)) return;
+      if (error is FormatException) {
+        final formatError = error.message.toString();
+        final String message;
+        if (formatError.startsWith('Unsupported .vm document version:')) {
+          message = '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。';
+        } else if (formatError.startsWith(
+          'This document requires unsupported features.',
+        )) {
+          message = '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。';
+        } else {
+          message = '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。';
+        }
+        _showError(message);
+      } else {
+        _showError('无法打开绘图：{error}', detail: error);
+      }
+    } finally {
+      if (identical(_activeOpenPauses, pausedEditors)) _activeOpenPauses = null;
+      _resumeOpenEditors(pausedEditors);
     }
   }
 
+  _FormulaState _formulaStateFromEntry(FormulaEntry entry) {
+    final hasLegacyDomainFields =
+        entry.domainStartExpression != null ||
+        entry.domainEndExpression != null;
+    final formula = _FormulaState(
+      controller: TextEditingController(text: entry.rawExpression),
+      id: entry.id.isEmpty ? null : entry.id,
+      color: entry.color,
+      autoColor: entry.autoColor,
+      visible: entry.visible,
+      hiddenPlot3D: entry.hiddenPlot3D,
+      identity: entry.identity,
+    );
+    formula.domainMinController.text = entry.domainMinExpression.isNotEmpty
+        ? entry.domainMinExpression
+        : (entry.domainStartExpression ?? entry.domainMin?.toString() ?? '');
+    formula.domainMaxController.text = entry.domainMaxExpression.isNotEmpty
+        ? entry.domainMaxExpression
+        : (entry.domainEndExpression ?? entry.domainMax?.toString() ?? '');
+    formula.includeDomainMin = hasLegacyDomainFields
+        ? entry.includeDomainStart
+        : entry.includeDomainMin;
+    formula.includeDomainMax = hasLegacyDomainFields
+        ? entry.includeDomainEnd
+        : entry.includeDomainMax;
+    return formula;
+  }
+
   void _dismissKeyboard() {
-    unawaited(_activeEditor?.dismiss());
+    if (_activeEditor case final editor?) unawaited(_dismissEditor(editor));
     setState(() => _keyboardVisible = false);
+  }
+
+  void _onWebEditorBlur(_FormulaState formula) {
+    if (!formula.webEditorActive ||
+        (_activeFormula == formula && _keyboardVisible)) {
+      return;
+    }
+    formula.webEditorActive = false;
+    unawaited(_flushEditors());
+  }
+
+  Future<void> _dismissEditor(MathFormulaFieldState editor) async {
+    final formula = _activeFormula;
+    final activation = formula?.webActivationAwaitingFlush;
+    if (formula == null || activation == null) {
+      await editor.dismiss();
+      return;
+    }
+    final blurred = await editor.blurAndFlush();
+    if (!mounted ||
+        !blurred ||
+        formula.webActivationAwaitingFlush != activation) {
+      return;
+    }
+    formula.webEditorActive = false;
+    await _flushEditors();
   }
 
   Future<void> _setActiveView(ViewMode view) async {
@@ -772,6 +2007,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     await _flushEditors();
     if (!mounted) return;
     setState(() {
+      if (_currentView != view) _drawingRevision++;
       _currentView = view;
       _tabController.index = view == ViewMode.mode2D ? 0 : 1;
     });
@@ -783,7 +2019,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (index < 0 || index >= _formulas.length) return;
     final formula = _formulas[index];
     if (formula.controller.text == expression) return;
-    setState(() => formula.controller.text = expression);
+    setState(() {
+      formula.replaceSource(
+        keepActiveNativeEditor: _mathMode && formula.webEditorActive,
+      );
+      formula.controller.text = expression;
+      _drawingRevision++;
+    });
     _syncController();
     widget.controller?.onFormulaEdited?.call(index, expression);
   }
@@ -807,7 +2049,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setPolygonSides(int sides) {
-    setState(() => _polygonSides = sides.clamp(3, 12));
+    final clipped = sides.clamp(3, 12);
+    if (clipped == _polygonSides) return;
+    setState(() {
+      _polygonSides = clipped;
+      _drawingRevision++;
+    });
     _syncController();
   }
 
@@ -825,7 +2072,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           : (_canvas3DKey.currentState?.constructionInstruction ??
                 _toolInstruction),
       parameters: {for (final name in parameterNames) name: _parameters[name]!},
-      editorReady: editor?.ready ?? _fallbackEditorAvailable,
+      editorReady: _isEditorInputReady(editor),
       supportsStructuralNavigation:
           editor?.supportsStructuralNavigation ?? false,
       supportsStructuredEditing: editor?.supportsStructuredEditing ?? false,
@@ -851,7 +2098,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           _confirmRemove(_formulas[index]);
         }
       },
-      plot: _plotAll,
+      plot: _plotExplicitly,
       setParameter: _updateParameter,
       dismissKeyboard: _dismissKeyboard,
       sendEditorCommand: _sendEditorCommand,
@@ -904,6 +2151,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _publish3DChange();
         widget.controller?.onPlotted?.call(_makeSnapshot());
       }
+      if (_needsRestore3DReplot) {
+        _needsRestore3DReplot = false;
+        _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
+        _publish3DChange();
+      }
     }
     widget.controller?.onViewChanged?.call(target);
   }
@@ -912,26 +2164,56 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   // Formula management
   // ==================================================================
 
-  bool get _canPlot {
-    return (_currentView == ViewMode.mode2D ? _plot2DDirty : _plot3DDirty) ||
-        _formulas.any((f) {
-          final text = f.controller.text.trim();
-          return text != f.committedText(_currentView);
-        });
+  bool _hasBlank3DPlot(_FormulaState formula) {
+    if (formula.controller.text.trim().isNotEmpty) {
+      return false;
+    }
+    return _canvas3DKey.currentState?.objects.any(
+          (object) => object.formulaRowId == formula.id,
+        ) ??
+        false;
+  }
+
+  bool _hasInvalidDomainOrder() {
+    for (final entry in _plottedFormulas) {
+      final lower = _resolveDomainEndpoint(entry.domainMinExpression);
+      final upper = _resolveDomainEndpoint(entry.domainMaxExpression);
+      if ((entry.domainMinExpression.isNotEmpty && lower == null) ||
+          (entry.domainMaxExpression.isNotEmpty && upper == null) ||
+          (lower != null && upper != null && lower >= upper)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Plot all visible formulas that have changes.
-  Future<void> _plotAll() async {
+  Future<void> _plotAll({bool removeEmptyFormulaCache = false}) async {
+    final document = _drawingDocumentGeneration;
     await _flushEditors();
-    if (!mounted) return;
+    if (!mounted || document != _drawingDocumentGeneration) return;
+    _plotCurrentView(removeEmptyFormulaCache: removeEmptyFormulaCache);
+  }
+
+  void _plotCurrentView({
+    required bool removeEmptyFormulaCache,
+    VoidCallback? beforePublish,
+  }) {
     final view = _currentView;
     _plotError = null;
+    var removedBlank3DPlots = false;
     if (view == ViewMode.mode2D) {
       _plotAll2D();
+      if (removeEmptyFormulaCache) {
+        removedBlank3DPlots = _removeBlankFormulaPlots3D();
+      }
     } else {
-      _plotAll3D();
+      _plotAll3D(removeEmptyFormulaCache: removeEmptyFormulaCache);
     }
+    beforePublish?.call();
     if (view == ViewMode.mode3D) {
+      _publish3DChange();
+    } else if (removedBlank3DPlots) {
       _publish3DChange();
     } else {
       _syncController();
@@ -941,8 +2223,49 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  void _plotAll2D() {
+  Future<void> _plotExplicitly() => _plotAll(removeEmptyFormulaCache: true);
+
+  bool _removeBlankFormulaPlots3D() {
+    final canvas = _canvas3DKey.currentState;
+    if (canvas == null) return false;
+    final current = canvas.objects;
+    final blankFormulaIds = {
+      for (final formula in _formulas)
+        if (formula.controller.text.trim().isEmpty) formula.id,
+    };
+    if (blankFormulaIds.isEmpty) return false;
+
+    for (final formula in _formulas) {
+      if (!blankFormulaIds.contains(formula.id)) continue;
+      final existing = current.where(
+        (object) => object.formulaRowId == formula.id,
+      );
+      if (existing.isNotEmpty) {
+        formula.removedPlotStyle3D = existing.first;
+      } else if (formula.hiddenPlot3D != null) {
+        formula.removedPlotStyle3D = formula.hiddenPlot3D;
+      }
+      formula.hiddenPlot3D = null;
+      formula.committedText3D = '';
+    }
+
+    final retainedFormulaObjects = [
+      for (final object in current)
+        if (object.formulaRowId != null &&
+            !blankFormulaIds.contains(object.formulaRowId))
+          object,
+    ];
+    if (retainedFormulaObjects.length ==
+        current.where((object) => object.formulaRowId != null).length) {
+      return false;
+    }
+    canvas.replaceFormulaObjects(retainedFormulaObjects);
+    return true;
+  }
+
+  void _plotAll2D({bool skipInvalid = false}) {
     final entries = <FormulaEntry>[];
+    final validFormulaIds = <String>{};
     for (final f in _formulas) {
       final text = f.controller.text.trim();
       if (text.isEmpty) continue;
@@ -964,6 +2287,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         parameterValues: parameterValues,
       );
       if (!parsed.isValid) {
+        if (skipInvalid) continue;
         _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
@@ -984,6 +2308,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           (domainStart != null &&
               domainEnd != null &&
               domainStart >= domainEnd)) {
+        if (skipInvalid) continue;
         _showError('定义域表达式无效或下界不小于上界，公式已保留。');
         return;
       }
@@ -999,8 +2324,16 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           domainEndExpression: f.domainEndExpression,
           includeDomainStart: f.includeDomainStart,
           includeDomainEnd: f.includeDomainEnd,
+          domainMin: domainStart,
+          domainMax: domainEnd,
+          domainMinExpression: f.domainMinController.text,
+          domainMaxExpression: f.domainMaxController.text,
+          includeDomainMin: f.includeDomainMin,
+          includeDomainMax: f.includeDomainMax,
+          identity: f.identity,
         ),
       );
+      validFormulaIds.add(f.id);
     }
     // Mark all rows as committed
     setState(() {
@@ -1020,13 +2353,36 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _parameters.putIfAbsent(name, MathParameter.new);
       }
       _plottedFormulas = entries;
-      _plot2DDirty = false;
       for (final f in _formulas) {
-        f.committedText2D = f.controller.text.trim();
+        if (!skipInvalid ||
+            validFormulaIds.contains(f.id) ||
+            !f.visible ||
+            f.controller.text.trim().isEmpty) {
+          f.committedText2D = f.controller.text.trim();
+        }
       }
     });
 
     _refreshParameterCurves();
+    if (_hasInvalidDomainOrder()) {
+      _showError('参数当前值使定义域无效，请调整参数范围。');
+    }
+  }
+
+  double? _resolveDomainEndpoint(String input) {
+    if (input.trim().isEmpty) return null;
+    final expression = MathExpression.fromInput(input);
+    if (!expression.isValid) return null;
+    final values = {
+      for (final name in expression.parameters)
+        if (_parameters.containsKey(name)) name: _parameters[name]!.value,
+    };
+    try {
+      final value = expression.withParameters(values).evaluator(0);
+      return value.isFinite ? value : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Keep slider redraws tied to the last plotted formulas, not editor drafts.
@@ -1048,8 +2404,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             for (final name in entry.parsed!.parameters)
               if (_parameters.containsKey(name)) name: _parameters[name]!.value,
           }),
+          domainMin: _resolveDomainEndpoint(entry.domainMinExpression),
+          domainMax: _resolveDomainEndpoint(entry.domainMaxExpression),
+          clearDomainMin:
+              entry.domainMinExpression.isNotEmpty &&
+              _resolveDomainEndpoint(entry.domainMinExpression) == null,
+          clearDomainMax:
+              entry.domainMaxExpression.isNotEmpty &&
+              _resolveDomainEndpoint(entry.domainMaxExpression) == null,
         ),
     ];
+    if (mounted) {
+      setState(() => _plottedFormulas = entries);
+    }
     _canvasKey.currentState?.setFormulas(entries);
   }
 
@@ -1094,7 +2461,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _updateParameter(String name, MathParameter parameter) {
     if (!mounted || !_activeParameterNames.contains(name)) return;
-    setState(() => _parameters[name] = parameter);
+    setState(() {
+      _parameters[name] = parameter;
+      _drawingRevision++;
+    });
     _refreshParameterCurves();
     _refreshParameterPlots3D();
     _syncController();
@@ -1213,24 +2583,35 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     ]);
   }
 
-  void _plotAll3D() {
+  void _plotAll3D({
+    bool skipInvalid = false,
+    bool preserveInvalidSavedObjects = false,
+    bool removeEmptyFormulaCache = false,
+  }) {
     final objects = <Object3D>[];
     final current = _canvas3DKey.currentState?.objects ?? const <Object3D>[];
     final usedIds = current.map((object) => object.documentId).toSet();
     for (final f in _formulas) {
       final text = f.controller.text.trim();
-      if (text.isEmpty) continue;
       if (!f.visible) continue;
 
       final previous = current.where((item) => item.formulaRowId == f.id);
-      final old = previous.isEmpty ? f.hiddenPlot3D : previous.first;
+      if (text.isEmpty) {
+        if (skipInvalid && preserveInvalidSavedObjects && previous.isNotEmpty) {
+          objects.add(previous.first);
+        }
+        continue;
+      }
+
+      final savedPlot = previous.isEmpty ? f.hiddenPlot3D : previous.first;
+      final style = savedPlot ?? f.removedPlotStyle3D;
       final object = _sampleFormula3D(
         text,
-        old?.color ?? f.color.toARGB32(),
+        style?.color ?? f.color.toARGB32(),
         allowEmpty: true,
       );
       if (object != null) {
-        var id = old?.documentId ?? 'formula-plot-3d:${f.id}';
+        var id = savedPlot?.documentId ?? 'formula-plot-3d:${f.id}';
         if (previous.isEmpty) {
           while (usedIds.contains(id)) {
             id = '$id:';
@@ -1241,19 +2622,26 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           object.copyWith(
             documentId: id,
             formulaRowId: f.id,
-            opacity: old?.opacity,
-            edgeWidth: old?.edgeWidth,
-            showEdges: old?.showEdges,
-            visible: old?.visible,
-            transformOrigin: old?.transformOrigin,
+            opacity: style?.opacity,
+            edgeWidth: style?.edgeWidth,
+            showEdges: style?.showEdges,
+            visible: style?.visible,
+            transformOrigin: style?.transformOrigin,
           ),
         );
         continue;
       }
 
-      // If none matched, show error
-      _showError('无法解析为3D表达式: $text');
-      return;
+      // A formula that cannot be replotted as 3D may still have useful saved
+      // geometry (including when it is valid only in 2D).
+      if (skipInvalid && preserveInvalidSavedObjects && savedPlot != null) {
+        objects.add(savedPlot);
+      }
+      if (!skipInvalid) {
+        _showError('无法解析为3D表达式: $text');
+        if (removeEmptyFormulaCache) _removeBlankFormulaPlots3D();
+        return;
+      }
     }
 
     setState(() {
@@ -1267,14 +2655,30 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             entry.domainEndExpression,
           ),
         },
-        for (final object in objects) ..._parametersFor3D(object.label!),
+        for (final object in objects)
+          if (object.label != null) ..._parametersFor3D(object.label!),
       };
       for (final name in _activeParameterNames) {
         _parameters.putIfAbsent(name, MathParameter.new);
       }
-      _plot3DDirty = false;
       for (final f in _formulas) {
         if (objects.any((object) => object.formulaRowId == f.id)) {
+          f.hiddenPlot3D = null;
+          f.removedPlotStyle3D = null;
+        } else if (skipInvalid &&
+            f.visible &&
+            f.controller.text.trim().isNotEmpty) {
+          f.hiddenPlot3D = null;
+        } else if (removeEmptyFormulaCache &&
+            f.controller.text.trim().isEmpty) {
+          // Keep style for later re-entry, without retaining geometry that
+          // could bring the explicitly removed surface back after reopening.
+          final previous = current.where(
+            (object) => object.formulaRowId == f.id,
+          );
+          f.removedPlotStyle3D = previous.isNotEmpty
+              ? previous.first
+              : (f.hiddenPlot3D ?? f.removedPlotStyle3D);
           f.hiddenPlot3D = null;
         } else {
           final previous = current.where(
@@ -1301,6 +2705,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
 
     setState(() {
+      _drawingRevision++;
       _formulas.add(
         _FormulaState(
           controller: TextEditingController(),
@@ -1318,6 +2723,34 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _syncController();
   }
 
+  Future<void> _editDomain(_FormulaState formula, int index) async {
+    final result = await showDialog<(String, String, bool, bool)?>(
+      context: context,
+      builder: (_) => _DomainEditorDialog(
+        title: '公式 ${index + 1} 定义域',
+        lowerExpression: formula.domainMinController.text,
+        upperExpression: formula.domainMaxController.text,
+        includeLower: formula.includeDomainMin,
+        includeUpper: formula.includeDomainMax,
+        mathematical: _mathMode,
+        showWebView: widget.initialShowWebView,
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() {
+        formula.domainMinController.text = result.$1;
+        formula.domainMaxController.text = result.$2;
+        formula.includeDomainMin = result.$3;
+        formula.includeDomainMax = result.$4;
+      });
+      if (formula.committedText(_currentView).isNotEmpty) {
+        _plotAll();
+      } else {
+        _syncController();
+      }
+    }
+  }
+
   Future<void> _removeFormula(_FormulaState removing) async {
     if (_formulas.length <= 1) return;
     await _flushEditors();
@@ -1326,10 +2759,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final index = _formulas.indexOf(removing);
     setState(() {
       if (_activeFormula == removing) {
-        _activeFormula = null;
+        _changeActiveFormula(null);
         _keyboardVisible = false;
       }
       _formulas[index].controller.dispose();
+      _formulas[index].domainMinController.dispose();
+      _formulas[index].domainMaxController.dispose();
       _formulas.removeAt(index);
       _invalidatePlots();
     });
@@ -1341,8 +2776,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   void _confirmRemove(_FormulaState removing) {
     final index = _formulas.indexOf(removing);
     if (index < 0 || _formulas.length <= 1) return;
-    showDialog(
-      context: context,
+    _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
         AlertDialog(
@@ -1403,74 +2837,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _plotAll();
   }
 
-  Future<void> _showFormulaDomain(int formulaIndex) async {
-    final formula = _formulas[formulaIndex];
-    var start = formula.domainStartExpression;
-    var end = formula.domainEndExpression;
-    var includeStart = formula.includeDomainStart;
-    var includeEnd = formula.includeDomainEnd;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('公式 ${formulaIndex + 1} 定义域'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                initialValue: start,
-                decoration: const InputDecoration(labelText: '下界表达式'),
-                onChanged: (value) => start = value,
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('包含下界'),
-                value: includeStart,
-                onChanged: (value) =>
-                    setDialogState(() => includeStart = value ?? false),
-              ),
-              TextFormField(
-                initialValue: end,
-                decoration: const InputDecoration(labelText: '上界表达式'),
-                onChanged: (value) => end = value,
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('包含上界'),
-                value: includeEnd,
-                onChanged: (value) =>
-                    setDialogState(() => includeEnd = value ?? false),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (saved != true || !mounted) return;
-    setState(() {
-      _invalidatePlots();
-      formula.domainStartExpression = start;
-      formula.domainEndExpression = end;
-      formula.includeDomainStart = includeStart;
-      formula.includeDomainEnd = includeEnd;
-    });
-    await _plotAll();
-  }
-
   void _showColorPicker(int formulaIndex) {
     final currentColor = _formulas[formulaIndex].color;
-    showDialog(
-      context: context,
+    _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
         AlertDialog(
@@ -1514,6 +2883,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                               if (hidden != null) {
                                 _formulas[formulaIndex].hiddenPlot3D = hidden
                                     .copyWith(color: color.toARGB32());
+                              }
+                              final removed =
+                                  _formulas[formulaIndex].removedPlotStyle3D;
+                              if (removed != null) {
+                                _formulas[formulaIndex].removedPlotStyle3D =
+                                    removed.copyWith(color: color.toARGB32());
                               }
                             });
                             _canvas3DKey.currentState?.setFormulaColor(
@@ -1568,16 +2943,23 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  void _showError(String msg) {
+  void _showError(String template, {Object? detail}) {
+    final msg = detail == null
+        ? template
+        : template.replaceAll('{error}', '$detail');
     _plotError = msg;
-    widget.controller?.onError?.call(msg);
+    _notifyHost(() => widget.controller?.onError?.call(msg));
     if (!mounted) return;
+    final presentation = widget.options.presentation;
+    final localized = presentation.labels.resolve(template);
+    final message = detail == null
+        ? localized
+        : localized == template
+        ? presentation.labels.resolve(msg)
+        : localized.replaceAll('{error}', '$detail');
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: widget.options.presentation.buildError(
-          context,
-          widget.options.presentation.labels.resolve(msg),
-        ),
+        content: presentation.buildError(context, message),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
       ),
@@ -1598,13 +2980,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       actions: [
         IconButton(
           icon: const Icon(Icons.folder_open),
-          tooltip: '打开绘图',
+          tooltip: labels.resolve('打开绘图'),
           onPressed: _openDrawingList,
         ),
         IconButton(
-          icon: const Icon(Icons.save_outlined),
-          tooltip: '保存绘图',
-          onPressed: _saveDrawing,
+          icon: Icon(
+            _pendingDrawingSave == null
+                ? Icons.save_outlined
+                : Icons.hourglass_top,
+          ),
+          tooltip: labels.resolve('保存绘图'),
+          onPressed: _pendingDrawingSave != null
+              ? null
+              : () {
+                  if (!_handlingBack) unawaited(_saveDrawing());
+                },
         ),
         IconButton(
           icon: Icon(Icons.add, size: 24, color: cs.primary),
@@ -1633,19 +3023,30 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         final hasViewSelector =
             widget.options.show2D &&
             widget.options.show3D &&
-            (widget.options.showViewSelector ||
-                widget.options.viewSelectorBuilder != null);
+            (widget.options.viewSelectorBuilder != null ||
+                (widget.options.showViewSelector &&
+                    constraints.maxHeight >= 48));
         final availableHeight =
             (constraints.maxHeight - (hasViewSelector ? 48 : 0))
                 .clamp(0.0, double.infinity)
                 .toDouble();
+        final shortScreen = availableHeight < 560;
         final formulaListBaseHeight =
             availableHeight *
             (_keyboardVisible
-                ? (compact ? 0.24 : 0.28)
+                ? (shortScreen
+                      ? 0.28
+                      : compact
+                      ? 0.22
+                      : 0.25)
                 : (compact ? 0.32 : 0.4));
         final keyboardBaseHeight = _keyboardVisible
-            ? availableHeight * (compact ? 0.5 : 0.56)
+            ? availableHeight *
+                  (shortScreen
+                      ? 0.36
+                      : compact
+                      ? 0.48
+                      : 0.52)
             : 0.0;
         final keyboardMaxHeight = keyboardBaseHeight;
 
@@ -1663,7 +3064,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 widget.options.formulaEditorBuilder != null ||
                 widget.options.parameterControlsBuilder != null)
               ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: formulaListBaseHeight),
+                constraints: BoxConstraints(
+                  maxHeight: formulaListBaseHeight,
+                  minHeight: 0,
+                ),
                 child: _buildFormulaPanel(cs),
               ),
             Expanded(child: _buildAvailableCanvases(cs)),
@@ -1687,22 +3091,17 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       },
     );
 
-    return PopScope(
-      canPop: !_keyboardVisible,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _keyboardVisible) _dismissKeyboard();
-      },
-      child: widget.options.showScaffold
-          ? Scaffold(
-              appBar:
-                  widget.options.showAppBar ||
-                      widget.options.appBarBuilder != null
-                  ? appBar
-                  : null,
-              body: workspace,
-            )
-          : workspace,
-    );
+    canPopNotifier.updateKeyboardVisibility(_keyboardVisible);
+    return widget.options.showScaffold
+        ? Scaffold(
+            appBar:
+                widget.options.showAppBar ||
+                    widget.options.appBarBuilder != null
+                ? appBar
+                : null,
+            body: workspace,
+          )
+        : workspace;
   }
 
   Widget _workspaceRegion(
@@ -1745,7 +3144,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Widget _buildKeyboard() {
     final editor = _activeEditor;
     return MathKeyboard(
-      enabled: editor?.ready ?? _fallbackEditorAvailable,
+      enabled: _isEditorInputReady(editor),
       supportsStructuralNavigation:
           editor?.supportsStructuralNavigation ?? false,
       supportsStructuredEditing: editor?.supportsStructuredEditing ?? false,
@@ -1758,7 +3157,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ),
       onCommand: _sendEditorCommand,
       onDismiss: _dismissKeyboard,
-      onPlot: _plotAll,
+      onCancel: _cancelCurrentFormulaEdit,
+      onPlot: _plotExplicitly,
+      plotLabel: widget.options.presentation.labels.resolve(
+        widget.options.presentation.labels.plotFormula,
+      ),
       labelResolver: widget.options.presentation.labels.resolve,
       dialogBuilder: widget.options.presentation.buildDialog,
       persistenceEnabled: widget.options.persistence.enabled,
@@ -1787,7 +3190,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         onChanged: () {
           if (mounted) setState(() {});
         },
-        onSubmitted: _plotAll,
+        onSubmitted: _plotExplicitly,
         onReadyChanged: () {
           if (mounted) setState(() {});
         },
@@ -1798,37 +3201,94 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     ),
   );
 
-  MathFormulaFieldState? get _activeEditor =>
-      _activeFormula?.editorKey.currentState ?? _fallbackEditorKey.currentState;
+  MathFormulaFieldState? get _activeEditor => _editorFor(_activeFormula);
+
+  MathFormulaFieldState? _editorFor(_FormulaState? formula) {
+    final editor = formula?.editorKey.currentState;
+    if (editor != null && !editor.failed) return editor;
+    return _fallbackEditorKey.currentState ?? editor;
+  }
 
   bool get _fallbackEditorAvailable =>
       _keyboardVisible && _activeFormula != null;
+
+  bool _isEditorInputReady(MathFormulaFieldState? editor) => editor == null
+      ? _fallbackEditorAvailable
+      : editor.ready && !editor.inputPausedForOpen;
 
   Future<void> _sendEditorCommand(String kind, String value) async {
     final formula = _activeFormula;
     final editor =
         formula?.editorKey.currentState ?? _fallbackEditorKey.currentState;
-    if (kind == 'clipboard') {
-      try {
-        await editor?.clipboard(
-          value,
-          isTargetActive: () => mounted && _activeFormula == formula,
-          clipboardReader: widget.options.clipboardReader,
-          clipboardWriter: widget.options.clipboardWriter,
-        );
-      } catch (error) {
-        if (!mounted) return;
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: widget.options.presentation.buildError(
-              context,
-              '剪贴板操作失败：$error',
+    if (editor?.inputPausedForOpen == true) return;
+    final source =
+        editor != null &&
+            editor.supportsStructuredEditing &&
+            (kind != 'clipboard' || value != 'copy')
+        ? (editor, editor.nativeGeneration, editor.revision)
+        : null;
+    final clipboardCanceled = source != null && kind == 'clipboard'
+        ? Completer<void>()
+        : null;
+    if (clipboardCanceled != null) {
+      formula!.pendingClipboardCancellations.add(clipboardCanceled);
+    }
+    if (formula != null && source != null) {
+      // A queued command can refocus MathLive and change its draft after
+      // a snapshot already in flight.
+      formula.recordNativeActivation(source.$1, ++_editorActivation);
+      formula.pendingWebCommands.update(
+        source,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    try {
+      if (kind == 'clipboard') {
+        try {
+          final clipboard = editor?.clipboard(
+            value,
+            isTargetActive: () =>
+                mounted &&
+                _activeFormula == formula &&
+                clipboardCanceled?.isCompleted != true,
+            clipboardReader: widget.options.clipboardReader,
+            clipboardWriter: widget.options.clipboardWriter,
+          );
+          if (clipboard != null) {
+            if (clipboardCanceled == null) {
+              await clipboard;
+            } else {
+              await Future.any([clipboard, clipboardCanceled.future]);
+            }
+          }
+        } catch (error) {
+          if (!mounted) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: widget.options.presentation.buildError(
+                context,
+                '剪贴板操作失败：$error',
+              ),
             ),
-          ),
-        );
+          );
+        }
+      } else {
+        await editor?.command(kind, value);
       }
-    } else {
-      await editor?.command(kind, value);
+    } finally {
+      if (clipboardCanceled != null) {
+        formula!.pendingClipboardCancellations.remove(clipboardCanceled);
+      }
+      if (formula != null && source != null) {
+        final remaining = formula.pendingWebCommands[source]! - 1;
+        if (remaining == 0) {
+          formula.pendingWebCommands.remove(source);
+          _recheckOpenAfterInputSettles?.call();
+        } else {
+          formula.pendingWebCommands[source] = remaining;
+        }
+      }
     }
   }
 
@@ -1849,9 +3309,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 children: [
                   Icon(Icons.show_chart, size: 18),
                   SizedBox(width: 6),
-                  Text(
-                    widget.options.presentation.labels.resolve(
-                      widget.options.presentation.labels.view2D,
+                  Flexible(
+                    child: Text(
+                      widget.options.presentation.labels.resolve(
+                        widget.options.presentation.labels.view2D,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
@@ -1869,9 +3333,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 children: [
                   Icon(Icons.view_in_ar, size: 18),
                   SizedBox(width: 6),
-                  Text(
-                    widget.options.presentation.labels.resolve(
-                      widget.options.presentation.labels.view3D,
+                  Flexible(
+                    child: Text(
+                      widget.options.presentation.labels.resolve(
+                        widget.options.presentation.labels.view3D,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
@@ -1952,7 +3420,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   Widget _buildFormulaRow(ColorScheme cs, int index) {
     final f = _formulas[index];
     final hasChanged =
-        f.controller.text.trim() != f.committedText(_currentView);
+        f.controller.text.trim() != f.committedText(_currentView) ||
+        _hasBlank3DPlot(f);
 
     return Padding(
       key: f.rowKey,
@@ -1986,6 +3455,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               controller: f.controller,
               mathematical: _mathMode,
               allowModeSwitch: true,
+              showModeSwitch: _keyboardVisible,
               showWebView: widget.initialShowWebView,
               label: widget.options.presentation.labels.withIndex(
                 widget.options.presentation.labels.formulaLabel,
@@ -1996,112 +3466,98 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               fillColor: f.color.withValues(alpha: 0.06),
               onModeChanged: (mode) => _setMode(mode, f),
               onActivate: () => _activateFormula(f),
+              onNativeBlur: () => _onWebEditorBlur(f),
+              onNativeInputSettled: () => _recheckOpenAfterInputSettles?.call(),
+              onSourceEdited: f.replaceSource,
               onChanged: () {
-                setState(() {});
-                _syncController();
+                setState(() {
+                  _drawingRevision++;
+                  f.draftUpdates++;
+                });
+                _syncController(draftRow: f);
                 widget.controller?.onFormulaEdited?.call(
                   index,
                   f.controller.text,
                 );
               },
-              onSubmitted: _plotAll,
+              onSubmitted: _plotExplicitly,
               onReadyChanged: () {
-                if (mounted) setState(() {});
+                if (!mounted) return;
+                setState(f.forgetRetiredNativeActivation);
+                _recheckOpenAfterInputSettles?.call();
               },
               onCaretChanged: () {
                 if (mounted && _activeFormula == f) setState(() {});
               },
-              onRevert: hasChanged
-                  ? () => _setFormulaExpression(
-                      index,
-                      f.committedText(_currentView),
-                    )
-                  : null,
+              onRevert: hasChanged ? () => _revertFormula(f) : null,
             ),
           ),
 
-          // ---- Action buttons ----
-          _buildActionButton(
-            icon: Icons.tune,
-            iconSize: 18,
-            color: cs.onSurfaceVariant,
-            tooltip: '设置公式定义域',
-            onPressed: () => _showFormulaDomain(index),
-          ),
-          // Each action button carries a uniform 12px leading gap. This also
-          // matches the left-side gap between the color circle and the input.
-          _buildActionButton(
-            icon: f.visible ? Icons.visibility : Icons.visibility_off,
-            iconSize: 20,
-            color: f.visible ? cs.onSurface : cs.onSurfaceVariant,
-            tooltip: f.visible
-                ? widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.hideFormula,
-                  )
-                : widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.showFormula,
+          PopupMenuButton<String>(
+            tooltip: '公式操作',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            icon: const Icon(Icons.more_horiz),
+            onSelected: (action) {
+              switch (action) {
+                case 'visibility':
+                  _toggleVisibility(index);
+                case 'domain':
+                  _editDomain(f, index);
+                case 'math_keyboard':
+                  _openMathKeyboard(f);
+                case 'source_mode':
+                  unawaited(f.editorKey.currentState?.switchToSourceMode());
+              }
+            },
+            itemBuilder: (context) => [
+              if (!_mathMode &&
+                  (widget.options.showKeyboard ||
+                      widget.options.keyboardBuilder != null))
+                const PopupMenuItem(
+                  value: 'math_keyboard',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.keyboard),
+                    title: Text('打开数学键盘'),
                   ),
-            onPressed: () => _toggleVisibility(index),
-          ),
-
-          // ---- Remove formula (X) button ----
-          if (_formulas.length > 1)
-            _buildActionButton(
-              icon: Icons.remove_circle_outline,
-              iconSize: 16,
-              color: cs.error.withValues(alpha: 0.7),
-              tooltip: widget.options.presentation.labels.resolve(
-                widget.options.presentation.labels.removeFormulaTooltip,
+                ),
+              if (_mathMode && !_keyboardVisible)
+                const PopupMenuItem(
+                  value: 'source_mode',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.code),
+                    title: Text('切换到 LaTeX 输入'),
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'visibility',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(
+                    f.visible ? Icons.visibility_off : Icons.visibility,
+                  ),
+                  title: Text(
+                    widget.options.presentation.labels.resolve(
+                      f.visible
+                          ? widget.options.presentation.labels.hideFormula
+                          : widget.options.presentation.labels.showFormula,
+                    ),
+                  ),
+                ),
               ),
-              onPressed: () => _confirmRemove(f),
-            ),
-
-          // ---- Plot (✓) button ----
-          _buildActionButton(
-            icon: Icons.check_circle_outline,
-            iconSize: 20,
-            color: hasChanged
-                ? cs.primary
-                : cs.onSurface.withValues(alpha: 0.2),
-            tooltip: widget.options.presentation.labels.resolve(
-              widget.options.presentation.labels.plotFormula,
-            ),
-            onPressed: _canPlot ? _plotAll : null,
+              const PopupMenuItem(
+                value: 'domain',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.tune),
+                  title: Text('设置定义域'),
+                ),
+              ),
+            ],
           ),
         ],
-      ),
-    );
-  }
-
-  /// A compact 24x24 action button for a formula row, with a uniform 12px
-  /// leading gap.
-  ///
-  /// Uses [MaterialTapTargetSize.shrinkWrap] + `fixedSize` instead of the
-  /// `constraints` parameter: with Material 3, `constraints` is translated
-  /// into the style's minimum/maximum size, while the button's outer block
-  /// is padded up to the tap-target minimum (48dp minus the visual-density
-  /// adjustment), so a `constraints`-only 24x24 still occupies a 40x40
-  /// block and silently widens the right side of every formula row.
-  Widget _buildActionButton({
-    required IconData icon,
-    required double iconSize,
-    required Color color,
-    required String tooltip,
-    required VoidCallback? onPressed,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 12),
-      child: IconButton(
-        icon: Icon(icon, size: iconSize, color: color),
-        tooltip: tooltip,
-        onPressed: onPressed,
-        padding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        style: IconButton.styleFrom(
-          minimumSize: const Size(24, 24),
-          fixedSize: const Size(24, 24),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
       ),
     );
   }
@@ -2128,7 +3584,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final defaultActions = _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? Column(
+          ? Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 PopupMenuButton<String>(
@@ -2207,6 +3663,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     }
                   },
                 ),
+                PopupMenuButton<String>(
+                  tooltip: '更多画布工具与定积分面积',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (_) => _showDefiniteIntegralDialog(),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'area',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.area_chart),
+                        title: Text('定积分与面积'),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             )
           : const SizedBox.shrink(),
@@ -2248,6 +3719,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 child: MathCanvas(
                   key: _canvasKey,
                   initialExpression: null,
+                  localAnalysis: _selectedLocalDerivative,
+                  localAnalysisColor:
+                      _selectedAnalysisFormula?.color ?? Colors.deepOrange,
                   allowTouchGestures: widget
                       .options
                       .presentation
@@ -2262,13 +3736,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     debugPrint('[MathDrawing] Canvas ready');
                     _syncController();
                   },
-                  onViewportChange: (_, __, ___, ____) {
-                    _syncController();
-                    widget.controller?.onViewportChanged?.call(_makeSnapshot());
-                  },
+                  onViewportChange: (_, __, ___, ____) =>
+                      _report2DViewportChange(),
                   onError: (msg) {
                     debugPrint('[MathDrawing] Canvas error: $msg');
-                    widget.controller?.onError?.call(msg);
+                    _notifyHost(() => widget.controller?.onError?.call(msg));
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -2290,7 +3762,268 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             widget.options.canvas2DOverlayBuilder,
             defaultOverlay,
           ),
+          Positioned(left: 8, top: 8, child: _buildLocalAnalysisPanel(cs)),
         ],
+      ),
+    );
+  }
+
+  List<FormulaEntry> get _analysisFormulas => _plottedFormulas
+      .where(
+        (formula) =>
+            formula.visible &&
+            formula.parsed?.type == MathExpressionType.explicit,
+      )
+      .toList(growable: false);
+
+  FormulaEntry? get _selectedAnalysisFormula {
+    final formulas = _analysisFormulas;
+    for (final formula in formulas) {
+      if (formula.identity == _analysisFormulaIdentity) return formula;
+    }
+    return formulas.firstOrNull;
+  }
+
+  LocalDerivativeResult? get _selectedLocalDerivative {
+    final formula = _selectedAnalysisFormula;
+    final x = double.tryParse(_analysisXController.text.trim());
+    final expression = formula?.parsed;
+    if (formula == null || expression == null || x == null || !x.isFinite) {
+      return null;
+    }
+    final unresolvedDomain =
+        (formula.domainMinExpression.isNotEmpty && formula.domainMin == null) ||
+        (formula.domainMaxExpression.isNotEmpty && formula.domainMax == null);
+    if (unresolvedDomain) {
+      return LocalDerivativeResult(
+        x: x,
+        y: null,
+        derivative: null,
+        secondDerivative: null,
+        status: LocalDerivativeStatus.undefined,
+        step: 0,
+      );
+    }
+    if ((formula.domainMin != null &&
+            (x < formula.domainMin! ||
+                (x == formula.domainMin && !formula.includeDomainMin))) ||
+        (formula.domainMax != null &&
+            (x > formula.domainMax! ||
+                (x == formula.domainMax && !formula.includeDomainMax)))) {
+      return LocalDerivativeResult(
+        x: x,
+        y: null,
+        derivative: null,
+        secondDerivative: null,
+        status: LocalDerivativeStatus.undefined,
+        step: 0,
+      );
+    }
+    return MathLocalAnalysis.derivativeAt(
+      expression,
+      x,
+      domainMin: formula.domainMin,
+      domainMax: formula.domainMax,
+    );
+  }
+
+  Widget _buildLocalAnalysisPanel(ColorScheme colorScheme) {
+    final formulas = _analysisFormulas;
+    final selected = _selectedAnalysisFormula;
+    final result = _selectedLocalDerivative;
+    final panelWidth = dart_math
+        .max(180, dart_math.min(300, MediaQuery.sizeOf(context).width - 32))
+        .toDouble();
+    final unresolvedDomain =
+        selected != null &&
+        ((selected.domainMinExpression.isNotEmpty &&
+                selected.domainMin == null) ||
+            (selected.domainMaxExpression.isNotEmpty &&
+                selected.domainMax == null));
+    final visibleBounds = _canvasKey.currentState?.visibleBounds;
+    final criticalPoints = selected?.parsed == null || unresolvedDomain
+        ? const <LocalCriticalPoint>[]
+        : MathLocalAnalysis.criticalPoints(
+                selected!.parsed!,
+                xMin: dart_math
+                    .max(
+                      _canvasKey.currentState?.viewport.$1 ?? -10,
+                      selected.domainMin ?? double.negativeInfinity,
+                    )
+                    .toDouble(),
+                xMax: dart_math
+                    .min(
+                      _canvasKey.currentState?.viewport.$3 ?? 10,
+                      selected.domainMax ?? double.infinity,
+                    )
+                    .toDouble(),
+              )
+              .where(
+                (point) =>
+                    visibleBounds == null ||
+                    (point.y >= visibleBounds.$2 &&
+                        point.y <= visibleBounds.$4),
+              )
+              .toList();
+    String derivativeDescription() {
+      if (result == null) return '请输入有限的 x 值';
+      return switch (result.status) {
+        LocalDerivativeStatus.estimated =>
+          'f(${result.x}) ≈ ${result.y!.toStringAsPrecision(5)}，f′(${result.x}) ≈ ${result.derivative!.toStringAsPrecision(5)}',
+        LocalDerivativeStatus.undefined => '该点附近函数值未定义或超出定义域',
+        LocalDerivativeStatus.possibleVerticalTangent => '数值样本提示可能存在竖直切线',
+        LocalDerivativeStatus.unstable => '附近采样不稳定，无法可靠估计导数',
+      };
+    }
+
+    String criticalLabel(LocalCriticalPoint point) => switch (point.kind) {
+      LocalCriticalPointKind.localMinimum => '局部极小值',
+      LocalCriticalPointKind.localMaximum => '局部极大值',
+      LocalCriticalPointKind.possibleStationaryInflection => '可能的驻点拐点',
+    };
+
+    return SizedBox(
+      width: panelWidth,
+      child: Card(
+        color: colorScheme.surface.withValues(alpha: 0.96),
+        elevation: 3,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (formulas.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '绘制显式函数后可分析导数与临界点。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                )
+              else ...[
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _openLocalAnalysisDialog,
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: const Text('选择函数与分析位置'),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  derivativeDescription(),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  result?.hasFiniteTangent == true
+                      ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
+                      : result?.status ==
+                            LocalDerivativeStatus.possibleVerticalTangent
+                      ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
+                      : '导数未能可靠估计，切线与法线不可用。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (criticalPoints.isNotEmpty) ...[
+                  const Divider(height: 12),
+                  Text(
+                    '当前视窗内的采样分类',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 72),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final point in criticalPoints)
+                          Text(
+                            '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLocalAnalysisDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, refreshDialog) {
+          final formulas = _analysisFormulas;
+          final selected = _selectedAnalysisFormula;
+          return AlertDialog(
+            title: const Text('导数与局部性质'),
+            content: SizedBox(
+              width: 320,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButton<String>(
+                    isExpanded: true,
+                    value: selected?.identity,
+                    items: [
+                      for (final formula in formulas)
+                        DropdownMenuItem(
+                          value: formula.identity,
+                          child: Text(
+                            formula.rawExpression,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (identity) {
+                      setState(() => _analysisFormulaIdentity = identity);
+                      refreshDialog(() {});
+                    },
+                  ),
+                  Row(
+                    children: [
+                      const Text('x = '),
+                      SizedBox(
+                        width: 120,
+                        child: TextField(
+                          controller: _analysisXController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            hintText: '分析位置',
+                          ),
+                          onChanged: (_) {
+                            setState(() {});
+                            refreshDialog(() {});
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '数值结果显示在画布左上角；切线与法线会同步绘制。',
+                    style: Theme.of(dialogContext).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('完成'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2332,6 +4065,275 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         ),
       ),
     );
+  }
+
+  Future<void> _showDefiniteIntegralDialog() async {
+    final functions = _plottedFormulas
+        .where(
+          (entry) =>
+              entry.parsed?.isValid == true &&
+              entry.parsed!.type == MathExpressionType.explicit,
+        )
+        .map((entry) {
+          final values = {
+            for (final name in entry.parsed!.parameters)
+              if (_parameters.containsKey(name)) name: _parameters[name]!.value,
+          };
+          final lower = _resolveDomainEndpoint(entry.domainMinExpression);
+          final upper = _resolveDomainEndpoint(entry.domainMaxExpression);
+          return entry.copyWith(
+            parsed: entry.parsed!.withParameters(values),
+            parameterValues: values,
+            domainMin: lower,
+            domainMax: upper,
+            clearDomainMin:
+                entry.domainMinExpression.isNotEmpty && lower == null,
+            clearDomainMax:
+                entry.domainMaxExpression.isNotEmpty && upper == null,
+          );
+        })
+        .toList();
+    if (functions.isEmpty) {
+      _showError('请先绘制至少一个显式函数，再计算定积分。');
+      return;
+    }
+
+    final lowerController = TextEditingController(text: '0');
+    final upperController = TextEditingController(text: '1');
+    var kind = DefiniteIntegralKind.signedIntegral;
+    var firstIndex = 0;
+    var secondIndex = functions.length > 1 ? 1 : 0;
+    DefiniteIntegralResult? result;
+    String? inputError;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final labels = widget.options.presentation.labels;
+          Widget functionPicker(
+            String title,
+            int selected,
+            ValueChanged<int> onChanged,
+          ) => DropdownButtonFormField<int>(
+            initialValue: selected,
+            decoration: InputDecoration(labelText: title),
+            items: [
+              for (var i = 0; i < functions.length; i++)
+                DropdownMenuItem(
+                  value: i,
+                  child: Text(functions[i].rawExpression),
+                ),
+            ],
+            onChanged: (value) {
+              if (value != null) onChanged(value);
+            },
+          );
+
+          return widget.options.presentation.buildDialog(
+            dialogContext,
+            AlertDialog(
+              title: const Text('定积分与面积'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<DefiniteIntegralKind>(
+                      initialValue: kind,
+                      decoration: const InputDecoration(labelText: '计算类型'),
+                      items: const [
+                        DropdownMenuItem(
+                          value: DefiniteIntegralKind.signedIntegral,
+                          child: Text('定积分（带符号）'),
+                        ),
+                        DropdownMenuItem(
+                          value: DefiniteIntegralKind.areaUnderCurve,
+                          child: Text('曲线与 x 轴围成的面积'),
+                        ),
+                        DropdownMenuItem(
+                          value: DefiniteIntegralKind.areaBetweenCurves,
+                          child: Text('两曲线之间的面积'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            kind = value;
+                            result = null;
+                            inputError = null;
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    functionPicker('函数', firstIndex, (value) {
+                      setDialogState(() {
+                        firstIndex = value;
+                        result = null;
+                      });
+                    }),
+                    if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
+                      const SizedBox(height: 8),
+                      functionPicker('第二个函数', secondIndex, (value) {
+                        setDialogState(() {
+                          secondIndex = value;
+                          result = null;
+                        });
+                      }),
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: lowerController,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(labelText: '下限'),
+                            onChanged: (_) => setDialogState(() {
+                              result = null;
+                              inputError = null;
+                            }),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
+                            controller: upperController,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(labelText: '上限'),
+                            onChanged: (_) => setDialogState(() {
+                              result = null;
+                              inputError = null;
+                            }),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (inputError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        inputError!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                    if (result != null) ...[
+                      const SizedBox(height: 12),
+                      _buildIntegralResult(result!),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(labels.resolve(labels.cancel)),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final lower = double.tryParse(lowerController.text.trim());
+                    final upper = double.tryParse(upperController.text.trim());
+                    if (lower == null ||
+                        upper == null ||
+                        !lower.isFinite ||
+                        !upper.isFinite ||
+                        upper <= lower) {
+                      setDialogState(() {
+                        inputError = '请输入有限数值，且下限必须小于上限。';
+                        result = null;
+                      });
+                      return;
+                    }
+                    final first = functions[firstIndex];
+                    final second =
+                        kind == DefiniteIntegralKind.areaBetweenCurves
+                        ? functions[secondIndex]
+                        : null;
+                    final domainMessage =
+                        _integralDomainError(first, lower, upper) ??
+                        (second == null
+                            ? null
+                            : _integralDomainError(second, lower, upper));
+                    if (domainMessage != null) {
+                      setDialogState(() {
+                        inputError = domainMessage;
+                        result = null;
+                      });
+                      return;
+                    }
+                    setDialogState(() {
+                      inputError = null;
+                      result = calculateDefiniteIntegral(
+                        function: first.parsed!,
+                        secondFunction: second?.parsed,
+                        parameterValues: first.parameterValues,
+                        secondParameterValues:
+                            second?.parameterValues ?? const {},
+                        kind: kind,
+                        lowerBound: lower,
+                        upperBound: upper,
+                      );
+                    });
+                  },
+                  child: const Text('计算'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    lowerController.dispose();
+    upperController.dispose();
+  }
+
+  String? _integralDomainError(
+    FormulaEntry formula,
+    double lower,
+    double upper,
+  ) {
+    if (formula.domainMin != null && lower < formula.domainMin!) {
+      return '积分区间超出函数 ${formula.rawExpression} 的定义域。';
+    }
+    if (formula.domainMax != null && upper > formula.domainMax!) {
+      return '积分区间超出函数 ${formula.rawExpression} 的定义域。';
+    }
+    if (formula.domainMin != null &&
+        lower == formula.domainMin &&
+        !formula.includeDomainMin) {
+      return '积分下限位于函数 ${formula.rawExpression} 未包含的定义域端点。';
+    }
+    if (formula.domainMax != null &&
+        upper == formula.domainMax &&
+        !formula.includeDomainMax) {
+      return '积分上限位于函数 ${formula.rawExpression} 未包含的定义域端点。';
+    }
+    return null;
+  }
+
+  Widget _buildIntegralResult(DefiniteIntegralResult result) {
+    final message = switch (result.status) {
+      DefiniteIntegralStatus.converged =>
+        '结果：${result.value!.toStringAsPrecision(10)}\n估计绝对误差：${result.estimatedAbsoluteError.toStringAsPrecision(3)}',
+      DefiniteIntegralStatus.didNotConverge =>
+        !result.estimatedAbsoluteError.isFinite
+            ? '表达式可能包含未采样的间断或未解析的快速振荡，无法确认区间有效性或误差。${result.value == null ? '未提供数值估计。' : '当前数值仅供参考：${result.value!.toStringAsPrecision(10)}'}'
+            : '未达到误差要求。当前估计：${result.value!.toStringAsPrecision(10)}\n估计绝对误差：${result.estimatedAbsoluteError.toStringAsPrecision(3)}',
+      DefiniteIntegralStatus.invalidFunction => '函数在区间内包含无效或非有限取值，无法给出可靠结果。',
+      DefiniteIntegralStatus.numericalOverflow => '积分估计超出可表示的数值范围，无法给出有限结果。',
+      DefiniteIntegralStatus.invalidBounds => '积分上下限无效。',
+      DefiniteIntegralStatus.invalidOptions => '数值积分设置无效。',
+      DefiniteIntegralStatus.invalidExpression => '请选择有效的显式函数。',
+    };
+    return Text(message, style: Theme.of(context).textTheme.bodyMedium);
   }
 
   // ==================================================================
@@ -2413,8 +4415,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                             _toolInstruction = instruction;
                           });
                         },
-                        onSelectionChanged: (object) =>
-                            widget.controller?.onSelectionChanged?.call(object),
+                        onSelectionChanged: (object) => _notifyHost(
+                          () => widget.controller?.onSelectionChanged?.call(
+                            object,
+                          ),
+                        ),
                         onReady: _syncController,
                       ),
                     ),
@@ -2435,27 +4440,481 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 }
 
+// Read the live snapshot at pop time because canvas gestures can change it
+// without rebuilding the workspace. On a root route, keyboard visibility
+// changes whether the platform should dispatch Back to Flutter.
+class _WorkspacePopNotifier extends ChangeNotifier
+    implements ValueListenable<bool> {
+  _WorkspacePopNotifier(this._canPop);
+
+  final bool Function() _canPop;
+  bool _keyboardVisible = false;
+
+  @override
+  bool get value => _canPop();
+
+  void updateKeyboardVisibility(bool visible) {
+    if (visible == _keyboardVisible) return;
+    _keyboardVisible = visible;
+    notifyListeners();
+  }
+}
+
+typedef _DrawingOpenApproval = ({String? fingerprint, int revision});
+
+enum _UnsavedDecision { discard, save, recheck, targetUnavailable }
+
+typedef _PausedNativeEditors =
+    Map<
+      MathFormulaFieldState,
+      (int generation, bool loaded, int sourceRevision)
+    >;
+
+typedef _FormulaDraftIdentity = (
+  MathFormulaFieldState? editor,
+  int? generation,
+  int sourceRevision,
+  int nativeActivation,
+);
+typedef _DiscardedFormulaDraft = ({
+  _FormulaDraftIdentity identity,
+  String source,
+  int updates,
+});
+
 /// State for a single formula row.
+class _DomainEditorDialog extends StatefulWidget {
+  final String title;
+  final String lowerExpression;
+  final String upperExpression;
+  final bool includeLower;
+  final bool includeUpper;
+  final bool mathematical;
+  final bool showWebView;
+
+  const _DomainEditorDialog({
+    required this.title,
+    required this.lowerExpression,
+    required this.upperExpression,
+    required this.includeLower,
+    required this.includeUpper,
+    required this.mathematical,
+    required this.showWebView,
+  });
+
+  @override
+  State<_DomainEditorDialog> createState() => _DomainEditorDialogState();
+}
+
+class _DomainEditorDialogState extends State<_DomainEditorDialog> {
+  final GlobalKey<MathFormulaFieldState> _lowerEditorKey =
+      GlobalKey<MathFormulaFieldState>();
+  final GlobalKey<MathFormulaFieldState> _upperEditorKey =
+      GlobalKey<MathFormulaFieldState>();
+  late final TextEditingController _lower;
+  late final TextEditingController _upper;
+  late final String _initialLower;
+  late final String _initialUpper;
+  late bool _mathematical;
+  late bool _includeLower;
+  late bool _includeUpper;
+  bool _keyboardVisible = false;
+  bool _editingLower = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _lower = TextEditingController(text: widget.lowerExpression);
+    _upper = TextEditingController(text: widget.upperExpression);
+    _initialLower = widget.lowerExpression;
+    _initialUpper = widget.upperExpression;
+    _mathematical = widget.mathematical;
+    _includeLower = widget.includeLower;
+    _includeUpper = widget.includeUpper;
+  }
+
+  @override
+  void dispose() {
+    _lower.dispose();
+    _upper.dispose();
+    super.dispose();
+  }
+
+  Future<void> _apply() async {
+    await _lowerEditorKey.currentState?.flush();
+    await _upperEditorKey.currentState?.flush();
+    if (!mounted) return;
+    Navigator.pop(context, (
+      _lower.text,
+      _upper.text,
+      _includeLower,
+      _includeUpper,
+    ));
+  }
+
+  void _openEndpointKeyboard() => setState(() {
+    _editingLower = true;
+    _keyboardVisible = _mathematical;
+  });
+
+  void _cancelEndpointEdit() {
+    final controller = _editingLower ? _lower : _upper;
+    controller.text = _editingLower ? _initialLower : _initialUpper;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final keyboardHeight = (viewportHeight - 250).clamp(220.0, 420.0);
+    return Dialog(
+      child: SizedBox(
+        width: 560,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: viewportHeight * 0.9),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      widget.title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('源码输入')),
+                      ButtonSegment(value: true, label: Text('数学键盘输入')),
+                    ],
+                    selected: {_mathematical},
+                    onSelectionChanged: (selection) => setState(() {
+                      _mathematical = selection.first;
+                      if (!_mathematical) _keyboardVisible = false;
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Tooltip(
+                        message: _includeLower
+                            ? '包含左端点；点击改为开区间'
+                            : '不包含左端点；点击改为闭区间',
+                        child: TextButton(
+                          onPressed: () =>
+                              setState(() => _includeLower = !_includeLower),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(36, 48),
+                            padding: EdgeInsets.zero,
+                          ),
+                          child: Text(
+                            _includeLower ? '[' : '(',
+                            style: const TextStyle(fontSize: 28),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [
+                            MathFormulaField(
+                              key: _lowerEditorKey,
+                              controller: _lower,
+                              mathematical: _mathematical,
+                              allowModeSwitch: false,
+                              showWebView: widget.showWebView,
+                              onReadyChanged: () {
+                                if (mounted) setState(() {});
+                              },
+                              label: _lower.text.isEmpty ? '−∞' : '左端点',
+                              onModeChanged: (_) {},
+                              onActivate: () => setState(() {
+                                _editingLower = true;
+                                _keyboardVisible = _mathematical;
+                              }),
+                              onChanged: () => setState(() {}),
+                              onSubmitted: () {},
+                            ),
+                            if (_mathematical && _lower.text.isEmpty)
+                              Positioned(
+                                left: 8,
+                                child: IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerLow,
+                                    ),
+                                    child: Text(
+                                      '−∞',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(',', style: TextStyle(fontSize: 22)),
+                      ),
+                      Expanded(
+                        child: Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [
+                            MathFormulaField(
+                              key: _upperEditorKey,
+                              controller: _upper,
+                              mathematical: _mathematical,
+                              allowModeSwitch: false,
+                              showWebView: widget.showWebView,
+                              onReadyChanged: () {
+                                if (mounted) setState(() {});
+                              },
+                              label: _upper.text.isEmpty ? '+∞' : '右端点',
+                              onModeChanged: (_) {},
+                              onActivate: () => setState(() {
+                                _editingLower = false;
+                                _keyboardVisible = _mathematical;
+                              }),
+                              onChanged: () => setState(() {}),
+                              onSubmitted: () {},
+                            ),
+                            if (_mathematical && _upper.text.isEmpty)
+                              Positioned(
+                                left: 8,
+                                child: IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerLow,
+                                    ),
+                                    child: Text(
+                                      '+∞',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Tooltip(
+                        message: _includeUpper
+                            ? '包含右端点；点击改为开区间'
+                            : '不包含右端点；点击改为闭区间',
+                        child: TextButton(
+                          onPressed: () =>
+                              setState(() => _includeUpper = !_includeUpper),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(36, 48),
+                            padding: EdgeInsets.zero,
+                          ),
+                          child: Text(
+                            _includeUpper ? ']' : ')',
+                            style: const TextStyle(fontSize: 28),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('空端点表示无界区间；端点支持公式参数。'),
+                  ),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('点击括号切换开闭区间。'),
+                  ),
+                  if (_mathematical)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: _openEndpointKeyboard,
+                        icon: const Icon(Icons.keyboard),
+                        label: const Text('打开端点数学键盘'),
+                      ),
+                    ),
+                  if (_mathematical && _keyboardVisible)
+                    SizedBox(
+                      height: keyboardHeight,
+                      child: MathKeyboard(
+                        enabled:
+                            (_editingLower
+                                    ? _lowerEditorKey.currentState
+                                    : _upperEditorKey.currentState)
+                                ?.ready ??
+                            false,
+                        supportsStructuredEditing:
+                            (_editingLower
+                                    ? _lowerEditorKey.currentState
+                                    : _upperEditorKey.currentState)
+                                ?.supportsStructuredEditing ??
+                            false,
+                        activeLabel: _editingLower ? '左端点' : '右端点',
+                        location:
+                            (_editingLower
+                                    ? _lowerEditorKey.currentState
+                                    : _upperEditorKey.currentState)
+                                ?.location ??
+                            '定义域端点',
+                        onCommand: (kind, value) async {
+                          final editor = (_editingLower
+                              ? _lowerEditorKey.currentState
+                              : _upperEditorKey.currentState);
+                          await editor?.command(kind, value);
+                        },
+                        onDismiss: () =>
+                            setState(() => _keyboardVisible = false),
+                        onCancel: _cancelEndpointEdit,
+                        onPlot: _apply,
+                      ),
+                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(onPressed: _apply, child: const Text('应用')),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FormulaState {
   static int _nextId = 0;
   static final Set<String> _knownIds = {};
   final String id;
+  late final String identity;
   final TextEditingController controller;
+  final TextEditingController domainMinController = TextEditingController();
+  final TextEditingController domainMaxController = TextEditingController();
   final GlobalKey rowKey = GlobalKey();
   final GlobalKey<MathFormulaFieldState> editorKey = GlobalKey();
+  bool webEditorActive = false;
+  int? webActivationAwaitingFlush;
+  (MathFormulaFieldState, int)? _activatedNativeEditor;
+  (MathFormulaFieldState, int, int)? unreadNativeOpenDraft;
+  final pendingWebCommands =
+      <(MathFormulaFieldState editor, int generation, int revision), int>{};
+  final pendingClipboardCancellations = <Completer<void>>{};
+
+  void cancelPendingClipboardCommands() {
+    for (final canceled in pendingClipboardCancellations) {
+      if (!canceled.isCompleted) canceled.complete();
+    }
+  }
+
+  int sourceEditRevision = 0;
+  int nativeActivation = 0;
+  int draftUpdates = 0;
   Color color;
   bool autoColor;
   String committedText2D = '';
   String committedText3D = '';
   Object3D? hiddenPlot3D;
+  Object3D? removedPlotStyle3D;
+
+  _FormulaDraftIdentity get draftIdentity {
+    final editor = editorKey.currentState;
+    return (
+      editor,
+      editor?.nativeGeneration,
+      sourceEditRevision,
+      nativeActivation,
+    );
+  }
+
+  _DiscardedFormulaDraft get draftForOpen =>
+      (identity: draftIdentity, source: controller.text, updates: draftUpdates);
+
+  void recordNativeActivation(MathFormulaFieldState editor, int activation) {
+    _activatedNativeEditor = (editor, editor.nativeGeneration);
+    webEditorActive = true;
+    webActivationAwaitingFlush = activation;
+    nativeActivation = activation;
+  }
+
+  void forgetRetiredNativeActivation() {
+    final editor = editorKey.currentState;
+    if (editor != null &&
+        _activatedNativeEditor != null &&
+        _activatedNativeEditor != (editor, editor.nativeGeneration)) {
+      _activatedNativeEditor = null;
+      webEditorActive = false;
+      webActivationAwaitingFlush = null;
+    }
+  }
+
+  void replaceSource({bool keepActiveNativeEditor = false}) {
+    sourceEditRevision++;
+    if (!keepActiveNativeEditor) {
+      webEditorActive = false;
+      webActivationAwaitingFlush = null;
+    }
+  }
+
+  bool get hasPendingWebCommands {
+    final editor = editorKey.currentState;
+    return editor != null &&
+        !editor.nativeSourceReadOnly &&
+        pendingWebCommands.containsKey((
+          editor,
+          editor.nativeGeneration,
+          editor.revision,
+        ));
+  }
+
+  bool get hasPendingOpenInput =>
+      hasPendingWebCommands ||
+      editorKey.currentState?.hasPendingNativeInput == true;
+
+  bool get hasConfirmedOpenPause =>
+      editorKey.currentState?.hasConfirmedInputPause == true;
+
+  bool get hasUnreadNativeOpenDraft {
+    final editor = editorKey.currentState;
+    return editor != null &&
+        unreadNativeOpenDraft ==
+            (editor, editor.nativeGeneration, editor.revision);
+  }
 
   String committedText(ViewMode view) =>
       view == ViewMode.mode2D ? committedText2D : committedText3D;
   bool visible;
-  String domainStartExpression;
-  String domainEndExpression;
-  bool includeDomainStart;
-  bool includeDomainEnd;
+  bool includeDomainMin = true;
+  bool includeDomainMax = true;
+  String get domainStartExpression => domainMinController.text;
+  set domainStartExpression(String value) => domainMinController.text = value;
+  String get domainEndExpression => domainMaxController.text;
+  set domainEndExpression(String value) => domainMaxController.text = value;
+  bool get includeDomainStart => includeDomainMin;
+  set includeDomainStart(bool value) => includeDomainMin = value;
+  bool get includeDomainEnd => includeDomainMax;
+  set includeDomainEnd(bool value) => includeDomainMax = value;
 
   _FormulaState({
     required this.controller,
@@ -2464,11 +4923,17 @@ class _FormulaState {
     this.autoColor = true,
     this.visible = true,
     this.hiddenPlot3D,
-    this.domainStartExpression = '',
-    this.domainEndExpression = '',
-    this.includeDomainStart = true,
-    this.includeDomainEnd = true,
-  }) : id = id ?? _newId() {
+    String domainStartExpression = '',
+    String domainEndExpression = '',
+    bool includeDomainStart = true,
+    bool includeDomainEnd = true,
+    String? identity,
+  }) : id = id ?? identity ?? _newId() {
+    this.identity = identity ?? this.id;
+    this.domainStartExpression = domainStartExpression;
+    this.domainEndExpression = domainEndExpression;
+    this.includeDomainStart = includeDomainStart;
+    this.includeDomainEnd = includeDomainEnd;
     _knownIds.add(this.id);
   }
 

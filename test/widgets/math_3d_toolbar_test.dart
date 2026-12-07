@@ -86,7 +86,7 @@ void main() {
   });
 
   testWidgets(
-    'group selection creates a regular polygon and changing sides resets partial input',
+    'changing regular polygon sides preserves partial input and refreshes preview',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -94,11 +94,13 @@ void main() {
       var sides = 6;
       var instruction = '';
       final key = GlobalKey<MathCanvas3DState>();
+      late StateSetter update;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: StatefulBuilder(
-              builder: (context, update) {
+              builder: (context, setState) {
+                update = setState;
                 return Column(
                   children: [
                     Math3DToolbar(
@@ -145,12 +147,28 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('5').last);
       await tester.pumpAndSettle();
-      expect(key.currentState!.constructionState!.points, isEmpty);
-      await tester.tapAt(start);
+      final construction = key.currentState!.constructionState!;
+      expect(construction.points, hasLength(1));
+
+      final radiusGesture = await tester.startGesture(
+        start + const Offset(65, 0),
+      );
       await tester.pump();
-      await tester.tapAt(start + const Offset(65, 0));
+      expect(key.currentState!.constructionState, same(construction));
+      expect(key.currentState!.constructionState!.points, hasLength(1));
+      expect(key.currentState!.constructionPreview!.vertices, hasLength(5));
+      update(() => sides = 4);
       await tester.pump();
-      expect(key.currentState!.objects.single.vertices, hasLength(5));
+      expect(key.currentState!.constructionState, same(construction));
+      expect(key.currentState!.constructionState!.points, hasLength(1));
+      expect(key.currentState!.constructionPreview!.vertices, hasLength(4));
+      await radiusGesture.up();
+      await tester.pump();
+      expect(key.currentState!.objects.single.vertices, hasLength(4));
+      expect(key.currentState!.constructionPreview, isNull);
+      update(() => sides = 3);
+      await tester.pump();
+      expect(key.currentState!.constructionPreview, isNull);
       await tester.tap(find.byTooltip('结束工具，返回移动'));
       await tester.pumpAndSettle();
       expect(key.currentState!.activeTool, ConstructionTool.move);

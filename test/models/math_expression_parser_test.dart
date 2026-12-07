@@ -20,6 +20,30 @@ void main() {
       expect(evaluate({'x': 1.234}), closeTo(0, 1e-12));
     });
 
+    test('preserves touching roots through division by a nonzero value', () {
+      expect(
+        MathExpressionParser.touchingRootFactors(
+          'x^2 / 2',
+          variables: const ['x'],
+        ),
+        ['x'],
+      );
+      expect(
+        MathExpressionParser.touchingRootFactors(
+          'x^2 / x',
+          variables: const ['x'],
+        ),
+        isEmpty,
+      );
+      expect(
+        MathExpressionParser.touchingRootFactors(
+          'x^2 / (x + 1)',
+          variables: const ['x'],
+        ),
+        isEmpty,
+      );
+    });
+
     test('preserves arithmetic precedence, unary signs, and right powers', () {
       final evaluate = MathExpressionParser.parse(
         '-(x^2) + 2 * (3 + 1) + 2^3^2',

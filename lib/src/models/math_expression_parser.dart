@@ -72,6 +72,30 @@ class MathExpressionParser {
     }
   }
 
+  /// Whether arithmetic bounds establish a finite, continuous value
+  /// throughout the supplied intervals.
+  static bool hasContinuousRange(
+    String source, {
+    required Iterable<String> variables,
+    required Map<String, double> substitutions,
+    required Map<String, (double, double)> intervals,
+  }) {
+    try {
+      final node = _RootEvidenceParser(
+        _tokenize(source),
+        variables.toSet(),
+        substitutions: substitutions,
+        intervals: intervals,
+        arithmeticOnly: true,
+      ).parse();
+      return node.continuous &&
+          node.lowerBound?.isFinite == true &&
+          node.upperBound?.isFinite == true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   /// Compile the same expression grammar to a JavaScript expression.
   static String toJavaScript(
     String source, {
@@ -661,7 +685,7 @@ class _RootEvidenceNode {
   final String code;
   final _RootEvidenceNode? left, right;
   final bool continuous, zero, nonzero;
-  final int? integer;
+  final num? integer;
   final double? lowerBound, upperBound;
 
   List<_RootEvidenceNode> get rootFactors {
@@ -679,13 +703,15 @@ class _RootEvidenceNode {
         if (left!.continuous &&
             exponent != null &&
             exponent > 0 &&
-            exponent.isEven)
+            exponent % 2 == 0)
           return [left!];
       case '*':
         if (left!.continuous && right!.continuous) {
           if (left!.code == right!.code) return [left!];
           return [...left!.rootFactors, ...right!.rootFactors];
         }
+      case '/':
+        if (continuous && right!.nonzero) return left!.rootFactors;
     }
     return const [];
   }
@@ -697,11 +723,13 @@ class _RootEvidenceParser {
     this.variables, {
     this.substitutions = const {},
     this.intervals = const {},
+    this.arithmeticOnly = false,
   });
   final List<_Token> tokens;
   final Set<String> variables;
   final Map<String, double> substitutions;
   final Map<String, (double, double)> intervals;
+  final bool arithmeticOnly;
   int position = 0;
   _Token get current => tokens[position];
   bool take(String text) {
@@ -752,7 +780,10 @@ class _RootEvidenceParser {
         '(${node.code}$op${rhs.code})',
         left: node,
         right: rhs,
-        continuous: node.continuous && rhs.continuous,
+        continuous:
+            node.continuous &&
+            rhs.continuous &&
+            (!arithmeticOnly || interval != null),
         zero:
             node.zero && rhs.zero ||
             op == '-' &&
@@ -783,8 +814,10 @@ class _RootEvidenceParser {
         left: node,
         right: rhs,
         continuous:
-            op == '*' && node.continuous && rhs.continuous ||
-            op == '/' && node.continuous && rhs.continuous && rhs.nonzero,
+            node.continuous &&
+            rhs.continuous &&
+            (op == '*' || op == '/' && rhs.nonzero) &&
+            (!arithmeticOnly || interval != null),
         zero:
             op == '*' &&
                 (node.zero && rhs.continuous || rhs.zero && node.continuous) ||
@@ -821,13 +854,19 @@ class _RootEvidenceParser {
     if (!take('^')) return node;
     final exponent = unary();
     final n = exponent.integer;
-    final interval = _intervalFor('^', node, exponent);
+    final interval = arithmeticOnly
+        ? _powerInterval(node, exponent)
+        : _intervalFor('^', node, exponent);
     return _RootEvidenceNode(
       '^',
       '(${node.code}^${exponent.code})',
       left: node,
       right: exponent,
-      continuous: node.continuous && n != null && n >= 0,
+      continuous:
+          node.continuous &&
+          (arithmeticOnly
+              ? exponent.continuous && interval != null
+              : n != null && n >= 0),
       zero: node.zero && n != null && n > 0,
       nonzero:
           node.continuous &&
@@ -838,6 +877,11 @@ class _RootEvidenceParser {
     );
   }
 
+  double? _integralValue(double? value) =>
+      value != null && value.isFinite && value.truncateToDouble() == value
+      ? value
+      : null;
+
   _RootEvidenceNode primary() {
     final token = current;
     if (token.kind == _TokenKind.number) {
@@ -845,7 +889,9 @@ class _RootEvidenceParser {
       final value = double.tryParse(token.text);
       final zero = RegExp(r'^(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?\d+)?$')
           .hasMatch(token.text);
-      final integer = RegExp(r'^\d+$').hasMatch(token.text)
+      final integer = arithmeticOnly
+          ? _integralValue(value)
+          : RegExp(r'^\d+$').hasMatch(token.text)
           ? int.tryParse(token.text)
           : null;
       return _RootEvidenceNode(
@@ -873,6 +919,12 @@ class _RootEvidenceParser {
             args.add(sum());
           } while (take(','));
           require(')');
+        }
+        // Some root-evidence bounds describe a mathematically equivalent
+        // formula that rounds differently from the numeric evaluator.
+        if (arithmeticOnly &&
+            !const {'abs', 'sqrt', 'pow'}.contains(token.text)) {
+          return _RootEvidenceNode(token.text, token.text);
         }
         final hasSingleArgument = args.length == 1;
         final argument = hasSingleArgument ? args.single : null;
@@ -972,7 +1024,7 @@ class _RootEvidenceParser {
                 args.every((arg) => arg.continuous) &&
                 args[1].lowerBound != null &&
                 args[1].upperBound != null &&
-                (args[0].integer!.isOdd || args[1].lowerBound! >= 0) &&
+                (args[0].integer! % 2 == 1 || args[1].lowerBound! >= 0) &&
                 (args[0].integer! > 0 ||
                     args[1].lowerBound! > 0 ||
                     args[1].upperBound! < 0)
@@ -981,13 +1033,10 @@ class _RootEvidenceParser {
         final binaryPowBounds =
             token.text == 'pow' &&
                 args.length == 2 &&
-                args.every((arg) => arg.continuous) &&
-                args[0].lowerBound != null &&
-                args[0].upperBound != null &&
-                args[1].lowerBound != null &&
-                args[1].upperBound != null &&
-                args[0].lowerBound! > 0
-            ? _binaryPowInterval(args[0], args[1])
+                args.every((arg) => arg.continuous)
+            ? arithmeticOnly
+                  ? _powerInterval(args[0], args[1])
+                  : _binaryPowInterval(args[0], args[1])
             : null;
         final binaryLogBounds =
             token.text == 'log' &&
@@ -1090,6 +1139,7 @@ class _RootEvidenceParser {
                     token.text == 'sqrt' &&
                         argument.lowerBound != null &&
                         argument.lowerBound! > 0) ||
+            arithmeticOnly && absBounds != null && absBounds.$1 > 0 ||
             expBounds != null && expBounds.$1 > 0 ||
             logBounds != null && (logBounds.$1 > 0 || logBounds.$2 < 0) ||
             trigBounds != null && (trigBounds.$1 > 0 || trigBounds.$2 < 0) ||
@@ -1119,9 +1169,10 @@ class _RootEvidenceParser {
       }
       final substitution = substitutions[token.text];
       if (substitution != null) {
-        final integer =
-            substitution.isFinite &&
-                substitution.truncateToDouble() == substitution
+        final integer = arithmeticOnly
+            ? _integralValue(substitution)
+            : substitution.isFinite &&
+                  substitution.truncateToDouble() == substitution
             ? substitution.toInt()
             : null;
         return _RootEvidenceNode(
@@ -1282,7 +1333,7 @@ class _RootEvidenceParser {
     return (low, high);
   }
 
-  (double, double)? _binaryNrtInterval(int degree, _RootEvidenceNode value) {
+  (double, double)? _binaryNrtInterval(num degree, _RootEvidenceNode value) {
     final lower = value.lowerBound;
     final upper = value.upperBound;
     if (lower == null || upper == null || !lower.isFinite || !upper.isFinite) {
@@ -1299,6 +1350,14 @@ class _RootEvidenceParser {
     return (minimum, maximum);
   }
 
+  (double, double)? _powerInterval(
+    _RootEvidenceNode base,
+    _RootEvidenceNode exponent,
+  ) {
+    return _binaryPowInterval(base, exponent) ??
+        _intervalFor('^', base, exponent);
+  }
+
   (double, double)? _binaryPowInterval(
     _RootEvidenceNode base,
     _RootEvidenceNode exponent,
@@ -1311,22 +1370,34 @@ class _RootEvidenceParser {
         baseUpper == null ||
         exponentLower == null ||
         exponentUpper == null ||
-        baseLower <= 0 ||
+        baseLower < 0 ||
+        baseLower == 0 && (!arithmeticOnly || exponentLower <= 0) ||
         !baseUpper.isFinite ||
         !exponentLower.isFinite ||
         !exponentUpper.isFinite) {
       return null;
     }
-    final logLower = math.log(baseLower);
-    final logUpper = math.log(baseUpper);
-    final products = [
-      logLower * exponentLower,
-      logLower * exponentUpper,
-      logUpper * exponentLower,
-      logUpper * exponentUpper,
+    if (!arithmeticOnly) {
+      final logLower = math.log(baseLower);
+      final logUpper = math.log(baseUpper);
+      final products = [
+        logLower * exponentLower,
+        logLower * exponentUpper,
+        logUpper * exponentLower,
+        logUpper * exponentUpper,
+      ];
+      final lower = math.exp(products.reduce(math.min));
+      final upper = math.exp(products.reduce(math.max));
+      return lower.isFinite && upper.isFinite ? (lower, upper) : null;
+    }
+    final powers = [
+      math.pow(baseLower, exponentLower).toDouble(),
+      math.pow(baseLower, exponentUpper).toDouble(),
+      math.pow(baseUpper, exponentLower).toDouble(),
+      math.pow(baseUpper, exponentUpper).toDouble(),
     ];
-    final lower = math.exp(products.reduce(math.min));
-    final upper = math.exp(products.reduce(math.max));
+    final lower = powers.reduce(math.min);
+    final upper = powers.reduce(math.max);
     if (!lower.isFinite || !upper.isFinite) return null;
     return (lower, upper);
   }
@@ -1417,23 +1488,44 @@ class _RootEvidenceParser {
         lower = a - d;
         upper = b - c;
       case '*':
-        final products = [a * c, a * d, b * c, b * d];
-        lower = products.reduce((x, y) => x < y ? x : y);
-        upper = products.reduce((x, y) => x > y ? x : y);
+        final oppositeSigns =
+            left.kind == '-' &&
+                left.right == null &&
+                left.left?.code == right.code ||
+            right.kind == '-' &&
+                right.right == null &&
+                right.left?.code == left.code;
+        if (arithmeticOnly &&
+            left.continuous &&
+            right.continuous &&
+            (left.code == right.code || oppositeSigns)) {
+          final (min, max) = _absoluteInterval(a, b);
+          lower = oppositeSigns ? -max * max : min * min;
+          upper = oppositeSigns ? -min * min : max * max;
+        } else {
+          final products = [a * c, a * d, b * c, b * d];
+          lower = products.reduce((x, y) => x < y ? x : y);
+          upper = products.reduce((x, y) => x > y ? x : y);
+        }
       case '/':
         if (c <= 0 && d >= 0) return null;
         final quotients = [a / c, a / d, b / c, b / d];
         lower = quotients.reduce((x, y) => x < y ? x : y);
         upper = quotients.reduce((x, y) => x > y ? x : y);
       case '^':
-        final exponent = right.integer;
-        if (exponent == null || exponent < 0) return null;
+        final exponent =
+            right.integer ??
+            (arithmeticOnly && c == d ? _integralValue(c) : null);
+        if (exponent == null ||
+            exponent < 0 && (!arithmeticOnly || a <= 0 && b >= 0)) {
+          return null;
+        }
         final first = math.pow(a, exponent).toDouble();
         final last = math.pow(b, exponent).toDouble();
         if (exponent == 0) {
           lower = 1;
           upper = 1;
-        } else if (exponent.isEven && a <= 0 && b >= 0) {
+        } else if (exponent % 2 == 0 && a <= 0 && b >= 0) {
           lower = 0;
           upper = first.abs() > last.abs() ? first.abs() : last.abs();
         } else {

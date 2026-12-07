@@ -82,7 +82,7 @@ class MathCanvasWebView extends StatefulWidget {
         .replaceAll('\u2029', r'\u2029');
     final safeInitialParameters = <String, double>{
       for (final entry in initialParameters.entries)
-        if (RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+        if (RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
             entry.value.isFinite)
           entry.key: entry.value,
     };
@@ -289,7 +289,8 @@ class MathCanvasWebView extends StatefulWidget {
         if (parameters) {
           for (var key in parameters) {
             if (Object.prototype.hasOwnProperty.call(parameters, key) &&
-                key !== 'Math' && key !== 'Number' && key !== 'NaN' && key !== 'x') {
+                key !== '__vmParams' && key !== 'Math' && key !== 'Number' &&
+                key !== 'NaN' && key !== 'x') {
               try {
                 new Function('var ' + key + ';');
                 paramStr += 'var ' + key + ' = ' + parameters[key] + '; ';
@@ -669,7 +670,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     if (parameters != null) {
       for (final entry in parameters.entries) {
         if (allowedParameters.contains(entry.key) &&
-            RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+            RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
             entry.value.isFinite) {
           safeParameters[entry.key] = entry.value;
         }
@@ -693,7 +694,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     final safeParameters = <String, double>{};
     for (final entry in parameters.entries) {
       if (_allowedParameters.contains(entry.key) &&
-          RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
+          RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(entry.key) &&
           entry.value.isFinite) {
         safeParameters[entry.key] = entry.value;
       }

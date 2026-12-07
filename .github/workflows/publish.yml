@@ -40,7 +40,9 @@ jobs:
         with:
           ref: v0.2
           path: trusted-release-verifier
-          sparse-checkout: scripts/verify-release-tag.sh
+          sparse-checkout: |
+            scripts/verify-release-tag.sh
+            scripts/authorized-release-signer.asc
           sparse-checkout-cone-mode: false
       - name: Verify signed release tag
         id: verify-signed-tag

@@ -69,6 +69,8 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
       if (!mounted || !_groupScrollController.hasClients) return;
       final chipContext = _groupKeys[group]?.currentContext;
       if (chipContext == null) return;
+      final renderObject = chipContext.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.hasSize) return;
       unawaited(
         Scrollable.ensureVisible(
           chipContext,
@@ -87,7 +89,7 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
         return;
       }
       final renderObject = context.findRenderObject();
-      if (renderObject == null) return;
+      if (renderObject is! RenderBox || !renderObject.hasSize) return;
       unawaited(
         _toolScrollController.position.ensureVisible(
           renderObject,

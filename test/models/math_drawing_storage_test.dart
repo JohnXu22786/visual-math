@@ -1,13 +1,150 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
+import 'package:visual_math/src/models/math_drawing_file_reservation.dart';
+
+Future<void> _reserveFromIsolate(List<Object?> arguments) async {
+  final path = arguments[0]! as String;
+  final sendPort = arguments[1]! as SendPort;
+  final reservation = await MathDrawingFileReservation.acquire(path);
+  sendPort.send(reservation != null);
+  await reservation?.release();
+}
+
+Future<void> _holdReservationUntilKilled(List<Object?> arguments) async {
+  final path = arguments[0]! as String;
+  final sendPort = arguments[1]! as SendPort;
+  final reservation = await MathDrawingFileReservation.acquire(path);
+  sendPort.send(reservation != null);
+  if (reservation != null) await ReceivePort().first;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'atomically reserves paths across isolates and recovers stale markers',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'visual-math-reservation-',
+      );
+      final reservationPath =
+          '${directory.path}${Platform.pathSeparator}drawing.reserve';
+      final results = ReceivePort();
+      final responses = StreamIterator<Object?>(results);
+      final exits = ReceivePort();
+      await File(reservationPath).writeAsString('');
+      final recoveredPartial = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(recoveredPartial, isNotNull);
+      await recoveredPartial!.release();
+      final reservation = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(reservation, isNotNull);
+      addTearDown(() async {
+        await reservation?.release();
+        results.close();
+        exits.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+
+      await Isolate.spawn(_reserveFromIsolate, [
+        reservationPath,
+        results.sendPort,
+      ]);
+      expect(await responses.moveNext(), isTrue);
+      expect(responses.current, isFalse);
+      await reservation!.release();
+      expect(await File(reservationPath).exists(), isFalse);
+
+      final owner = await Isolate.spawn(_holdReservationUntilKilled, [
+        reservationPath,
+        results.sendPort,
+      ], onExit: exits.sendPort);
+      expect(await responses.moveNext(), isTrue);
+      expect(responses.current, isTrue);
+      owner.kill(priority: Isolate.immediate);
+      await exits.first.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await responses.cancel();
+      final recovered = await MathDrawingFileReservation.acquire(
+        reservationPath,
+      );
+      expect(recovered, isNotNull);
+      await recovered!.release();
+    },
+  );
+
+  test(
+    'does not save documents with dangling 3D relationship references',
+    () async {
+      const storage = MathDrawingStorage();
+      final scene = [
+        Object3D.point(const Point3D(0, 0, 0)).copyWith(documentId: 'point'),
+        Object3D.sphere(
+          center: const Point3D(0, 0, 0),
+          radius: 1,
+        ).copyWith(documentId: 'sphere'),
+      ];
+      MathDrawingSnapshot drawing({
+        List<PointAttachment> attachments = const [],
+        List<ConstructionDependency> dependencies = const [],
+      }) => MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode3D,
+        activeTool: ConstructionTool.sphere,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: scene,
+        pointAttachments3D: attachments,
+        constructionDependencies3D: dependencies,
+      );
+
+      await expectLater(
+        storage.save(
+          MathDrawingDocument(
+            name: 'dangling attachment',
+            drawing: drawing(
+              attachments: const [
+                PointAttachment(pointId: 'point', targetId: 'missing-target'),
+              ],
+            ),
+          ),
+        ),
+        throwsFormatException,
+      );
+      await expectLater(
+        storage.save(
+          MathDrawingDocument(
+            name: 'dangling dependency',
+            drawing: drawing(
+              dependencies: [
+                ConstructionDependency(
+                  objectId: 'sphere',
+                  tool: ConstructionTool.sphere,
+                  inputPoints: const [Point3D(0, 0, 0)],
+                  sourcePointIds: const ['missing-point'],
+                  workingPlaneNormal: Vector3D.unitZ,
+                  polygonSides: 6,
+                ),
+              ],
+            ),
+          ),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('migrates legacy preference documents into app-private files', () async {
     final directory = await Directory.systemTemp.createTemp(
       'visual-math-storage-migration-',
@@ -203,6 +340,7 @@ void main() {
   test(
     'writes app-private .vm files and requires explicit overwrite',
     () async {
+      SharedPreferences.setMockInitialValues({});
       final directory = await Directory.systemTemp.createTemp(
         'visual-math-storage-',
       );
@@ -238,10 +376,20 @@ void main() {
         await files.single.readAsString(),
         contains('visual-math-drawing'),
       );
+      final reservation = await MathDrawingFileReservation.acquire(
+        '${files.single.path}.reserve',
+      );
+      expect(reservation, isNotNull);
+      await reservation!.release();
       await expectLater(
         storage.save(MathDrawingDocument(name: 'Alpha', drawing: drawing)),
         throwsStateError,
       );
+      final afterDuplicate = await MathDrawingFileReservation.acquire(
+        '${files.single.path}.reserve',
+      );
+      expect(afterDuplicate, isNotNull);
+      await afterDuplicate!.release();
       await storage.save(
         MathDrawingDocument(name: 'Alpha', drawing: drawing),
         overwrite: true,
@@ -262,7 +410,117 @@ void main() {
         saveWithoutOverwrite(),
       ]);
       expect(concurrentResults.where((result) => result == null), hasLength(1));
-      expect(concurrentResults.whereType<StateError>(), hasLength(1));
+      expect(
+        concurrentResults.whereType<DuplicateDrawingException>(),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'renames a drawing without changing its payload or replacing a target',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'visual-math-rename-',
+      );
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(channel, null);
+        await directory.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({});
+      const storage = MathDrawingStorage();
+      final drawing = MathDrawingSnapshot(
+        formulas: const [FormulaEntry(rawExpression: 'x^2')],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      );
+      await storage.save(
+        MathDrawingDocument(
+          name: 'Source',
+          drawing: drawing,
+          extensions: const {'source': true},
+        ),
+      );
+      await storage.save(
+        MathDrawingDocument(name: 'Existing', drawing: drawing),
+      );
+      await expectLater(
+        storage.fileManagement!.rename('Source', 'Existing'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Source'))?.extensions, {'source': true});
+      expect((await storage.load('Existing'))?.extensions, isEmpty);
+      final sourceFile = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .singleWhere(
+            (f) =>
+                f.path.endsWith('.vm') &&
+                f.readAsStringSync().contains('Source'),
+          );
+      final source = sourceFile.readAsStringSync().replaceFirst(
+        '{',
+        '{"opaque":900719925474099312345,',
+      );
+      await sourceFile.writeAsString(source);
+
+      expect(await storage.fileManagement!.copy('Source', 'Copied'), isTrue);
+      await expectLater(
+        storage.fileManagement!.copy('Source', 'Copied'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Copied'))?.name, 'Copied');
+      expect(await storage.listNames(), ['Copied', 'Existing', 'Source']);
+      final copiedPayloads = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .where(
+            (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+          );
+      expect(copiedPayloads, hasLength(2));
+
+      final copy = copiedPayloads.singleWhere(
+        (file) => File('${file.path}.name').readAsStringSync() == 'Copied',
+      );
+      await Directory('${copy.path}.reserve').create();
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+      final lock = File('${copy.path}.reserve.lock');
+      await lock.delete();
+      await Directory(lock.path).create();
+      await copy.writeAsString(source);
+      await File('${copy.path}.name').writeAsString('Copied');
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+
+      expect(await storage.fileManagement!.rename('Source', 'Renamed'), isTrue);
+      expect(
+        await storage.fileManagement!.rename('Source', 'Another'),
+        isFalse,
+      );
+      expect(await storage.listNames(), ['Existing', 'Renamed']);
+      final renamed = await storage.load('Renamed');
+      expect(renamed?.name, 'Renamed');
+      expect(renamed?.extensions, {'source': true});
+      expect(renamed?.drawing.formulas.single.rawExpression, 'x^2');
+      expect(
+        Directory('${directory.path}/visual_math')
+            .listSync()
+            .whereType<File>()
+            .any(
+              (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+            ),
+        isTrue,
+      );
     },
   );
 

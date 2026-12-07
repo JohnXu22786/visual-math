@@ -9,6 +9,7 @@ MathDrawingSnapshot snapshot({
   List<Object3D>? scene,
   List<ConstructionDependency>? dependencies,
   List<PointAttachment>? attachments,
+  Viewport? viewport2D,
 }) => MathDrawingSnapshot(
   formulas:
       formulas ??
@@ -35,7 +36,8 @@ MathDrawingSnapshot snapshot({
   parameters: {'a': MathParameter(value: 2.5, min: -4, max: 8, step: 0.5)},
   activeView: ViewMode.mode3D,
   activeTool: ConstructionTool.point,
-  viewport2D: const Viewport(xMin: -3, yMin: -4, xMax: 5, yMax: 6),
+  viewport2D:
+      viewport2D ?? const Viewport(xMin: -3, yMin: -4, xMax: 5, yMax: 6),
   camera3D: const Camera3D(
     target: Point3D(1, 2, 3),
     distance: 17,
@@ -97,6 +99,36 @@ MathDrawingSnapshot snapshot({
 );
 
 void main() {
+  test('preserves scene objects with missing formula row references', () {
+    final document = MathDrawingDocument(
+      name: 'orphan scene object',
+      drawing: snapshot(),
+    );
+    final json = document.toJson();
+    final drawingJson = json['drawing'] as Map<String, dynamic>;
+    final view3D = drawingJson['view3D'] as Map<String, dynamic>;
+    final objects = view3D['objects'] as List<dynamic>;
+    final sphere = objects.cast<Map<String, dynamic>>().singleWhere(
+      (object) => object['id'] == 'sphere-id',
+    );
+    sphere['formulaRowId'] = 'deleted-row';
+
+    final decoded = MathDrawingDocument.decode(jsonEncode(json)).drawing;
+    final preserved = decoded.scene3D.singleWhere(
+      (object) => object.documentId == 'sphere-id',
+    );
+
+    expect(preserved.type, Object3DType.sphere);
+    expect(preserved.sphereRadius, 6);
+    expect(preserved.formulaRowId, isNull);
+    expect(preserved.detachedFormulaRowId, 'deleted-row');
+
+    final reopened = MathDrawingDocument.decode(
+      MathDrawingDocument(name: 'round trip', drawing: decoded).encode(),
+    ).drawing.scene3D.singleWhere((object) => object.documentId == 'sphere-id');
+    expect(reopened.formulaRowId, isNull);
+    expect(reopened.detachedFormulaRowId, 'deleted-row');
+  });
   test('remaps duplicate nonempty IDs and their document references', () {
     final drawing = snapshot(
       formulas: [
@@ -187,6 +219,189 @@ void main() {
       'source-1',
     ]);
   });
+
+  test('rejects hidden plot IDs that collide with document object IDs', () {
+    final document = MathDrawingDocument(
+      name: 'hidden plot IDs',
+      drawing: snapshot(
+        formulas: [
+          FormulaEntry(
+            id: 'hidden-1',
+            rawExpression: 'x',
+            hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0)),
+          ),
+          FormulaEntry(
+            id: 'hidden-2',
+            rawExpression: 'y',
+            hiddenPlot3D: Object3D.point(const Point3D(1, 0, 0)),
+          ),
+        ],
+      ),
+    );
+    final validJson = document.toJson();
+    final formulas =
+        ((validJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    final sceneObjects =
+        ((((validJson['drawing'] as Map<String, dynamic>)['view3D']
+                as Map<String, dynamic>)['objects'])
+            as List<dynamic>);
+    final sceneId = (sceneObjects.first as Map<String, dynamic>)['id'];
+    final firstHiddenPlot =
+        (formulas.first as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    firstHiddenPlot['id'] = sceneId;
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(validJson)),
+      throwsFormatException,
+      reason: 'a hidden plot ID must not collide with a scene object ID',
+    );
+
+    final duplicateHiddenJson = document.toJson();
+    final duplicateFormulas =
+        ((duplicateHiddenJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    final duplicateFirst =
+        (duplicateFormulas.first as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    final duplicateSecond =
+        (duplicateFormulas.last as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>;
+    duplicateSecond['id'] = duplicateFirst['id'];
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(duplicateHiddenJson)),
+      throwsFormatException,
+      reason: 'hidden plot IDs must be unique across the document',
+    );
+
+    final hiddenAttachmentJson = document.toJson();
+    final hiddenAttachmentDrawing =
+        hiddenAttachmentJson['drawing'] as Map<String, dynamic>;
+    final hiddenAttachmentFormulas =
+        hiddenAttachmentDrawing['formulas'] as List<dynamic>;
+    final hiddenAttachmentView3D =
+        hiddenAttachmentDrawing['view3D'] as Map<String, dynamic>;
+    final hiddenAttachmentScene =
+        hiddenAttachmentView3D['objects'] as List<dynamic>;
+    final hiddenAttachmentPlot =
+        ((hiddenAttachmentFormulas.first
+                as Map<String, dynamic>)['hiddenPlot3D']
+            as Map<String, dynamic>);
+    hiddenAttachmentView3D['pointAttachments'] = [
+      {
+        'pointId': (hiddenAttachmentScene[1] as Map<String, dynamic>)['id'],
+        'targetId': hiddenAttachmentPlot['id'],
+      },
+    ];
+    expect(
+      () => MathDrawingDocument.decode(jsonEncode(hiddenAttachmentJson)),
+      throwsFormatException,
+      reason: 'attachments must not target a hidden plot outside the scene',
+    );
+  });
+
+  test('assigns stable unique IDs to hidden plots missing saved IDs', () {
+    final document = MathDrawingDocument(
+      name: 'legacy hidden plot IDs',
+      drawing: snapshot(
+        formulas: [
+          FormulaEntry(
+            id: 'first',
+            rawExpression: 'x',
+            hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0)),
+          ),
+          FormulaEntry(
+            id: 'second',
+            rawExpression: 'y',
+            hiddenPlot3D: Object3D.point(const Point3D(1, 0, 0)),
+          ),
+        ],
+        scene: [
+          Object3D.point(const Point3D(2, 0, 0))
+              .copyWith(documentId: 'hidden-plot-0'),
+        ],
+        attachments: const [],
+        dependencies: const [],
+      ),
+    );
+    final legacyJson = document.toJson();
+    final formulas =
+        ((legacyJson['drawing'] as Map<String, dynamic>)['formulas']
+            as List<dynamic>);
+    for (final formula in formulas) {
+      ((formula as Map<String, dynamic>)['hiddenPlot3D']
+              as Map<String, dynamic>)
+          .remove('id');
+    }
+    final source = jsonEncode(legacyJson);
+
+    List<String> hiddenPlotIds() =>
+        MathDrawingDocument.decode(source).drawing.formulas
+            .map((formula) => formula.hiddenPlot3D!.documentId)
+            .toList();
+
+    final ids = hiddenPlotIds();
+    expect(ids, ['hidden-plot-0-1', 'hidden-plot-1']);
+    expect(ids.every((id) => id.isNotEmpty), isTrue);
+    expect(ids.toSet().length, ids.length);
+    expect(ids, hiddenPlotIds());
+    expect(ids, isNot(contains('hidden-plot-0')));
+  });
+
+  test(
+    'assigns collision-free stable IDs to scene objects missing saved IDs',
+    () {
+      final json = MathDrawingDocument(
+        name: 'legacy scene object IDs',
+        drawing: snapshot(
+          formulas: [
+            FormulaEntry(
+              id: 'row',
+              rawExpression: 'x',
+              hiddenPlot3D: Object3D.point(const Point3D(0, 0, 0))
+                  .copyWith(documentId: 'object-2'),
+            ),
+          ],
+          scene: [
+            Object3D.point(const Point3D(0, 0, 0)),
+            Object3D.point(const Point3D(1, 0, 0)),
+            Object3D.point(const Point3D(2, 0, 0)),
+          ],
+          attachments: const [],
+          dependencies: const [],
+        ),
+      ).toJson();
+      final drawing = json['drawing'] as Map<String, dynamic>;
+      final view3D = drawing['view3D'] as Map<String, dynamic>;
+      final objects = view3D['objects'] as List<dynamic>;
+      (objects[0] as Map<String, dynamic>).remove('id');
+      (objects[1] as Map<String, dynamic>)['id'] = 'object-0';
+      (objects[2] as Map<String, dynamic>)['id'] = null;
+
+      final source = jsonEncode(json);
+      final decoded = MathDrawingDocument.decode(source);
+      final ids = decoded.drawing.scene3D
+          .map((object) => object.documentId)
+          .toList();
+      expect(ids, ['object-0-1', 'object-0', 'object-2-1']);
+      expect(ids.toSet().length, ids.length);
+      expect(
+        decoded.drawing.formulas.single.hiddenPlot3D!.documentId,
+        'object-2',
+      );
+
+      final roundTripped = MathDrawingDocument.decode(
+        MathDrawingDocument(
+          name: decoded.name,
+          drawing: decoded.drawing,
+        ).encode(),
+      );
+      expect(
+        roundTripped.drawing.scene3D.map((object) => object.documentId),
+        ids,
+      );
+    },
+  );
 
   test('assigns unique fallback IDs when saved IDs collide', () {
     final drawing = snapshot(
@@ -356,6 +571,90 @@ void main() {
     expect(dependency.inputPoints, [const Point3D(1, 2, 3)]);
   });
 
+  test('validates 3D object opacity while decoding documents', () {
+    for (final opacity in [-0.01, 1.01]) {
+      final json = MathDrawingDocument(
+        name: 'opacity',
+        drawing: snapshot(),
+      ).toJson();
+      final drawingJson = json['drawing'] as Map<String, dynamic>;
+      final view3DJson = drawingJson['view3D'] as Map<String, dynamic>;
+      final objectsJson = view3DJson['objects'] as List<dynamic>;
+      (objectsJson.first as Map<String, dynamic>)['opacity'] = opacity;
+
+      expect(
+        () => MathDrawingDocument.decode(jsonEncode(json)),
+        throwsFormatException,
+        reason: 'opacity $opacity must be rejected',
+      );
+    }
+
+    final boundaryObjects = [
+      Object3D.point(const Point3D(0, 0, 0)).copyWith(opacity: 0),
+      Object3D.point(const Point3D(1, 1, 1)).copyWith(opacity: 1),
+    ];
+    final document = MathDrawingDocument(
+      name: 'opacity boundaries',
+      drawing: snapshot(
+        scene: boundaryObjects,
+        dependencies: const [],
+        attachments: const [],
+      ),
+    );
+    final restored = MathDrawingDocument.decode(document.encode());
+
+    expect(restored.drawing.scene3D.map((object) => object.opacity), [0, 1]);
+  });
+
+  test('validates opacity when encoding scene objects and hidden plots', () {
+    MathDrawingDocument document(double opacity, {required bool hidden}) {
+      final object = Object3D.point(const Point3D(1, 2, 3), opacity: opacity);
+      return MathDrawingDocument(
+        name: 'opacity',
+        drawing: snapshot(
+          scene: hidden ? [] : [object],
+          formulas: hidden
+              ? [
+                  FormulaEntry(
+                    id: 'hidden',
+                    rawExpression: 'x',
+                    visible: false,
+                    hiddenPlot3D: object,
+                  ),
+                ]
+              : [],
+          dependencies: const [],
+          attachments: const [],
+        ),
+      );
+    }
+
+    for (final hidden in [false, true]) {
+      for (final opacity in [
+        -0.01,
+        1.01,
+        double.nan,
+        double.negativeInfinity,
+        double.infinity,
+      ]) {
+        expect(
+          document(opacity, hidden: hidden).encode,
+          throwsFormatException,
+          reason: 'opacity $opacity must be rejected (hidden: $hidden)',
+        );
+      }
+      for (final opacity in [0.0, 1.0]) {
+        final drawing = MathDrawingDocument.decode(
+          document(opacity, hidden: hidden).encode(),
+        ).drawing;
+        final restored = hidden
+            ? drawing.formulas.single.hiddenPlot3D!
+            : drawing.scene3D.single;
+        expect(restored.opacity, opacity);
+      }
+    }
+  });
+
   test('rejects unsupported versions and malformed required state', () {
     final json = MathDrawingDocument(name: 'x', drawing: snapshot()).toJson();
     json['version'] = 99;
@@ -384,6 +683,93 @@ void main() {
       expect(() => document.toJson(), throwsFormatException);
       expect(() => document.encode(), throwsFormatException);
     }
+  });
+
+  test('cannot serialize a document with invalid 2D viewport bounds', () {
+    for (final viewport in [
+      const Viewport(xMin: 5, yMin: -4, xMax: 5, yMax: 6),
+      const Viewport(xMin: -3, yMin: 6, xMax: 5, yMax: -4),
+    ]) {
+      final document = MathDrawingDocument(
+        name: 'invalid viewport',
+        drawing: snapshot(viewport2D: viewport),
+      );
+
+      expect(() => document.toJson(), throwsFormatException);
+      expect(() => document.encode(), throwsFormatException);
+    }
+  });
+
+  test('cannot encode a document with a dangling point attachment', () {
+    final document = MathDrawingDocument(
+      name: 'dangling attachment',
+      drawing: snapshot(
+        attachments: const [
+          PointAttachment(pointId: 'missing-point', targetId: 'sphere-id'),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('cannot encode a document with dangling construction references', () {
+    final document = MathDrawingDocument(
+      name: 'dangling dependency',
+      drawing: snapshot(
+        dependencies: [
+          ConstructionDependency(
+            objectId: 'missing-object',
+            tool: ConstructionTool.sphere,
+            inputPoints: const [Point3D(1, 2, 3)],
+            sourcePointIds: const ['missing-point'],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 6,
+          ),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('cannot encode a dependency with mismatched source point counts', () {
+    final document = MathDrawingDocument(
+      name: 'mismatched dependency',
+      drawing: snapshot(
+        dependencies: [
+          ConstructionDependency(
+            objectId: 'sphere-id',
+            tool: ConstructionTool.sphere,
+            inputPoints: const [Point3D(1, 2, 3)],
+            sourcePointIds: const [],
+            workingPlaneNormal: Vector3D.unitZ,
+            polygonSides: 6,
+          ),
+        ],
+      ),
+    );
+
+    expect(() => document.encode(), throwsFormatException);
+  });
+
+  test('round trips valid point attachments and construction dependencies', () {
+    final document = MathDrawingDocument(
+      name: 'valid relationships',
+      drawing: snapshot(),
+    );
+
+    final restored = MathDrawingDocument.decode(document.encode());
+
+    expect(restored.drawing.pointAttachments3D.single.pointId, 'point-id');
+    expect(restored.drawing.pointAttachments3D.single.targetId, 'sphere-id');
+    expect(
+      restored.drawing.constructionDependencies3D.single.objectId,
+      'sphere-id',
+    );
+    expect(restored.drawing.constructionDependencies3D.single.sourcePointIds, [
+      'point-id',
+    ]);
   });
 
   test('rejects dangling construction references', () {
@@ -613,6 +999,72 @@ void main() {
     );
     expect(decoded.drawing.scene3D.last.type, Object3DType.curve);
     expect(decoded.drawing.scene3D.last.vertices, points);
+  });
+
+  test('round trips detached incomplete legacy plots with a reused row ID', () {
+    final surface = Object3D.surface(
+      vertices: const [Point3D(0, 0, 0)],
+      indices: const [],
+      label: 'deleted surface formula',
+    ).copyWith(documentId: 'orphaned-surface', formulaRowId: 'row-1');
+    final curve = Object3D.curve(
+      points: const [],
+      label: 'deleted curve formula',
+    ).copyWith(documentId: 'orphaned-curve', formulaRowId: 'row-1');
+    final legacy = MathDrawingDocument(
+      name: 'legacy plots',
+      drawing: snapshot(
+        formulas: const [
+          FormulaEntry(id: 'row', rawExpression: 'x'),
+          FormulaEntry(id: 'row', rawExpression: 'y'),
+        ],
+        scene: [...snapshot().scene3D, surface, curve],
+      ),
+    );
+
+    final opened = MathDrawingDocument.decode(legacy.encode());
+    expect(opened.drawing.formulas.last.id, 'row-1');
+    final reopened = MathDrawingDocument.decode(
+      MathDrawingDocument(
+        name: 'detached plots',
+        drawing: snapshot(
+          formulas: [FormulaEntry(id: 'row-1', rawExpression: 'y')],
+          scene: opened.drawing.scene3D,
+        ),
+      ).encode(),
+    );
+    for (final document in [opened, reopened]) {
+      final scene = {
+        for (final object in document.drawing.scene3D)
+          object.documentId: object,
+      };
+      expect(scene['orphaned-surface']?.formulaRowId, isNull);
+      expect(scene['orphaned-surface']?.detachedFormulaRowId, 'row-1');
+      expect(scene['orphaned-surface']?.vertices, surface.vertices);
+      expect(scene['orphaned-surface']?.indices, isEmpty);
+      expect(scene['orphaned-curve']?.formulaRowId, isNull);
+      expect(scene['orphaned-curve']?.detachedFormulaRowId, 'row-1');
+      expect(scene['orphaned-curve']?.type, Object3DType.curve);
+      expect(scene['orphaned-curve']?.vertices, isEmpty);
+    }
+
+    for (final object in [
+      Object3D.surface(
+        vertices: const [],
+        indices: const [],
+        label: 'generic surface',
+      ),
+      Object3D.curve(points: const [], label: 'generic curve'),
+    ]) {
+      final malformed = MathDrawingDocument(
+        name: 'malformed object',
+        drawing: snapshot(scene: [...snapshot().scene3D, object]),
+      );
+      expect(
+        () => MathDrawingDocument.decode(malformed.encode()),
+        throwsFormatException,
+      );
+    }
   });
 
   test('round trips a sampled formula surface with no triangles', () {

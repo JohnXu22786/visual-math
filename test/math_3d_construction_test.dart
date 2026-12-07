@@ -275,6 +275,18 @@ void main() {
       expect(hit, const Point3D(1, 2, 2));
     });
 
+    test('rejects ray-plane hits with overflowing coordinates', () {
+      const ray = Ray3D(Point3D(1e308, 0, 0), Vector3D(1, 0, 1));
+
+      final hit = intersectRayPlane(
+        ray,
+        point: const Point3D(0, 0, 1e308),
+        normal: Vector3D.unitZ,
+      );
+
+      expect(hit, isNull);
+    });
+
     test('does not create a false hit for a parallel ray', () {
       const ray = Ray3D(Point3D(0, 0, 1), Vector3D.unitX);
 
@@ -609,59 +621,98 @@ void main() {
       expect(construction.result!.point.z, closeTo(1e308, 1e294));
     });
 
-    test('round constructions reject unrepresentable radii and recover', () {
-      for (final tool in [
-        ConstructionTool.sphere,
-        ConstructionTool.sphereByRadius,
-        ConstructionTool.circle,
-        ConstructionTool.arc,
-        ConstructionTool.circularSector,
-      ]) {
-        final construction = ConstructionState(tool: tool);
-        construction.addPoint(Point3D.origin);
-        construction.updatePreviewPoint(const Point3D(1e155, 0, 0));
-        final preview = construction.previewObject;
-        if (preview != null && preview.type == Object3DType.sphere) {
+    test(
+      'large circles remain supported while spheres guard radius squares',
+      () {
+        for (final tool in [
+          ConstructionTool.sphere,
+          ConstructionTool.sphereByRadius,
+        ]) {
+          final construction = ConstructionState(tool: tool);
+          construction.addPoint(Point3D.origin);
+          construction.updatePreviewPoint(const Point3D(1e155, 0, 0));
+          final preview = construction.previewObject;
           expect(
-            preview.sphereRadius.isFinite,
-            isTrue,
-            reason: '$tool preview',
+            preview?.type,
+            Object3DType.point,
+            reason: '$tool preview guard',
           );
-        }
-        if (preview != null) {
+          if (preview != null) {
+            expect(
+              preview.vertices.every(
+                (p) => p.x.isFinite && p.y.isFinite && p.z.isFinite,
+              ),
+              isTrue,
+              reason: '$tool preview',
+            );
+          }
           expect(
-            preview.vertices.every(
-              (p) => p.x.isFinite && p.y.isFinite && p.z.isFinite,
+            construction.addPoint(const Point3D(1e155, 0, 0)),
+            ConstructionAction.awaitInput,
+            reason: '$tool',
+          );
+          expect(construction.points, [Point3D.origin], reason: '$tool');
+          expect(construction.result, isNull, reason: '$tool');
+          expect(
+            construction.addPoint(const Point3D(2, 0, 0)),
+            ConstructionAction.complete,
+            reason: '$tool valid recovery',
+          );
+          expect(construction.result, isNotNull, reason: '$tool');
+        }
+
+        for (final tool in [
+          ConstructionTool.circle,
+          ConstructionTool.arc,
+          ConstructionTool.circularSector,
+          ConstructionTool.circleAxisPoint,
+          ConstructionTool.circleCenterNormalRadius,
+        ]) {
+          final construction = ConstructionState(tool: tool);
+          construction.addPoint(Point3D.origin);
+          final isAxisDefined =
+              tool == ConstructionTool.circleAxisPoint ||
+              tool == ConstructionTool.circleCenterNormalRadius;
+          if (isAxisDefined) {
+            construction.addPoint(const Point3D(0, 0, 1));
+          }
+          expect(
+            construction.addPoint(const Point3D(1e155, 0, 0)),
+            tool == ConstructionTool.circle || isAxisDefined
+                ? ConstructionAction.complete
+                : ConstructionAction.advanceStep,
+            reason: '$tool accepts a finite circle representation',
+          );
+          if (tool != ConstructionTool.circle) {
+            expect(
+              construction.addPoint(const Point3D(0, 1e155, 0)),
+              ConstructionAction.complete,
+              reason: '$tool completes with a large endpoint direction',
+            );
+          }
+          expect(construction.result, isNotNull, reason: '$tool');
+          expect(
+            construction.result!.vertices.every(
+              (point) =>
+                  point.x.isFinite && point.y.isFinite && point.z.isFinite,
             ),
             isTrue,
-            reason: '$tool preview',
+            reason: '$tool produces finite vertices',
           );
         }
+
+        final outOfBoundsCircle = ConstructionState(
+          tool: ConstructionTool.circle,
+        );
+        outOfBoundsCircle.addPoint(const Point3D(1e308, 0, 0));
         expect(
-          construction.addPoint(const Point3D(1e155, 0, 0)),
+          outOfBoundsCircle.addPoint(Point3D.origin),
           ConstructionAction.awaitInput,
-          reason: '$tool',
+          reason: 'circle bounds remain finite',
         );
-        expect(construction.points, [Point3D.origin], reason: '$tool');
-        expect(construction.result, isNull, reason: '$tool');
-        expect(
-          construction.addPoint(const Point3D(2, 0, 0)),
-          tool == ConstructionTool.arc ||
-                  tool == ConstructionTool.circularSector
-              ? ConstructionAction.advanceStep
-              : ConstructionAction.complete,
-          reason: '$tool',
-        );
-        if (tool == ConstructionTool.arc ||
-            tool == ConstructionTool.circularSector) {
-          expect(
-            construction.addPoint(const Point3D(0, 2, 0)),
-            ConstructionAction.complete,
-          );
-        }
-        expect(construction.result, isNotNull, reason: '$tool');
-      }
-    });
+        expect(outOfBoundsCircle.points, [const Point3D(1e308, 0, 0)]);
+      },
+    );
 
     test('three-point round constructions handle large radii safely', () {
       for (final tool in [
@@ -686,28 +737,6 @@ void main() {
           expect(action, ConstructionAction.awaitInput, reason: '$tool');
           expect(construction.result, isNull, reason: '$tool');
         }
-      }
-    });
-
-    test('axis and normal circles reject overflowing radii', () {
-      for (final tool in [
-        ConstructionTool.circleAxisPoint,
-        ConstructionTool.circleCenterNormalRadius,
-      ]) {
-        final construction = ConstructionState(tool: tool);
-        construction.addPoint(Point3D.origin);
-        construction.addPoint(const Point3D(0, 0, 1));
-        expect(
-          construction.addPoint(const Point3D(1e155, 0, 0)),
-          ConstructionAction.awaitInput,
-          reason: '$tool',
-        );
-        expect(construction.result, isNull, reason: '$tool');
-        expect(
-          construction.addPoint(const Point3D(2, 0, 0)),
-          ConstructionAction.complete,
-          reason: '$tool',
-        );
       }
     });
 

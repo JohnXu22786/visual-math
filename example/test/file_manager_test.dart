@@ -1,27 +1,55 @@
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 
-class MemoryDrawings extends MathDrawingStorage {
-  final Map<String, MathDrawingDocument> items = {};
+class MemoryDrawings extends MathDrawingStorage
+    implements MathDrawingFileManagement {
+  final items = <String, MathDrawingDocument>{};
+  bool failSaving = false;
+
   @override
-  Future<List<String>> listNames() async => items.keys.toList()..sort();
+  Future<List<String>> listNames() async => items.keys.toList();
+
   @override
   Future<MathDrawingDocument?> load(String name) async => items[name];
+
   @override
   Future<void> save(
     MathDrawingDocument document, {
     bool overwrite = false,
   }) async {
-    if (!overwrite && items.containsKey(document.name))
+    if (failSaving) throw StateError('Storage unavailable');
+    if (!overwrite && items.containsKey(document.name)) {
       throw DuplicateDrawingException(document.name);
+    }
     items[document.name] = document;
   }
 
   @override
   Future<void> delete(String name) async {
     items.remove(name);
+  }
+
+  @override
+  Future<bool> copy(String name, String newName) async {
+    final original = items[name];
+    if (original == null) return false;
+    if (items.containsKey(newName)) throw DuplicateDrawingException(newName);
+    items[newName] = MathDrawingDocument(
+      name: newName,
+      drawing: original.drawing,
+      extensions: original.extensions,
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> rename(String name, String newName) async {
+    if (!await copy(name, newName)) return false;
+    items.remove(name);
+    return true;
   }
 }
 
@@ -40,49 +68,340 @@ MathDrawingDocument document(String name) => MathDrawingDocument(
   ),
 );
 
+void setScreen(WidgetTester tester, Size size) {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+}
+
 void main() {
-  testWidgets('search, grid, copy and multi-delete use saved documents', (
+  testWidgets('Files search and results scroll above a landscape keyboard', (
     tester,
   ) async {
-    final storage = MemoryDrawings()
-      ..items.addAll({'Alpha': document('Alpha'), 'Beta': document('Beta')});
-    await tester.pumpWidget(
-      MaterialApp(home: ExampleMenu(documentStorage: storage)),
+    SharedPreferences.setMockInitialValues({});
+    final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
+    setScreen(tester, const Size(844, 390));
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('文件'),
+      ),
     );
-    await tester.tap(find.text('文件').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(SearchBar), 'Alpha');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 230);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final result = find.widgetWithText(ListTile, 'Alpha');
+    final title = find.descendant(of: result, matching: find.text('Alpha'));
+    final filesScroll = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(title, 48, scrollable: filesScroll);
+    await tester.pumpAndSettle();
+    expect(title.hitTestable(), findsOneWidget);
+    await tester.longPress(title);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final cancelSelection = find.byTooltip('取消选择');
+    await tester.ensureVisible(cancelSelection);
+    await tester.pumpAndSettle();
+    await tester.tap(cancelSelection);
+    await tester.pumpAndSettle();
+    final action = find.descendant(
+      of: result,
+      matching: find.byTooltip('文件操作'),
+    );
+    await tester.scrollUntilVisible(action, 48, scrollable: filesScroll);
+    await tester.pumpAndSettle();
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.ancestor(
+        of: find.text('重命名'),
+        matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final field = find.byType(TextFormField);
+    await tester.ensureVisible(field);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'Renamed');
+    final confirmRename = find.widgetWithText(TextButton, '确定');
+    await tester.ensureVisible(confirmRename);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmRename);
+    await tester.pumpAndSettle();
+    expect(storage.items.keys, ['Renamed']);
+
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    final newDrawing = find.byTooltip('新建绘图');
+    await tester.ensureVisible(newDrawing);
+    await tester.pumpAndSettle();
+    await tester.tap(newDrawing);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.pumpAndSettle();
+    final saveName = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(saveName, 'Landscape');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Landscape'), findsOneWidget);
+    final confirmSave = find.widgetWithText(TextButton, '继续');
+    await tester.ensureVisible(confirmSave);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmSave);
+    await tester.pumpAndSettle();
+    expect(storage.items.keys, unorderedEquals(['Renamed', 'Landscape']));
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('grid drawing titles fit at double text scale', (tester) async {
+    final name = List.filled(8, 'Long drawing name').join(' ');
+    final storage = MemoryDrawings()..items[name] = document(name);
+    setScreen(tester, const Size(390, 844));
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(home: FilesPage(documentStorage: storage)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('网格视图'));
+    await tester.pumpAndSettle();
+    expect(find.text(name).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('文件操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(390, 310);
+    await tester.pumpAndSettle();
+    final confirmation = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.textContaining(name),
+    );
+    expect(
+      find.ancestor(of: confirmation, matching: find.byType(Scrollable)),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('production Files shares saved documents and guards dirty Back', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': false,
+      'visual_math_app_language': 'en',
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings();
+    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Files'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('New drawing'));
+    await tester.pumpAndSettle();
+
+    MathDrawingController controller() => tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    controller().setFormulas(const [FormulaEntry(rawExpression: 'x^2')]);
+    await tester.pumpAndSettle();
+    Future<void> save() async {
+      await tester.tap(find.byTooltip('Save drawing'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'New graph',
+      );
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+    }
+
+    storage.failSaving = true;
+    await save();
+    expect(
+      find.text('Could not save the drawing: Bad state: Storage unavailable'),
+      findsOneWidget,
+    );
+    storage.failSaving = false;
+    await save();
+    expect(
+      storage.items['New graph']?.drawing.formulas.single.rawExpression,
+      'x^2',
+    );
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New graph'));
+    await tester.pumpAndSettle();
+    expect(controller().snapshot!.formulas.single.rawExpression, 'x^2');
+
+    controller().setFormulas(const [FormulaEntry(rawExpression: 'x+10')]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(320, 180);
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved changes'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final discard = find.widgetWithText(TextButton, 'Discard');
+    await tester.ensureVisible(discard);
+    await tester.pumpAndSettle();
+    await tester.tap(discard);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.text('New graph'), findsOneWidget);
+    expect(
+      storage.items['New graph']?.drawing.formulas.single.rawExpression,
+      'x^2',
+    );
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('wide production Files sorts, copies, renames and deletes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    setScreen(tester, const Size(1100, 780));
+    final storage = MemoryDrawings()
+      ..items.addAll({'Beta': document('Beta'), 'Alpha': document('Alpha')});
+    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Files'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text('Alpha')).dy,
+      lessThan(tester.getCenter(find.text('Beta')).dy),
+    );
+    await tester.tap(find.byTooltip('Sort by name'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<bool>, 'Name descending'),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text('Beta')).dy,
+      lessThan(tester.getCenter(find.text('Alpha')).dy),
+    );
+
+    await tester.enterText(find.byType(SearchBar), 'beTA');
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha'), findsNothing);
+    expect(find.text('Beta'), findsOneWidget);
+    await tester.enterText(find.byType(SearchBar), '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Grid view'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SliverGrid), findsOneWidget);
+
+    Future<void> action(String name, String action) async {
+      final card = find.ancestor(
+        of: find.text(name),
+        matching: find.byType(Card),
+      );
+      await tester.tap(
+        find.descendant(of: card, matching: find.byTooltip('File actions')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    await action('Alpha', 'Copy');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(storage.items['Alpha copy']?.extensions, {'example': 42});
+    expect(
+      storage.items['Alpha copy']?.drawing.formulas.single.rawExpression,
+      'x^2',
+    );
+
+    await action('Alpha copy', 'Rename');
+    final name = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(name, '   ');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a drawing name.'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.enterText(name, 'Beta');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('A drawing with that name already exists.'),
+      findsOneWidget,
+    );
+    expect(
+      storage.items.keys,
+      unorderedEquals(['Alpha', 'Alpha copy', 'Beta']),
+    );
+
+    await action('Alpha copy', 'Rename');
+    await tester.enterText(name, 'Gamma');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(storage.items.containsKey('Alpha copy'), isFalse);
+    expect(storage.items['Gamma']?.extensions, {'example': 42});
+
+    await action('Gamma', 'Delete');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(storage.items.containsKey('Gamma'), isFalse);
+    await tester.longPress(find.text('Beta'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select all'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(SearchBar), 'Beta');
     await tester.pumpAndSettle();
     expect(find.text('Alpha'), findsNothing);
+    await tester.tap(find.text('Delete selected'));
+    await tester.pumpAndSettle();
+    final confirmation = find.byType(AlertDialog);
     expect(
-      find.byWidgetPredicate((w) => w is Text && w.data == 'Beta'),
+      find.descendant(of: confirmation, matching: find.text('Alpha')),
       findsOneWidget,
     );
-    await tester.enterText(find.byType(SearchBar), '');
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('网格视图'));
-    await tester.pumpAndSettle();
-    expect(find.byType(GridView), findsOneWidget);
-    await tester.tap(find.byTooltip('文件操作').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('复制').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('确定'));
-    await tester.pumpAndSettle();
-    expect(storage.items['Alpha 副本']?.extensions, {'example': 42});
     expect(
-      storage.items['Alpha 副本']?.drawing.formulas.single.rawExpression,
-      'x^2',
+      find.descendant(of: confirmation, matching: find.text('Beta')),
+      findsOneWidget,
     );
-    await tester.longPress(find.text('Beta'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('全选'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除所选'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除').last);
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(storage.items, isEmpty);
-    expect(find.text('还没有保存的绘图'), findsWidgets);
-  });
+    await tester.enterText(find.byType(SearchBar), '');
+    await tester.pumpAndSettle();
+    expect(find.text('No saved drawings yet'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 }

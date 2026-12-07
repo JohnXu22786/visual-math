@@ -145,6 +145,29 @@ void main() {
       expect(expr.evaluator(4), closeTo(5, 1e-10)); // a=1 (default): 1*(4+1)=5
     });
 
+    test('evaluates parameters whose identifiers start with an underscore', () {
+      final defaultValue = MathExpression.fromInput('_a*x');
+      expect(defaultValue.isValid, isTrue);
+      expect(defaultValue.parameters, {'_a'});
+      expect(defaultValue.evaluator(3), closeTo(3, 1e-10));
+
+      final providedValue = MathExpression.fromInput(
+        '_a*x',
+        parameterValues: {'_a': 2.5},
+      );
+      expect(providedValue.isValid, isTrue);
+      expect(providedValue.parameters, {'_a'});
+      expect(providedValue.evaluator(3), closeTo(7.5, 1e-10));
+    });
+
+    test('implicit multiplication accepts leading-underscore parameters', () {
+      final expr = MathExpression.fromInput('2_a', parameterValues: {'_a': 3});
+
+      expect(expr.isValid, isTrue, reason: expr.parseError);
+      expect(expr.parameters, {'_a'});
+      expect(expr.evaluator(0), closeTo(6, 1e-10));
+    });
+
     test('implicit multiplication does not break function names', () {
       final expr = MathExpression.fromInput('sin(x) + cos(x)');
       expect(expr.isValid, isTrue);
@@ -671,6 +694,48 @@ void main() {
       final edge = sample('(x-0.1)^2*y=0');
       expect(
         edge.any((segment) => segment.every((point) => point['y'] == 0)),
+        isTrue,
+      );
+      for (final exponent in ['9007199254740992', '9223372036854775806']) {
+        final largeExponentEdge = sample('y^$exponent=0');
+        expect(
+          largeExponentEdge.any(
+            (segment) => segment.every((point) => point['y'] == 0),
+          ),
+          isTrue,
+          reason: exponent,
+        );
+      }
+      const narrowOverflow = '(2/(1+1e8*(x-0.12345)^2))^2e3';
+      final overflowEdge = sample('$narrowOverflow-$narrowOverflow+y=0');
+      expect(
+        overflowEdge.every(
+          (segment) =>
+              segment.any((point) => point['y'] != 0) ||
+              (segment.first['x']! - 0.12345) * (segment.last['x']! - 0.12345) >
+                  0,
+        ),
+        isTrue,
+      );
+      final boundedPower = sample('0*(x+(1-x))^1000000000+y=0');
+      expect(
+        boundedPower.any(
+          (segment) => segment.every((point) => point['y'] == 0),
+        ),
+        isTrue,
+      );
+      const intermediateOverflow =
+          '(1e308*(2/(1+1e8*(x-0.12345)^2))/1e308)^2.0';
+      final intermediateGap = sample(
+        '$intermediateOverflow-$intermediateOverflow+y=0',
+      );
+      expect(
+        intermediateGap.every(
+          (segment) =>
+              segment.any((point) => point['y'] != 0) ||
+              (segment.first['x']! - 0.12345) * (segment.last['x']! - 0.12345) >
+                  0,
+        ),
         isTrue,
       );
       final cancelledEdge = sample('x+y=x');

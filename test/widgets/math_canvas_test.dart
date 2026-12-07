@@ -468,6 +468,68 @@ void main() {
     },
   );
 
+  testWidgets('touching zero markers use merged formula parameters', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MathCanvas(key: key)),
+      ),
+    );
+    await tester.pump();
+    key.currentState!.setDisplaySettings(
+      showAxes: true,
+      showGrid: true,
+      showZeros: true,
+      showExtrema: false,
+    );
+
+    Future<List<(double, double, Color)>> zeros(FormulaEntry formula) async {
+      await key.currentState!.setFormulas([formula]);
+      await tester.pump();
+      return tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((widget) => widget.painter)
+          .whereType<GraphPainter>()
+          .single
+          .characteristicPoints;
+    }
+
+    final parsedOnly = await zeros(
+      FormulaEntry(
+        rawExpression: '(x-a)^2',
+        parsed: MathExpression.fromInput(
+          '(x-a)^2',
+          parameterValues: {'a': 5.123456},
+        ),
+      ),
+    );
+    expect(
+      parsedOnly.any((point) => (point.$1 - 5.123456).abs() < 1e-5),
+      isTrue,
+    );
+
+    final entryOverride = await zeros(
+      FormulaEntry(
+        rawExpression: '(x-a)^2',
+        parsed: MathExpression.fromInput(
+          '(x-a)^2',
+          parameterValues: {'a': 5.123456},
+        ),
+        parameterValues: {'a': 2.123456},
+      ),
+    );
+    expect(
+      entryOverride.any((point) => (point.$1 - 2.123456).abs() < 1e-5),
+      isTrue,
+    );
+    expect(
+      entryOverride.any((point) => (point.$1 - 5.123456).abs() < 1e-5),
+      isFalse,
+    );
+  });
+
   testWidgets('publishes initial and resized curve samples after layout', (
     tester,
   ) async {
@@ -600,6 +662,45 @@ void main() {
       expect(points.length, greaterThan(0));
     });
 
+    testWidgets('setFormulas samples current parameter values', (tester) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      Future<List<Map<String, double>>> sample(
+        String expression,
+        double value,
+      ) async {
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: expression,
+            parsed: MathExpression.fromInput(expression),
+            parameterValues: {'a': value},
+          ),
+        ]);
+        return key.currentState!.curvePoints;
+      }
+
+      for (final expression in ['a*x', 'a*x+y=0']) {
+        final atOne = await sample(expression, 1);
+        final atTwo = await sample(expression, 2);
+
+        expect(atOne, isNotEmpty);
+        expect(atTwo, isNotEmpty);
+        expect(atTwo, isNot(equals(atOne)), reason: expression);
+      }
+    });
+
     testWidgets('setFormulas with multiple formulas works', (tester) async {
       final key = GlobalKey<MathCanvasState>();
 
@@ -714,6 +815,77 @@ void main() {
       final xs = key.currentState!.curvePoints.map((point) => point['x']!);
       expect(xs, isNotEmpty);
       expect(xs.every((x) => x > -1 && x < 1), isTrue);
+    });
+
+    testWidgets('domain expressions use effective formula parameters', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await key.currentState!.setViewport(-5, -5, 5, 5);
+
+      Future<List<Map<String, double>>> sample({
+        required double parsedValue,
+        Map<String, double> overrides = const {},
+      }) async {
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: 'a*x',
+            parsed: MathExpression.fromInput(
+              'a*x',
+              parameterValues: {'a': parsedValue},
+            ),
+            parameterValues: overrides,
+            domainStartExpression: 'a',
+            domainEndExpression: 'a+1',
+          ),
+        ]);
+        return key.currentState!.curvePoints;
+      }
+
+      final parsedParameterPoints = await sample(parsedValue: 2);
+      expect(parsedParameterPoints, isNotEmpty);
+      expect(
+        parsedParameterPoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(2, 1e-10),
+      );
+
+      final overriddenPoints = await sample(
+        parsedValue: 2,
+        overrides: {'a': 3},
+      );
+      expect(overriddenPoints, isNotEmpty);
+      expect(
+        overriddenPoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(3, 1e-10),
+      );
+
+      await key.currentState!.setFormulas([
+        FormulaEntry(
+          rawExpression: 'x',
+          parsed: MathExpression.fromInput('x'),
+          parameterValues: {'b': 4},
+          domainStartExpression: 'b',
+          domainEndExpression: 'b+1',
+        ),
+      ]);
+      final domainOnlyOverridePoints = key.currentState!.curvePoints;
+      expect(domainOnlyOverridePoints, isNotEmpty);
+      expect(
+        domainOnlyOverridePoints.map((point) => point['x']!).reduce(math.min),
+        closeTo(4, 1e-10),
+      );
     });
 
     testWidgets('coordinate-dependent bounds do not plot curves', (

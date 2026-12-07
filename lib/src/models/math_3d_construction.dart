@@ -100,6 +100,11 @@ class ConstructionState {
     if (!_isFinitePoint(point)) {
       return _reject('无法放置无效坐标，请重新选择位置');
     }
+    if (tool == ConstructionTool.distance &&
+        _points.length == 1 &&
+        !_points.first.distanceTo(point).isFinite) {
+      return _reject('距离过大，无法表示，请重新选择终点');
+    }
     if (tool == ConstructionTool.vector &&
         _points.length == 1 &&
         !_isFiniteVector(point - _points.first)) {
@@ -145,7 +150,12 @@ class ConstructionState {
           ConstructionTool.circularSector,
         }.contains(tool) &&
         _points.length == 1 &&
-        !_representableRoundRadius(_points.first, point)) {
+        (!_representableRoundRadius(_points.first, point) ||
+            (const {
+                  ConstructionTool.sphere,
+                  ConstructionTool.sphereByRadius,
+                }.contains(tool) &&
+                !_finiteRoundRadiusSquared(_points.first, point)))) {
       return _reject('半径过大，无法表示圆或球，请重新选择半径点');
     }
     if (tool == ConstructionTool.conic &&
@@ -1263,7 +1273,12 @@ class ConstructionState {
           ConstructionTool.sphereByRadius,
           ConstructionTool.circle,
         }.contains(tool) &&
-        !_representableRoundRadius(start, point)) {
+        (!_representableRoundRadius(start, point) ||
+            (const {
+                  ConstructionTool.sphere,
+                  ConstructionTool.sphereByRadius,
+                }.contains(tool) &&
+                !_finiteRoundRadiusSquared(start, point)))) {
       _previewObject = Object3D.point(start, color: 0x60808080);
       return;
     }
@@ -3653,18 +3668,22 @@ class ConstructionState {
     return _reject('高度必须大于 0 且半径方向不能与高度方向平行，请重新选择顶部位置');
   }
 
-  // Radius-squared is used by conics and sphere operations. Check it and the
-  // coordinate bounds before creating either a committed object or a preview.
+  // Circle conics can scale their coefficients when radius-squared overflows;
+  // still check the radius and coordinate bounds before creating geometry.
   static bool _representableRoundRadius(Point3D center, Point3D point) {
     final radius = center.distanceTo(point);
     return radius.isFinite &&
-        (radius * radius).isFinite &&
         (center.x + radius).isFinite &&
         (center.x - radius).isFinite &&
         (center.y + radius).isFinite &&
         (center.y - radius).isFinite &&
         (center.z + radius).isFinite &&
         (center.z - radius).isFinite;
+  }
+
+  static bool _finiteRoundRadiusSquared(Point3D center, Point3D point) {
+    final radius = center.distanceTo(point);
+    return radius.isFinite && (radius * radius).isFinite;
   }
 
   static bool _isFinitePoint(Point3D point) =>

@@ -28,6 +28,73 @@ class MathDrawingDocument {
     if (name.trim().isEmpty) {
       throw const FormatException('Document name is missing.');
     }
+    final viewport = drawing.viewport2D;
+    if (!viewport.xMin.isFinite ||
+        !viewport.yMin.isFinite ||
+        !viewport.xMax.isFinite ||
+        !viewport.yMax.isFinite ||
+        viewport.xMin >= viewport.xMax ||
+        viewport.yMin >= viewport.yMax) {
+      throw const FormatException('2D viewport bounds are invalid.');
+    }
+    // Validate the IDs and references that will actually be written. The
+    // serializer assigns stable fallback IDs for older in-memory snapshots
+    // whose objects have missing or colliding IDs.
+    final view3D = _snapshotToJson(drawing)['view3D'] as Map<String, dynamic>;
+    final serializedObjects = view3D['objects'] as List<Map<String, dynamic>>;
+    final objects = drawing.scene3D;
+    final ids = serializedObjects
+        .map((object) => object['id'] as String)
+        .toSet();
+    final objectsById = {
+      for (var i = 0; i < objects.length; i++)
+        serializedObjects[i]['id'] as String: objects[i],
+    };
+    if (ids.length != objects.length ||
+        serializedObjects.any((object) => (object['id'] as String).isEmpty)) {
+      throw const FormatException(
+        '3D object IDs must be non-empty and unique.',
+      );
+    }
+    final serializedAttachments =
+        view3D['pointAttachments'] as List<Map<String, dynamic>>;
+    for (final attachment in serializedAttachments) {
+      final pointId = attachment['pointId'] as String;
+      final targetId = attachment['targetId'] as String;
+      if (!ids.contains(pointId) ||
+          !ids.contains(targetId) ||
+          objectsById[pointId]?.type != Object3DType.point) {
+        throw const FormatException(
+          'Point attachment references an unknown object ID.',
+        );
+      }
+    }
+    final serializedDependencies =
+        view3D['constructionDependencies'] as List<Map<String, dynamic>>;
+    for (final (index, dependency)
+        in drawing.constructionDependencies3D.indexed) {
+      final serializedDependency = serializedDependencies[index];
+      final objectId = serializedDependency['objectId'] as String;
+      final inputPoints =
+          serializedDependency['inputPoints'] as List<Map<String, dynamic>>;
+      final sourcePointIds =
+          serializedDependency['sourcePointIds'] as List<String?>;
+      if (!ids.contains(objectId) ||
+          !_dependencyMatchesObjectType(dependency, objectsById[objectId]) ||
+          dependency.polygonSides < 3 ||
+          dependency.polygonSides > 12 ||
+          inputPoints.length != sourcePointIds.length ||
+          sourcePointIds.any(
+            (id) =>
+                id != null &&
+                (!ids.contains(id) ||
+                    objectsById[id]?.type != Object3DType.point),
+          )) {
+        throw const FormatException(
+          'Construction dependency references an invalid object.',
+        );
+      }
+    }
   }
 
   Map<String, dynamic> toJson() {
@@ -151,7 +218,7 @@ String? _remapSceneFormulaReference(
       if (formulas[i].id == id) i,
   ];
   if (formulaIndexes.length < 2) {
-    return formulaIndexes.isEmpty ? id : uniqueIds[formulaIndexes.single];
+    return formulaIndexes.isEmpty ? null : uniqueIds[formulaIndexes.single];
   }
 
   final label = objects[objectIndex].label?.trim();
@@ -232,7 +299,7 @@ Map<String, dynamic> _snapshotToJsonWithIds(
           'hiddenPlot3D': _objectToJson(
             plot,
             hiddenPlotIdsByFormula[i]!,
-            formulaRowId: plot.formulaRowId == s.formulas[i].id
+            boundFormulaRowId: plot.formulaRowId == s.formulas[i].id
                 ? formulaIds[i]
                 : _remapFormulaReference(
                     s.formulas,
@@ -283,7 +350,7 @@ Map<String, dynamic> _snapshotToJsonWithIds(
         _objectToJson(
           s.scene3D[i],
           objectIds[i],
-          formulaRowId: _remapSceneFormulaReference(
+          boundFormulaRowId: _remapSceneFormulaReference(
             s.formulas,
             formulaIds,
             s.scene3D,
@@ -352,8 +419,39 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     return v;
   }
 
+  final rawFormulas = list(j['formulas'], 'formulas');
+  final rawView3D = obj(j['view3D'], 'view3D');
+  final rawSceneObjects = list(rawView3D['objects'], 'view3D.objects');
+  final usedObjectIds = <String>{
+    for (final object in rawSceneObjects)
+      if (object['id'] != null) _required<String>(object, 'id'),
+    for (final formula in rawFormulas)
+      if (formula['hiddenPlot3D'] != null)
+        _optional<String>(
+          obj(formula['hiddenPlot3D'], 'hiddenPlot3D'),
+          'id',
+          '',
+        ),
+  }..remove('');
+  final sceneObjectJson = [
+    for (final (index, object) in rawSceneObjects.indexed)
+      if (object['id'] == null)
+        {...object, 'id': _addUniqueFallback('object-$index', usedObjectIds)}
+      else
+        object,
+  ];
+  final hiddenPlotFallbackIds = <int, String>{};
+  for (final (index, formula) in rawFormulas.indexed) {
+    final rawPlot = formula['hiddenPlot3D'];
+    if (rawPlot != null && !obj(rawPlot, 'hiddenPlot3D').containsKey('id')) {
+      hiddenPlotFallbackIds[index] = _addUniqueFallback(
+        'hidden-plot-$index',
+        usedObjectIds,
+      );
+    }
+  }
   final formulas = [
-    for (final f in list(j['formulas'], 'formulas'))
+    for (final (index, f) in rawFormulas.indexed)
       FormulaEntry(
         id: _required<String>(f, 'id'),
         rawExpression: _required<String>(f, 'source'),
@@ -367,7 +465,10 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
         visible: _required<bool>(f, 'visible'),
         hiddenPlot3D: f['hiddenPlot3D'] == null
             ? null
-            : _objectFromJson(obj(f['hiddenPlot3D'], 'hiddenPlot3D'), ''),
+            : _objectFromJson(
+                obj(f['hiddenPlot3D'], 'hiddenPlot3D'),
+                hiddenPlotFallbackIds[index] ?? '',
+              ),
         domainStartExpression: _optional<String>(f, 'domainStart', ''),
         domainEndExpression: _optional<String>(f, 'domainEnd', ''),
         includeDomainStart: _optional<bool>(f, 'includeDomainStart', true),
@@ -424,7 +525,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
   if (viewport.xMin >= viewport.xMax || viewport.yMin >= viewport.yMax) {
     throw const FormatException('2D viewport bounds are invalid.');
   }
-  final v3 = obj(j['view3D'], 'view3D');
+  final v3 = rawView3D;
   final v2 = j['view2D'] == null
       ? const <String, dynamic>{}
       : obj(j['view2D'], 'view2D');
@@ -439,13 +540,19 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       .firstOrNull;
   if (projection == null) throw const FormatException('Unknown 3D projection.');
   final objects = [
-    for (final (index, object) in list(v3['objects'], 'view3D.objects').indexed)
-      _objectFromJson(object, 'object-$index'),
+    for (final (index, object) in sceneObjectJson.indexed)
+      _objectFromJson(object, 'object-$index', validFormulaRowIds: formulaIds),
   ];
-  final ids = objects.map((object) => object.documentId).toSet();
+  final sceneIds = objects.map((object) => object.documentId).toSet();
+  final allObjectIds = [
+    ...objects.map((object) => object.documentId),
+    for (final formula in formulas)
+      if (formula.hiddenPlot3D case final plot?) plot.documentId,
+  ];
+  final ids = allObjectIds.toSet();
   final objectsById = {for (final object in objects) object.documentId: object};
-  if (ids.length != objects.length ||
-      objects.any((object) => object.documentId.isEmpty)) {
+  if (ids.length != allObjectIds.length ||
+      allObjectIds.any((id) => id.isEmpty)) {
     throw const FormatException('3D object IDs must be non-empty and unique.');
   }
   final attachments = [
@@ -466,8 +573,8 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       _dependencyFromJson(dependency),
   ];
   for (final attachment in attachments) {
-    if (!ids.contains(attachment.pointId) ||
-        !ids.contains(attachment.targetId) ||
+    if (!sceneIds.contains(attachment.pointId) ||
+        !sceneIds.contains(attachment.targetId) ||
         objectsById[attachment.pointId]?.type != Object3DType.point) {
       throw const FormatException(
         'Point attachment references an unknown object ID.',
@@ -475,7 +582,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     }
   }
   for (final dependency in dependencies) {
-    if (!ids.contains(dependency.objectId) ||
+    if (!sceneIds.contains(dependency.objectId) ||
         !_dependencyMatchesObjectType(
           dependency,
           objectsById[dependency.objectId],
@@ -485,7 +592,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
         dependency.sourcePointIds.any(
           (id) =>
               id != null &&
-              (!ids.contains(id) ||
+              (!sceneIds.contains(id) ||
                   objectsById[id]?.type != Object3DType.point),
         )) {
       throw const FormatException(
@@ -679,13 +786,18 @@ ConstructionDependency _dependencyFromJson(Map<String, dynamic> json) {
 Map<String, dynamic> _objectToJson(
   Object3D o,
   String id, {
-  String? formulaRowId,
+  String? boundFormulaRowId,
 }) => {
   'id': id,
   'type': o.type.name,
-  if (formulaRowId != null) 'formulaRowId': formulaRowId,
+  if (boundFormulaRowId ?? o.formulaRowId ?? o.detachedFormulaRowId
+      case final rowId?)
+    'formulaRowId': rowId,
+  if (boundFormulaRowId == null &&
+      (o.formulaRowId != null || o.detachedFormulaRowId != null))
+    'formulaRowDetached': true,
   'color': o.color,
-  'opacity': o.opacity,
+  'opacity': _validatedOpacity(o.opacity),
   'edgeWidth': o.edgeWidth,
   'showEdges': o.showEdges,
   'visible': o.visible,
@@ -717,27 +829,47 @@ Map<String, dynamic> _objectToJson(
       'constant': o.conic!.constant,
     },
 };
-Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
+
+double _validatedOpacity(double opacity) {
+  if (!opacity.isFinite || opacity < 0 || opacity > 1) {
+    throw const FormatException('3D object opacity must be between 0 and 1.');
+  }
+  return opacity;
+}
+
+Object3D _objectFromJson(
+  Map<String, dynamic> j,
+  String fallbackId, {
+  Set<String>? validFormulaRowIds,
+}) {
   final type = Object3DType.values
       .where((e) => e.name == j['type'])
       .firstOrNull;
   if (type == null) throw const FormatException('Unsupported 3D object type.');
   final color = _required<int>(j, 'color'),
-      opacity = _num(j, 'opacity'),
+      opacity = _validatedOpacity(_num(j, 'opacity')),
       label = j['label'] as String?,
       edgeWidth = _num(j, 'edgeWidth');
   final showEdges = _required<bool>(j, 'showEdges');
+  final savedFormulaRowId = j['formulaRowId'] as String?;
   final rawVertices = j['vertices'];
   final rawIndices = j['indices'];
-  final emptyFormulaPlot =
-      j['formulaRowId'] is String &&
+  // A saved source ID still identifies sampled geometry when the row is gone.
+  // The marker prevents a later formula with the same ID from claiming it.
+  final detachedFormulaRow =
+      _optional<bool>(j, 'formulaRowDetached', false) ||
+      (validFormulaRowIds != null &&
+          !validFormulaRowIds.contains(savedFormulaRowId));
+  final formulaRowId = detachedFormulaRow ? null : savedFormulaRowId;
+  final detachedFormulaRowId = detachedFormulaRow ? savedFormulaRowId : null;
+  final incompleteFormulaGeometry =
+      savedFormulaRowId != null &&
       label != null &&
-      rawVertices is List &&
-      rawVertices.isEmpty &&
       rawIndices is List &&
       rawIndices.isEmpty;
   if (type == Object3DType.curve &&
-      (rawVertices is! List || (rawVertices.isEmpty && !emptyFormulaPlot))) {
+      (rawVertices is! List ||
+          (rawVertices.isEmpty && !incompleteFormulaGeometry))) {
     throw const FormatException(
       'Curve geometry must contain at least one point.',
     );
@@ -746,10 +878,7 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
       (rawVertices is! List ||
           rawIndices is! List ||
           ((rawVertices.length < 3 || rawIndices.length < 3) &&
-              !(type == Object3DType.surface &&
-                  j['formulaRowId'] is String &&
-                  label != null &&
-                  rawIndices.isEmpty)))) {
+              !(type == Object3DType.surface && incompleteFormulaGeometry)))) {
     throw const FormatException('Mesh geometry is missing required triangles.');
   }
   final vertices = (j['vertices'] as List? ?? const [])
@@ -791,7 +920,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
           : Object3D.point(point, color: color, opacity: opacity, label: label);
       return result.copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -811,7 +941,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -833,7 +964,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -851,7 +983,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -866,7 +999,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -883,7 +1017,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -898,7 +1033,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,
@@ -931,7 +1067,8 @@ Object3D _objectFromJson(Map<String, dynamic> j, String fallbackId) {
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
-        formulaRowId: j['formulaRowId'] as String?,
+        formulaRowId: formulaRowId,
+        detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
         transformOrigin: _required<bool>(j, 'transformOrigin'),
         edgeWidth: edgeWidth,

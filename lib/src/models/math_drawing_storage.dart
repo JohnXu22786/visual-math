@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'math_drawing_document.dart';
-export 'math_drawing_storage_error.dart';
+import 'math_drawing_storage_error.dart';
 import 'math_drawing_storage_native.dart'
     if (dart.library.js_interop) 'math_drawing_storage_web.dart'
     as backend;
+
+export 'math_drawing_storage_error.dart';
 
 /// App-private `.vm` document storage. Native platforms use files; web uses
 /// IndexedDB. The API keeps list, read, atomic write, and overwrite policy common.
@@ -43,7 +45,7 @@ class MathDrawingStorage {
   static Future<void> _ensureLegacyDocumentsMigrated() {
     final current = _migration;
     if (current != null) return current;
-    final migration = _migrateLegacyDocuments();
+    final migration = _migrateLegacyPreferences();
     _migration = migration;
     return migration.catchError((Object error, StackTrace stack) {
       _migration = null;
@@ -51,14 +53,35 @@ class MathDrawingStorage {
     });
   }
 
-  static Future<void> _migrateLegacyDocuments() async {
+  static Future<void> _migrateLegacyPreferences() async {
     final preferences = await SharedPreferences.getInstance();
-    final raw = preferences.getString(_legacyDocumentsKey);
-    if (raw == null) return;
-    final decoded = jsonDecode(raw);
+    await preferences.reload();
+    if (preferences.get(_legacyDocumentsKey) is! String) return;
+    await backend.withLegacyPreferencesLock(() async {
+      await preferences.reload();
+      await _migrateLegacyDocuments(preferences);
+    });
+  }
+
+  static Future<void> _migrateLegacyDocuments(
+    SharedPreferences preferences,
+  ) async {
+    final raw = preferences.get(_legacyDocumentsKey);
+    // Keep unexpected preference values intact for recovery.
+    if (raw is! String) return;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      // Keep the original index intact for recovery, but do not let it block
+      // access to documents already in the new store.
+      return;
+    }
     if (decoded is! Map<String, dynamic> ||
         decoded.values.any((value) => value is! String)) {
-      throw const FormatException('Saved drawing index is damaged.');
+      // Keep malformed legacy data available for recovery without preventing
+      // the new store from being used.
+      return;
     }
     final remaining = await backend.importLegacyDocuments(
       decoded.cast<String, String>(),
@@ -92,5 +115,58 @@ class MathDrawingStorage {
     if (!saved) {
       throw StateError('Migrated drawings but could not remove the old index.');
     }
+  }
+}
+
+/// File management that a host can implement alongside [MathDrawingStorage].
+abstract interface class MathDrawingFileManagement {
+  /// Moves the stored payload to an unused name. Returns false if missing.
+  Future<bool> rename(String name, String newName);
+
+  /// Copies the stored payload to an unused name. Returns false if missing.
+  Future<bool> copy(String name, String newName);
+
+  Future<void> delete(String name);
+}
+
+extension MathDrawingFileManagementLookup on MathDrawingStorage {
+  /// Returns the manager for the built-in store or an opted-in host store.
+  MathDrawingFileManagement? get fileManagement {
+    final storage = this;
+    if (storage case final MathDrawingFileManagement manager) return manager;
+    return storage.runtimeType == MathDrawingStorage
+        ? const _PlatformFileManagement()
+        : null;
+  }
+}
+
+class _PlatformFileManagement implements MathDrawingFileManagement {
+  const _PlatformFileManagement();
+
+  @override
+  Future<bool> rename(String name, String newName) =>
+      _transfer(name, newName, move: true);
+
+  @override
+  Future<bool> copy(String name, String newName) =>
+      _transfer(name, newName, move: false);
+
+  @override
+  Future<void> delete(String name) => const MathDrawingStorage().delete(name);
+
+  Future<bool> _transfer(
+    String name,
+    String newName, {
+    required bool move,
+  }) async {
+    if (newName.trim().isEmpty)
+      throw const FormatException('Document name is missing.');
+    await MathDrawingStorage._ensureLegacyDocumentsMigrated();
+    if (name == newName) {
+      final exists = await backend.loadDocumentSource(name) != null;
+      if (exists && !move) throw DuplicateDrawingException(newName);
+      return exists;
+    }
+    return backend.transferDocument(name, newName, move: move);
   }
 }

@@ -1,4 +1,5 @@
 import 'dart:math' as dart_math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -6,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
+import '../models/math_local_analysis.dart'
+    show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
 
 /// Callback types for canvas → parent communication.
@@ -52,6 +55,12 @@ class MathCanvas extends StatefulWidget {
   /// Whether mouse and trackpad gestures and wheel signals can navigate.
   final bool allowMouseGestures;
 
+  /// Numerical tangent and normal overlay for the selected explicit function.
+  final LocalDerivativeResult? localAnalysis;
+
+  /// Color used for the local analysis overlay.
+  final Color localAnalysisColor;
+
   /// Creates a Flutter-rendered 2D graph canvas.
   const MathCanvas({
     super.key,
@@ -62,6 +71,8 @@ class MathCanvas extends StatefulWidget {
     this.onError,
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
+    this.localAnalysis,
+    this.localAnalysisColor = Colors.deepOrange,
   });
 
   @override
@@ -79,6 +90,13 @@ class _FormulaCurve {
   const _FormulaCurve({required this.formula, this.polylines = const []});
 }
 
+class _GraphPoint {
+  final double x, y;
+  final Color color;
+  final String kind;
+  const _GraphPoint(this.x, this.y, this.color, this.kind);
+}
+
 /// The state class for [MathCanvas], exposing methods that can be
 /// called from the parent widget to control the canvas.
 class MathCanvasState extends State<MathCanvas> {
@@ -87,16 +105,19 @@ class MathCanvasState extends State<MathCanvas> {
   double _yMin = -10;
   double _xMax = 10;
   double _yMax = 10;
+  bool _showAxes = true;
+  bool _showGrid = true;
 
   // Formula state (multi-formula support)
   final List<_FormulaCurve> _formulaCurves = [];
+  final Set<String> _enabledFormulas = {};
+  final Set<String> _initializedFormulaKeys = {};
+  List<_GraphPoint> _characteristicPoints = [];
 
   // Gesture state
   Offset? _lastFocalPoint;
   double? _lastScale;
   bool _isReady = false;
-  bool _showAxes = true;
-  bool _showGrid = true;
   bool _showZeros = false;
   bool _showExtrema = false;
 
@@ -139,7 +160,9 @@ class MathCanvasState extends State<MathCanvas> {
             parsed: expr,
             color: formulaPalette[0],
             autoColor: true,
+            identity: 'initial:${widget.initialExpression}',
           );
+          _initializeNewFormulaSettings([formula]);
           _formulaCurves.add(
             _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
           );
@@ -149,7 +172,10 @@ class MathCanvasState extends State<MathCanvas> {
         }
       }
       if (!_isReady) {
-        setState(() => _isReady = true);
+        setState(() {
+          _characteristicPoints = _findCharacteristicPoints();
+          _isReady = true;
+        });
         widget.onReady?.call();
       }
     });
@@ -161,21 +187,57 @@ class MathCanvasState extends State<MathCanvas> {
 
   /// Set all formulas to plot (replaces any existing formulas).
   Future<void> setFormulas(List<FormulaEntry> newFormulas) async {
+    final formulas = _withStableFormulaIdentities(newFormulas);
     setState(() {
+      _initializeNewFormulaSettings(formulas);
       _formulaCurves
         ..clear()
         ..addAll(
-          newFormulas
+          formulas
               .where((formula) => formula.visible)
               .map(
                 (f) => _FormulaCurve(formula: f, polylines: _sampleCurve(f)),
               ),
         );
+      _characteristicPoints = _findCharacteristicPoints();
     });
     final allPoints = _formulaCurves
         .expand((fc) => fc.polylines.expand((pl) => pl))
         .toList();
     widget.onCoordinateUpdate?.call(allPoints);
+  }
+
+  List<FormulaEntry> _withStableFormulaIdentities(List<FormulaEntry> formulas) {
+    final occurrences = <String, int>{};
+    final identified = <FormulaEntry>[];
+    for (final formula in formulas) {
+      if (formula.identity != null) {
+        identified.add(formula);
+        continue;
+      }
+      final signature = '${formula.rawExpression}:${formula.color.toARGB32()}';
+      final occurrence = occurrences.update(
+        signature,
+        (count) => count + 1,
+        ifAbsent: () => 0,
+      );
+      identified.add(
+        formula.copyWith(identity: 'anonymous-formula:$signature:$occurrence'),
+      );
+    }
+    return identified;
+  }
+
+  void _initializeNewFormulaSettings(Iterable<FormulaEntry> formulas) {
+    const categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
+    for (final formula in formulas) {
+      final key = _formulaSettingsKey(formula);
+      if (_initializedFormulaKeys.add(key)) {
+        for (final category in categories) {
+          _enabledFormulas.add('$key:$category');
+        }
+      }
+    }
   }
 
   /// Backward-compat: set a single expression.
@@ -218,6 +280,7 @@ class MathCanvasState extends State<MathCanvas> {
           polylines: _sampleCurve(_formulaCurves[i].formula),
         );
       }
+      _characteristicPoints = _findCharacteristicPoints();
     });
     widget.onCoordinateUpdate?.call(curvePoints);
     _notifyViewportChange();
@@ -459,10 +522,14 @@ class MathCanvasState extends State<MathCanvas> {
           polylines: _sampleCurve(_formulaCurves[i].formula),
         );
       }
+      _characteristicPoints = _findCharacteristicPoints();
     });
     widget.onCoordinateUpdate?.call(curvePoints);
     _notifyViewportChange();
   }
+
+  /// Vertical center in math coordinates, independent of canvas dimensions.
+  double get viewportCenterY => _yMin + (_yMax - _yMin) / 2;
 
   /// Get the visible viewport bounds in math coordinates.
   (double xMin, double yMin, double xMax, double yMax) get viewport {
@@ -473,6 +540,12 @@ class MathCanvasState extends State<MathCanvas> {
   void _notifyViewportChange() {
     final (xMin, yMin, xMax, yMax) = viewport;
     widget.onViewportChange?.call(xMin, yMin, xMax, yMax);
+  }
+
+  /// Get visible graph bounds, including the aspect-ratio-adjusted y range.
+  (double xMin, double yMin, double xMax, double yMax) get visibleBounds {
+    final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
+    return (_xMin, effectiveYMin, _xMax, effectiveYMax);
   }
 
   /// Get all current curve points (from all formulas).
@@ -516,7 +589,7 @@ class MathCanvasState extends State<MathCanvas> {
     final result = <(double, double, Color)>[];
     for (final curve in _formulaCurves) {
       if (curve.formula.parsed?.type != MathExpressionType.explicit) continue;
-      final expression = curve.formula.parsed!;
+      final expression = _expressionWithCurrentParameters(curve.formula);
       final factors = MathExpressionParser.touchingRootFactors(
         expression.normalizedExpression,
         variables: {'x', ...expression.parameters},
@@ -524,7 +597,7 @@ class MathCanvasState extends State<MathCanvas> {
       final powerBases = <double Function(double)>[];
       for (final factor in factors) {
         final base = MathExpression.fromInput(factor)
-            .withParameters(curve.formula.parameterValues);
+            .withParameters(expression.parameterValues);
         if (base.isValid) powerBases.add(base.evaluator);
       }
       for (final points in curve.polylines) {
@@ -553,7 +626,7 @@ class MathCanvasState extends State<MathCanvas> {
                 y1.abs() <= y2.abs() &&
                 (y1.abs() < y0.abs() || y1.abs() < y2.abs())) {
               try {
-                final evaluate = curve.formula.parsed!.evaluator;
+                final evaluate = expression.evaluator;
                 var left = x0;
                 var right = p2['x']!;
                 for (var step = 0; step < 256; step++) {
@@ -660,6 +733,44 @@ class MathCanvasState extends State<MathCanvas> {
   /// which comfortably accommodates normal interaction.
   static const double _renderMarginScale = 1.0;
 
+  double _adjacentFloat(double value, {required bool upward}) {
+    if (!value.isFinite) return value;
+    if (value == 0) return upward ? double.minPositive : -double.minPositive;
+    final data = ByteData(8)..setFloat64(0, value, Endian.big);
+    var bits = data.getUint64(0, Endian.big);
+    if ((value > 0) == upward) {
+      bits++;
+    } else {
+      bits--;
+    }
+    data.setUint64(0, bits, Endian.big);
+    return data.getFloat64(0, Endian.big);
+  }
+
+  double _floatSpacing(double value) {
+    final absolute = value.abs();
+    final next = _adjacentFloat(absolute, upward: true);
+    return next.isFinite
+        ? next - absolute
+        : absolute - _adjacentFloat(absolute, upward: false);
+  }
+
+  Map<String, double> _currentParameterValues(FormulaEntry formula) => {
+    ...formula.parsed!.parameterValues,
+    ...formula.parameterValues,
+  };
+
+  MathExpression _expressionWithCurrentParameters(FormulaEntry formula) {
+    var parsed = formula.parsed!;
+    final parameterValues = _currentParameterValues(formula);
+    if (parsed.parameters.any(
+      (name) => parameterValues[name] != parsed.parameterValues[name],
+    )) {
+      parsed = parsed.withParameters(parameterValues);
+    }
+    return parsed;
+  }
+
   /// Sample a formula at the current viewport, optionally extending it by
   /// [_renderMarginScale] on each side for smooth drag rendering.
   ///
@@ -670,21 +781,39 @@ class MathCanvasState extends State<MathCanvas> {
     bool includePanMargin = true,
   }) {
     if (!formula.isValid) return [];
-    final parsed = formula.parsed!;
+    final parameterValues = _currentParameterValues(formula);
+    final parsed = _expressionWithCurrentParameters(formula);
     final marginScale = includePanMargin ? _renderMarginScale : 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
-    final domainStart = _resolveDomainValue(
-      formula.domainStartExpression,
-      formula.parameterValues,
-    );
-    final domainEnd = _resolveDomainValue(
-      formula.domainEndExpression,
-      formula.parameterValues,
-    );
-    if ((formula.domainStartExpression?.trim().isNotEmpty == true &&
+    final domainStartExpression =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.domainStartExpression
+        : (formula.domainMinExpression.isNotEmpty
+              ? formula.domainMinExpression
+              : null);
+    final domainEndExpression =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.domainEndExpression
+        : (formula.domainMaxExpression.isNotEmpty
+              ? formula.domainMaxExpression
+              : null);
+    final domainStart = domainStartExpression == null
+        ? formula.domainMin
+        : _resolveDomainValue(domainStartExpression, parameterValues);
+    final domainEnd = domainEndExpression == null
+        ? formula.domainMax
+        : _resolveDomainValue(domainEndExpression, parameterValues);
+    final includeDomainStart =
+        formula.domainStartExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainStart
+        : formula.includeDomainMin;
+    final includeDomainEnd =
+        formula.domainEndExpression?.trim().isNotEmpty == true
+        ? formula.includeDomainEnd
+        : formula.includeDomainMax;
+    if ((domainStartExpression?.trim().isNotEmpty == true &&
             domainStart == null) ||
-        (formula.domainEndExpression?.trim().isNotEmpty == true &&
-            domainEnd == null)) {
+        (domainEndExpression?.trim().isNotEmpty == true && domainEnd == null)) {
       return [];
     }
     var sampleMin = dart_math.max(
@@ -717,8 +846,8 @@ class MathCanvasState extends State<MathCanvas> {
                 segment,
                 domainStart: domainStart,
                 domainEnd: domainEnd,
-                includeStart: formula.includeDomainStart,
-                includeEnd: formula.includeDomainEnd,
+                includeStart: includeDomainStart,
+                includeEnd: includeDomainEnd,
               )
               case final clipped?)
             clipped,
@@ -747,11 +876,10 @@ class MathCanvasState extends State<MathCanvas> {
           for (final point in segment)
             if ((domainStart == null ||
                     point['x']! > domainStart ||
-                    (formula.includeDomainStart &&
-                        point['x'] == domainStart)) &&
+                    (includeDomainStart && point['x'] == domainStart)) &&
                 (domainEnd == null ||
                     point['x']! < domainEnd ||
-                    (formula.includeDomainEnd && point['x'] == domainEnd)))
+                    (includeDomainEnd && point['x'] == domainEnd)))
               point,
         ],
     ];
@@ -817,7 +945,32 @@ class MathCanvasState extends State<MathCanvas> {
       'x': x0 + dx * t,
       'y': first['y']! + (last['y']! - first['y']!) * t,
     };
-    return [interpolate(startT), interpolate(endT)];
+    final clipped = [interpolate(startT), interpolate(endT)];
+    for (final point in clipped) {
+      final x = point['x']!;
+      double? strictBoundary;
+      if (!includeStart && domainStart != null && x <= domainStart) {
+        strictBoundary = _adjacentFloat(domainStart, upward: true);
+      } else if (!includeEnd && domainEnd != null && x >= domainEnd) {
+        strictBoundary = _adjacentFloat(domainEnd, upward: false);
+      }
+      if (strictBoundary != null) {
+        if (!strictBoundary.isFinite ||
+            (domainStart != null && strictBoundary <= domainStart) ||
+            (domainEnd != null && strictBoundary >= domainEnd)) {
+          return null;
+        }
+        final t = (strictBoundary - x0) / dx;
+        if (t < 0 || t > 1) return null;
+        point['x'] = strictBoundary;
+        point['y'] = first['y']! + (last['y']! - first['y']!) * t;
+      }
+    }
+    if ((dx > 0 && clipped.first['x']! >= clipped.last['x']!) ||
+        (dx < 0 && clipped.first['x']! <= clipped.last['x']!)) {
+      return null;
+    }
+    return clipped;
   }
 
   double? _resolveDomainValue(String? source, Map<String, double> parameters) {
@@ -955,6 +1108,24 @@ class MathCanvasState extends State<MathCanvas> {
         polylines: _sampleCurve(_formulaCurves[i].formula),
       );
     }
+    _characteristicPoints = _findCharacteristicPoints();
+  }
+
+  Future<void> _handleViewSetting(String value) async {
+    switch (value) {
+      case 'axes':
+        setState(() => _showAxes = !_showAxes);
+        return;
+      case 'grid':
+        setState(() => _showGrid = !_showGrid);
+        return;
+      case 'standardView':
+        await resetView();
+        return;
+      case 'characteristicPoints':
+        await _openCharacteristicSettings();
+        return;
+    }
   }
 
   // Mouse wheel zoom
@@ -1000,6 +1171,681 @@ class MathCanvasState extends State<MathCanvas> {
   // Build
   // ==================================================================
 
+  /// Numeric markers currently displayed, exposed for focused widget tests.
+  List<(double x, double y, String kind, Color color)>
+  get characteristicPointsForTesting => [
+    for (final point in _characteristicPoints)
+      (point.x, point.y, point.kind, point.color),
+  ];
+
+  List<String> get formulaIdentitiesForTesting => [
+    for (final curve in _formulaCurves) _formulaSettingsKey(curve.formula),
+  ];
+
+  bool _valuesMatchForIntersection(
+    double firstY,
+    double secondY, {
+    double absoluteTolerance = 0,
+  }) {
+    final magnitude = dart_math.max(firstY.abs(), secondY.abs());
+    final tolerance = dart_math.max(
+      magnitude * 64 * 2.220446049250313e-16,
+      absoluteTolerance,
+    );
+    return (firstY - secondY).abs() <= tolerance;
+  }
+
+  double? _tangentXAxisRoot(
+    FormulaEntry formula,
+    double low,
+    double high, {
+    required bool minimum,
+  }) {
+    double valueAt(double x) {
+      try {
+        return formula.parsed!.evaluator(x);
+      } catch (_) {
+        return double.nan;
+      }
+    }
+
+    final midpoint = low / 2 + high / 2;
+    final firstValue = valueAt(low);
+    final middleValue = valueAt(midpoint);
+    final lastValue = valueAt(high);
+    final halfWidth = (high - low) / 2;
+    if (!firstValue.isFinite ||
+        !middleValue.isFinite ||
+        !lastValue.isFinite ||
+        halfWidth == 0) {
+      return null;
+    }
+    final curvature =
+        ((firstValue - 2 * middleValue + lastValue).abs() / halfWidth) /
+        halfWidth;
+    if (!curvature.isFinite) return null;
+    var left = low;
+    var right = high;
+    for (var iteration = 0; iteration < 80; iteration++) {
+      final firstThird = (2 * left + right) / 3;
+      final secondThird = (left + 2 * right) / 3;
+      final firstValue = valueAt(firstThird);
+      final secondValue = valueAt(secondThird);
+      if (!firstValue.isFinite || !secondValue.isFinite) return null;
+      if ((minimum && firstValue < secondValue) ||
+          (!minimum && firstValue > secondValue)) {
+        right = secondThird;
+      } else {
+        left = firstThird;
+      }
+    }
+    final rootX = (left + right) / 2;
+    final rootY = valueAt(rootX);
+    final xPrecision = _floatSpacing(rootX);
+    final zeroTolerance =
+        curvature * xPrecision * xPrecision * 256 +
+        rootY.abs() * 64 * 2.220446049250313e-16;
+    return rootY.isFinite &&
+            zeroTolerance.isFinite &&
+            rootY.abs() <= zeroTolerance
+        ? rootX
+        : null;
+  }
+
+  (double, double) _refineLocalExtremum(
+    FormulaEntry formula,
+    double low,
+    double high, {
+    required bool minimum,
+    required double fallbackX,
+    required double fallbackY,
+  }) {
+    double valueAt(double x) {
+      try {
+        return formula.parsed!.evaluator(x);
+      } catch (_) {
+        return double.nan;
+      }
+    }
+
+    var left = low;
+    var right = high;
+    for (var iteration = 0; iteration < 96; iteration++) {
+      final firstThird = left + (right - left) / 3;
+      final secondThird = right - (right - left) / 3;
+      if (firstThird == left || secondThird == right) break;
+      final firstValue = valueAt(firstThird);
+      final secondValue = valueAt(secondThird);
+      if (!firstValue.isFinite || !secondValue.isFinite) {
+        return (fallbackX, fallbackY);
+      }
+      if ((minimum && firstValue < secondValue) ||
+          (!minimum && firstValue > secondValue)) {
+        right = secondThird;
+      } else {
+        left = firstThird;
+      }
+    }
+    final x = left / 2 + right / 2;
+    final y = valueAt(x);
+    return x.isFinite && y.isFinite ? (x, y) : (fallbackX, fallbackY);
+  }
+
+  List<_GraphPoint> _findCharacteristicPoints() {
+    final found = <_GraphPoint>[];
+    const kinds = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
+    for (final curve in _formulaCurves) {
+      final formula = curve.formula;
+      final enabled = <String>{
+        for (final kind in kinds)
+          if (_enabledFormulas.contains(
+            '${_formulaSettingsKey(formula)}:$kind',
+          ))
+            kind,
+      };
+      for (final line in curve.polylines) {
+        for (var i = 1; i < line.length; i++) {
+          final a = line[i - 1], b = line[i];
+          final ax = a['x']!, ay = a['y']!, bx = b['x']!, by = b['y']!;
+          if (enabled.contains('X轴交点') &&
+              ((ay <= 0 && by >= 0) || (by <= 0 && ay >= 0)) &&
+              ay != by) {
+            final rootX = ax + (bx - ax) * (-ay) / (by - ay);
+            if (_includesDomainX(formula, rootX)) {
+              found.add(_GraphPoint(rootX, 0, formula.color, 'X轴交点'));
+            }
+          }
+          if (enabled.contains('X轴交点') &&
+              i < line.length - 1 &&
+              formula.parsed?.type == MathExpressionType.explicit) {
+            final cy = line[i + 1]['y']!;
+            final isMinimum = (by <= ay && by < cy) || (by < ay && by <= cy);
+            final isMaximum = (by >= ay && by > cy) || (by > ay && by >= cy);
+            if (isMinimum || isMaximum) {
+              final tangentX = _tangentXAxisRoot(
+                formula,
+                ax,
+                line[i + 1]['x']!,
+                minimum: isMinimum,
+              );
+              if (tangentX != null && _includesDomainX(formula, tangentX)) {
+                found.add(_GraphPoint(tangentX, 0, formula.color, 'X轴交点'));
+              }
+            }
+          }
+          if (enabled.contains('Y轴交点') &&
+              ((ax <= 0 && bx >= 0) || (bx <= 0 && ax >= 0)) &&
+              ax != bx) {
+            final rootY = ay + (by - ay) * (-ax) / (bx - ax);
+            if (_includesDomainX(formula, 0)) {
+              found.add(_GraphPoint(0, rootY, formula.color, 'Y轴交点'));
+            }
+          }
+          if (formula.parsed?.type == MathExpressionType.explicit &&
+              enabled.contains('极值点') &&
+              i < line.length - 1) {
+            final cy = line[i + 1]['y']!;
+            final isMinimum = (by <= ay && by < cy) || (by < ay && by <= cy);
+            final isMaximum = (by >= ay && by > cy) || (by > ay && by >= cy);
+            if ((isMinimum || isMaximum) && _includesDomainX(formula, bx)) {
+              final refined = _refineLocalExtremum(
+                formula,
+                ax,
+                line[i + 1]['x']!,
+                minimum: isMinimum,
+                fallbackX: bx,
+                fallbackY: by,
+              );
+              if (_includesDomainX(formula, refined.$1)) {
+                found.add(
+                  _GraphPoint(refined.$1, refined.$2, formula.color, '极值点'),
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+    final pairwiseFormulas = _formulaCurves
+        .where(
+          (curve) => _enabledFormulas.contains(
+            '${_formulaSettingsKey(curve.formula)}:图像交点',
+          ),
+        )
+        .map((curve) => _formulaSettingsKey(curve.formula))
+        .toSet();
+    bool hasUnresolvedDomain(FormulaEntry formula) =>
+        (formula.domainMinExpression.isNotEmpty && formula.domainMin == null) ||
+        (formula.domainMaxExpression.isNotEmpty && formula.domainMax == null);
+    bool hasInvalidDomain(FormulaEntry formula) =>
+        formula.domainMin != null &&
+        formula.domainMax != null &&
+        formula.domainMax! <= formula.domainMin!;
+    if (pairwiseFormulas.isNotEmpty) {
+      final explicit = _formulaCurves;
+      for (var a = 0; a < explicit.length; a++) {
+        for (var b = a + 1; b < explicit.length; b++) {
+          final firstEnabled = pairwiseFormulas.contains(
+            _formulaSettingsKey(explicit[a].formula),
+          );
+          final secondEnabled = pairwiseFormulas.contains(
+            _formulaSettingsKey(explicit[b].formula),
+          );
+          if (!firstEnabled && !secondEnabled) continue;
+          final intersectionColor = firstEnabled
+              ? explicit[a].formula.color
+              : explicit[b].formula.color;
+          if (hasUnresolvedDomain(explicit[a].formula) ||
+              hasUnresolvedDomain(explicit[b].formula) ||
+              hasInvalidDomain(explicit[a].formula) ||
+              hasInvalidDomain(explicit[b].formula)) {
+            continue;
+          }
+          if (explicit[a].formula.parsed?.type == MathExpressionType.explicit &&
+              explicit[b].formula.parsed?.type == MathExpressionType.explicit) {
+            final first = explicit[a].formula;
+            final second = explicit[b].formula;
+            final low = dart_math
+                .max(
+                  _xMin,
+                  dart_math.max(
+                    first.domainMin ?? _xMin,
+                    second.domainMin ?? _xMin,
+                  ),
+                )
+                .toDouble();
+            final high = dart_math
+                .min(
+                  _xMax,
+                  dart_math.min(
+                    first.domainMax ?? _xMax,
+                    second.domainMax ?? _xMax,
+                  ),
+                )
+                .toDouble();
+            if (high < low) continue;
+            if (high == low) {
+              if (_includesDomainX(first, low) &&
+                  _includesDomainX(second, low)) {
+                try {
+                  final firstY = first.parsed!.evaluator(low);
+                  final secondY = second.parsed!.evaluator(low);
+                  if (firstY.isFinite &&
+                      secondY.isFinite &&
+                      _valuesMatchForIntersection(firstY, secondY)) {
+                    found.add(
+                      _GraphPoint(
+                        low,
+                        (firstY + secondY) / 2,
+                        intersectionColor,
+                        '图像交点',
+                      ),
+                    );
+                  }
+                } catch (_) {}
+              }
+              continue;
+            }
+            double differenceAt(double x) {
+              try {
+                return first.parsed!.evaluator(x) - second.parsed!.evaluator(x);
+              } catch (_) {
+                return double.nan;
+              }
+            }
+
+            const samples = 500;
+            var previousX = low;
+            var previousDifference = differenceAt(low);
+            final sampledDifferences = <(double, double)>[
+              (low, previousDifference),
+            ];
+            for (var sample = 1; sample <= samples; sample++) {
+              final x = low + (high - low) * sample / samples;
+              final difference = differenceAt(x);
+              if (difference.isFinite &&
+                  previousDifference.isFinite &&
+                  ((previousDifference <= 0 && difference >= 0) ||
+                      (previousDifference >= 0 && difference <= 0)) &&
+                  difference != previousDifference) {
+                var left = previousX;
+                var right = x;
+                var leftDifference = previousDifference;
+                var rootValid = true;
+                if (previousDifference == 0) {
+                  right = left;
+                } else if (difference == 0) {
+                  left = right;
+                  leftDifference = difference;
+                }
+                for (var iteration = 0; iteration < 1024; iteration++) {
+                  if (left == right) break;
+                  final middle = left / 2 + right / 2;
+                  if (middle == left || middle == right) break;
+                  final middleDifference = differenceAt(middle);
+                  if (!middleDifference.isFinite) {
+                    rootValid = false;
+                    break;
+                  }
+                  if (middleDifference == 0) {
+                    left = middle;
+                    right = middle;
+                    break;
+                  }
+                  if ((leftDifference < 0 && middleDifference > 0) ||
+                      (leftDifference > 0 && middleDifference < 0)) {
+                    right = middle;
+                  } else {
+                    left = middle;
+                    leftDifference = middleDifference;
+                  }
+                }
+                final rootX = (left + right) / 2;
+                final rootSlope =
+                    (difference - previousDifference).abs() /
+                    (x - previousX).abs();
+                final rootSpacing = _floatSpacing(rootX);
+                final rootTolerance = rootSlope * rootSpacing * 4;
+                try {
+                  final firstY = first.parsed!.evaluator(rootX);
+                  final secondY = second.parsed!.evaluator(rootX);
+                  if (rootValid &&
+                      firstY.isFinite &&
+                      secondY.isFinite &&
+                      _valuesMatchForIntersection(
+                        firstY,
+                        secondY,
+                        absoluteTolerance: rootTolerance,
+                      ) &&
+                      _includesDomainX(first, rootX) &&
+                      _includesDomainX(second, rootX)) {
+                    found.add(
+                      _GraphPoint(
+                        rootX,
+                        (firstY + secondY) / 2,
+                        intersectionColor,
+                        '图像交点',
+                      ),
+                    );
+                  }
+                } catch (_) {}
+              }
+              previousDifference = difference;
+              sampledDifferences.add((x, difference));
+              previousX = x;
+            }
+            if (sampledDifferences.every(
+              (sample) => sample.$2.isFinite && sample.$2 == 0,
+            )) {
+              continue;
+            }
+            for (var i = 1; i < sampledDifferences.length - 1; i++) {
+              final before = sampledDifferences[i - 1];
+              final middle = sampledDifferences[i];
+              final after = sampledDifferences[i + 1];
+              if (!before.$2.isFinite ||
+                  !middle.$2.isFinite ||
+                  !after.$2.isFinite ||
+                  ((before.$2 <= 0 && middle.$2 >= 0) ||
+                      (before.$2 >= 0 && middle.$2 <= 0)) ||
+                  ((middle.$2 <= 0 && after.$2 >= 0) ||
+                      (middle.$2 >= 0 && after.$2 <= 0)) ||
+                  middle.$2.abs() > before.$2.abs() ||
+                  middle.$2.abs() > after.$2.abs())
+                continue;
+              var left = before.$1;
+              var right = after.$1;
+              for (var iteration = 0; iteration < 96; iteration++) {
+                final firstThird = left + (right - left) / 3;
+                final secondThird = right - (right - left) / 3;
+                if (firstThird == left || secondThird == right) break;
+                final firstValue = differenceAt(firstThird).abs();
+                final secondValue = differenceAt(secondThird).abs();
+                if (!firstValue.isFinite || !secondValue.isFinite) break;
+                if (firstValue < secondValue) {
+                  right = secondThird;
+                } else {
+                  left = firstThird;
+                }
+              }
+              final tangentX = (left + right) / 2;
+              final difference = differenceAt(tangentX);
+              try {
+                final firstY = first.parsed!.evaluator(tangentX);
+                final secondY = second.parsed!.evaluator(tangentX);
+                final tangentHalfWidth = (after.$1 - before.$1) / 2;
+                final differenceCurvature = tangentHalfWidth > 0
+                    ? ((before.$2 - 2 * middle.$2 + after.$2).abs() /
+                              tangentHalfWidth) /
+                          tangentHalfWidth
+                    : double.nan;
+                final xPrecision = _floatSpacing(tangentX);
+                final tangentTolerance = differenceCurvature.isFinite
+                    ? differenceCurvature * xPrecision * xPrecision * 256 +
+                          dart_math.max(firstY.abs(), secondY.abs()) *
+                              64 *
+                              2.220446049250313e-16
+                    : 0.0;
+                if (difference.isFinite &&
+                    firstY.isFinite &&
+                    secondY.isFinite &&
+                    tangentTolerance.isFinite &&
+                    difference.abs() <= tangentTolerance &&
+                    _includesDomainX(first, tangentX) &&
+                    _includesDomainX(second, tangentX)) {
+                  found.add(
+                    _GraphPoint(
+                      tangentX,
+                      (firstY + secondY) / 2,
+                      intersectionColor,
+                      '图像交点',
+                    ),
+                  );
+                }
+              } catch (_) {}
+            }
+            continue;
+          }
+          for (final lineA in explicit[a].polylines) {
+            for (final lineB in explicit[b].polylines) {
+              for (var i = 1; i < lineA.length; i++) {
+                final p = lineA[i - 1], q = lineA[i];
+                for (var j = 1; j < lineB.length; j++) {
+                  final r = lineB[j - 1], s = lineB[j];
+                  final x1 = p['x']!, y1 = p['y']!, x2 = q['x']!, y2 = q['y']!;
+                  final x3 = r['x']!, y3 = r['y']!, x4 = s['x']!, y4 = s['y']!;
+                  final firstCrossTerm = (x1 - x2) * (y3 - y4);
+                  final secondCrossTerm = (y1 - y2) * (x3 - x4);
+                  final denominator = firstCrossTerm - secondCrossTerm;
+                  final determinantScale = dart_math.max(
+                    firstCrossTerm.abs(),
+                    secondCrossTerm.abs(),
+                  );
+                  if (determinantScale == 0 ||
+                      denominator.abs() <=
+                          determinantScale * 64 * 2.220446049250313e-16) {
+                    continue;
+                  }
+                  final t =
+                      ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) /
+                      denominator;
+                  final u =
+                      -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) /
+                      denominator;
+                  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+                    final x = x1 + t * (x2 - x1);
+                    if (_includesDomainX(explicit[a].formula, x) &&
+                        _includesDomainX(explicit[b].formula, x)) {
+                      found.add(
+                        _GraphPoint(
+                          x,
+                          y1 + t * (y2 - y1),
+                          intersectionColor,
+                          '图像交点',
+                        ),
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    final bounds = _effectiveYBounds();
+    final unique = <_GraphPoint>[];
+    double coordinateTolerance(double value) => _floatSpacing(value);
+    for (final point in found) {
+      if (point.x < _xMin ||
+          point.x > _xMax ||
+          point.y < bounds.$1 ||
+          point.y > bounds.$2)
+        continue;
+      if (unique.any((other) {
+        if (other.kind != point.kind) return false;
+        final xTolerance = coordinateTolerance(
+          dart_math.max(other.x.abs(), point.x.abs()),
+        );
+        final yTolerance = coordinateTolerance(
+          dart_math.max(other.y.abs(), point.y.abs()),
+        );
+        return (other.x - point.x).abs() <= xTolerance &&
+            (other.y - point.y).abs() <= yTolerance;
+      }))
+        continue;
+      unique.add(point);
+    }
+    return unique;
+  }
+
+  String _formulaSettingsKey(FormulaEntry formula) =>
+      formula.identity ??
+      '${formula.rawExpression}:${formula.color.toARGB32()}';
+
+  bool _includesDomainX(FormulaEntry formula, double x) {
+    if (!formula.includeDomainMin &&
+        formula.domainMin != null &&
+        x <= formula.domainMin!)
+      return false;
+    if (!formula.includeDomainMax &&
+        formula.domainMax != null &&
+        x >= formula.domainMax!)
+      return false;
+    return true;
+  }
+
+  Future<void> _openCharacteristicSettings() async {
+    const categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('特征点显示'),
+          content: SizedBox(
+            width: 420,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Text('全部显示'),
+                ),
+                for (final category in categories)
+                  CheckboxListTile(
+                    dense: true,
+                    tristate: true,
+                    title: Text(category),
+                    value: _categoryAggregate(category),
+                    onChanged: (_) => refresh(() {
+                      _setCategoryForAll(
+                        category,
+                        _categoryAggregate(category) != true,
+                      );
+                      setState(
+                        () =>
+                            _characteristicPoints = _findCharacteristicPoints(),
+                      );
+                    }),
+                  ),
+                const Divider(),
+                for (final curve in _formulaCurves)
+                  ExpansionTile(
+                    key: PageStorageKey(_formulaSettingsKey(curve.formula)),
+                    initiallyExpanded: true,
+                    leading: CircleAvatar(
+                      radius: 8,
+                      backgroundColor: curve.formula.color,
+                    ),
+                    title: Text(curve.formula.rawExpression),
+                    children: [
+                      for (final category in categories)
+                        CheckboxListTile(
+                          dense: true,
+                          title: Text(category),
+                          value: _isCategoryEnabled(curve.formula, category),
+                          onChanged: (value) => refresh(() {
+                            _setFormulaCategory(
+                              curve.formula,
+                              category,
+                              value ?? false,
+                            );
+                            setState(
+                              () => _characteristicPoints =
+                                  _findCharacteristicPoints(),
+                            );
+                          }),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('完成'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool _isCategoryEnabled(FormulaEntry formula, String category) =>
+      _enabledFormulas.contains('${_formulaSettingsKey(formula)}:$category');
+
+  /// Toggle one plotted formula category in focused state-level widget tests.
+  void setFormulaCharacteristicForTesting(
+    String formulaIdentity,
+    String category,
+    bool enabled,
+  ) {
+    final curve = _formulaCurves.firstWhere(
+      (item) => _formulaSettingsKey(item.formula) == formulaIdentity,
+    );
+    setState(() {
+      _setFormulaCategory(curve.formula, category, enabled);
+      _characteristicPoints = _findCharacteristicPoints();
+    });
+  }
+
+  bool? _categoryAggregate(String category) {
+    if (_formulaCurves.isEmpty) return true;
+    final enabledCount = _formulaCurves
+        .where((curve) => _isCategoryEnabled(curve.formula, category))
+        .length;
+    if (enabledCount == 0) return false;
+    if (enabledCount == _formulaCurves.length) return true;
+    return null;
+  }
+
+  void _setFormulaCategory(
+    FormulaEntry formula,
+    String category,
+    bool enabled,
+  ) {
+    final key = '${_formulaSettingsKey(formula)}:$category';
+    if (enabled) {
+      _enabledFormulas.add(key);
+    } else {
+      _enabledFormulas.remove(key);
+    }
+  }
+
+  void _setCategoryForAll(String category, bool enabled) {
+    for (final curve in _formulaCurves) {
+      _setFormulaCategory(curve.formula, category, enabled);
+    }
+  }
+
+  void _inspectCharacteristicPoint(Offset position) {
+    final bounds = _effectiveYBounds();
+    for (final point in _characteristicPoints) {
+      final sx = (point.x - _xMin) / (_xMax - _xMin) * _canvasWidth;
+      final sy =
+          (bounds.$2 - point.y) / (bounds.$2 - bounds.$1) * _canvasHeight;
+      if ((Offset(sx, sy) - position).distance < 16) {
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(point.kind),
+            content: Text(
+              'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        );
+        break;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -1018,7 +1864,7 @@ class MathCanvasState extends State<MathCanvas> {
         _hasCanvasDimensions = true;
         if (dimensionsChanged && width > 0 && height > 0) {
           final aspect = width / height;
-          final yCenter = _yMin + (_yMax - _yMin) / 2;
+          final yCenter = viewportCenterY;
           final yRange = (_xMax - _xMin) / aspect;
           if (yCenter - yRange / 2 >= yCenter + yRange / 2) {
             final minimumRange = dart_math.max(
@@ -1063,6 +1909,8 @@ class MathCanvasState extends State<MathCanvas> {
               };
         return GestureDetector(
           supportedDevices: supportedDevices,
+          onTapUp: (details) =>
+              _inspectCharacteristicPoint(details.localPosition),
           onScaleStart: _onScaleStart,
           onScaleUpdate: _onScaleUpdate,
           onScaleEnd: _onScaleEnd,
@@ -1070,32 +1918,118 @@ class MathCanvasState extends State<MathCanvas> {
             onPointerSignal: widget.allowMouseGestures
                 ? _onPointerSignal
                 : null,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
-              child: CustomPaint(
-                painter: GraphPainter(
-                  xMin: _xMin,
-                  yMin: _yMin,
-                  xMax: _xMax,
-                  yMax: _yMax,
-                  curves: _buildCurvesList(),
-                  curveColors: _buildColorsList(),
-                  showAxes: _showAxes,
-                  showGrid: _showGrid,
-                  characteristicPoints: _buildCharacteristicPoints(),
-                  backgroundColor: cs.surface,
-                  gridColor: cs.outlineVariant.withValues(alpha: 0.5),
-                  axisColor: cs.onSurface,
-                  labelColor: cs.onSurfaceVariant,
+            child: Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    MathUiTokens.cornerRadius,
+                  ),
+                  child: CustomPaint(
+                    painter: GraphPainter(
+                      xMin: _xMin,
+                      yMin: _yMin,
+                      xMax: _xMax,
+                      yMax: _yMax,
+                      curves: _buildCurvesList(),
+                      curveColors: _buildColorsList(),
+                      showAxes: _showAxes,
+                      showGrid: _showGrid,
+                      characteristicPoints: _buildCharacteristicPoints(),
+                      localAnalysis: widget.localAnalysis,
+                      localAnalysisColor: widget.localAnalysisColor,
+                      backgroundColor: cs.surface,
+                      gridColor: cs.outlineVariant.withValues(alpha: 0.5),
+                      axisColor: cs.onSurface,
+                      labelColor: cs.onSurfaceVariant,
+                    ),
+                    size: Size(constraints.maxWidth, constraints.maxHeight),
+                  ),
                 ),
-                size: Size(constraints.maxWidth, constraints.maxHeight),
-              ),
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Material(
+                    color: cs.surface,
+                    elevation: 2,
+                    shape: const CircleBorder(),
+                    child: PopupMenuButton<String>(
+                      tooltip: '视图设置',
+                      icon: const Icon(Icons.settings, size: 21),
+                      onSelected: _handleViewSetting,
+                      constraints: const BoxConstraints(minWidth: 232),
+                      color: cs.surfaceContainerHigh,
+                      surfaceTintColor: Colors.transparent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: cs.outlineVariant.withValues(alpha: 0.35),
+                          width: 0.5,
+                        ),
+                      ),
+                      itemBuilder: (_) => [
+                        _viewToggle(
+                          value: 'axes',
+                          icon: Icons.straighten,
+                          label: '坐标轴',
+                          selected: _showAxes,
+                        ),
+                        _viewToggle(
+                          value: 'grid',
+                          icon: Icons.grid_on,
+                          label: '网格',
+                          selected: _showGrid,
+                        ),
+                        const PopupMenuItem(
+                          value: 'characteristicPoints',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.tune, size: 20),
+                            title: Text('特征点显示'),
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(
+                          value: 'standardView',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.home_outlined, size: 20),
+                            title: Text('标准视图'),
+                          ),
+                        ),
+                      ],
+                      style: IconButton.styleFrom(
+                        fixedSize: const Size(40, 40),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         );
       },
     );
   }
+
+  PopupMenuItem<String> _viewToggle({
+    required String value,
+    required IconData icon,
+    required String label,
+    required bool selected,
+  }) => PopupMenuItem(
+    value: value,
+    child: Row(
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 12),
+        Expanded(child: Text(label)),
+        if (selected) const Icon(Icons.check, size: 18),
+      ],
+    ),
+  );
 }
 
 /// Arrow direction for axis tips.
@@ -1145,6 +2079,8 @@ class GraphPainter extends CustomPainter {
   final bool showAxes;
   final bool showGrid;
   final List<(double, double, Color)> characteristicPoints;
+  final LocalDerivativeResult? localAnalysis;
+  final Color localAnalysisColor;
 
   final Color backgroundColor;
   final Color gridColor;
@@ -1161,6 +2097,8 @@ class GraphPainter extends CustomPainter {
     this.showAxes = true,
     this.showGrid = true,
     this.characteristicPoints = const [],
+    this.localAnalysis,
+    this.localAnalysisColor = Colors.deepOrange,
     this.backgroundColor = Colors.white,
     this.gridColor = const Color(0x80CCCCCC),
     this.axisColor = Colors.black87,
@@ -1178,10 +2116,11 @@ class GraphPainter extends CustomPainter {
       size.width,
       size.height,
     );
-    if (showGrid) _drawGrid(canvas, size, eYMin, eYMax);
+    if (showGrid) _drawGrid(canvas, size, eYMin, eYMax, showAxes: showAxes);
     if (showAxes) _drawAxes(canvas, size, eYMin, eYMax);
     _drawCurves(canvas, size, eYMin, eYMax);
     _drawCharacteristicPoints(canvas, size, eYMin, eYMax);
+    _drawLocalAnalysis(canvas, size, eYMin, eYMax);
   }
 
   @override
@@ -1198,7 +2137,9 @@ class GraphPainter extends CustomPainter {
         oldDelegate.curveColors != curveColors ||
         oldDelegate.showAxes != showAxes ||
         oldDelegate.showGrid != showGrid ||
-        oldDelegate.characteristicPoints != characteristicPoints;
+        oldDelegate.characteristicPoints != characteristicPoints ||
+        oldDelegate.localAnalysis != localAnalysis ||
+        oldDelegate.localAnalysisColor != localAnalysisColor;
   }
 
   // ==================================================================
@@ -1279,7 +2220,13 @@ class GraphPainter extends CustomPainter {
     return tick.isFinite ? tick : minimum;
   }
 
-  void _drawGrid(Canvas canvas, Size size, double eYMin, double eYMax) {
+  void _drawGrid(
+    Canvas canvas,
+    Size size,
+    double eYMin,
+    double eYMax, {
+    required bool showAxes,
+  }) {
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 0.5;
@@ -1562,6 +2509,146 @@ class GraphPainter extends CustomPainter {
   // ==================================================================
   // Curves
   // ==================================================================
+
+  void _drawLocalAnalysis(
+    Canvas canvas,
+    Size size,
+    double effectiveYMin,
+    double effectiveYMax,
+  ) {
+    final analysis = localAnalysis;
+    final y = analysis?.y;
+    if (analysis == null || y == null || !analysis.x.isFinite || !y.isFinite) {
+      return;
+    }
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    final linePaint = Paint()
+      ..color = localAnalysisColor.withValues(alpha: 0.8)
+      ..strokeWidth = 1.8;
+    final point = _mathToScreen(
+      analysis.x,
+      y,
+      size,
+      effectiveYMin,
+      effectiveYMax,
+    );
+    final vertical =
+        analysis.status == LocalDerivativeStatus.possibleVerticalTangent;
+    if (analysis.hasFiniteTangent) {
+      final slope = analysis.derivative!;
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        slope: slope,
+        intercept: y - slope * analysis.x,
+        paint: linePaint,
+      );
+      if (slope.abs() <= 1e-10) {
+        _drawLineInViewport(
+          canvas,
+          size,
+          effectiveYMin,
+          effectiveYMax,
+          verticalX: analysis.x,
+          paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+        );
+      } else {
+        final normalSlope = -1 / slope;
+        _drawLineInViewport(
+          canvas,
+          size,
+          effectiveYMin,
+          effectiveYMax,
+          slope: normalSlope,
+          intercept: y - normalSlope * analysis.x,
+          paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+        );
+      }
+    } else if (vertical) {
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        verticalX: analysis.x,
+        paint: linePaint,
+      );
+      _drawLineInViewport(
+        canvas,
+        size,
+        effectiveYMin,
+        effectiveYMax,
+        slope: 0,
+        intercept: y,
+        paint: linePaint..color = localAnalysisColor.withValues(alpha: 0.52),
+      );
+    }
+    canvas.drawCircle(point, 6, Paint()..color = backgroundColor);
+    canvas.drawCircle(point, 4, Paint()..color = localAnalysisColor);
+    canvas.restore();
+  }
+
+  void _drawLineInViewport(
+    Canvas canvas,
+    Size size,
+    double effectiveYMin,
+    double effectiveYMax, {
+    double? slope,
+    double? intercept,
+    double? verticalX,
+    required Paint paint,
+  }) {
+    final candidates = <(double, double)>[];
+    if (verticalX != null) {
+      if (verticalX >= xMin && verticalX <= xMax) {
+        candidates
+          ..add((verticalX, effectiveYMin))
+          ..add((verticalX, effectiveYMax));
+      }
+    } else if (slope != null &&
+        intercept != null &&
+        slope.isFinite &&
+        intercept.isFinite) {
+      void add(double x, double y) {
+        if (x.isFinite &&
+            y.isFinite &&
+            x >= xMin &&
+            x <= xMax &&
+            y >= effectiveYMin &&
+            y <= effectiveYMax) {
+          candidates.add((x, y));
+        }
+      }
+
+      if (slope.abs() > 1e-15) {
+        add((effectiveYMin - intercept) / slope, effectiveYMin);
+        add((effectiveYMax - intercept) / slope, effectiveYMax);
+      }
+      add(xMin, slope * xMin + intercept);
+      add(xMax, slope * xMax + intercept);
+    }
+    if (candidates.length < 2) return;
+    final first = candidates.first;
+    var second = candidates[1];
+    var farthest = -1.0;
+    for (final candidate in candidates.skip(1)) {
+      final distance =
+          dart_math.pow(candidate.$1 - first.$1, 2) +
+          dart_math.pow(candidate.$2 - first.$2, 2);
+      if (distance > farthest) {
+        farthest = distance.toDouble();
+        second = candidate;
+      }
+    }
+    canvas.drawLine(
+      _mathToScreen(first.$1, first.$2, size, effectiveYMin, effectiveYMax),
+      _mathToScreen(second.$1, second.$2, size, effectiveYMin, effectiveYMax),
+      paint,
+    );
+  }
 
   void _drawCharacteristicPoints(
     Canvas canvas,

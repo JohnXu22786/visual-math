@@ -324,8 +324,17 @@ class MathCanvas3D extends StatefulWidget {
   final On3DViewportChange? onViewportChange;
   final On3DObjectCreated? onObjectCreated;
   final On3DSceneChange? onSceneChanged;
+
+  /// Called with the current scene after a user interaction or scene update.
+  final ValueChanged<List<Object3D>>? onSceneUpdated;
   final On3DSelectionChange? onSelectionChanged;
   final On3DToolInstruction? onToolInstruction;
+
+  /// Objects to display when the canvas is first mounted.
+  final List<Object3D> initialObjects;
+
+  /// Camera state to use when the canvas is first mounted.
+  final Camera3D initialCamera;
   final ConstructionTool currentTool;
   final int polygonSides;
   final bool allowTouchGestures;
@@ -340,8 +349,11 @@ class MathCanvas3D extends StatefulWidget {
     this.onViewportChange,
     this.onObjectCreated,
     this.onSceneChanged,
+    this.onSceneUpdated,
     this.onSelectionChanged,
     this.onToolInstruction,
+    this.initialObjects = const [],
+    this.initialCamera = const Camera3D(),
     this.currentTool = ConstructionTool.move,
     this.polygonSides = 6,
     this.allowTouchGestures = true,
@@ -378,6 +390,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   double _cameraTheta = _defaultTheta;
   double _cameraPhi = _defaultPhi;
   Point3D _cameraTarget = Point3D.origin;
+  Camera3D _resetCamera = const Camera3D();
 
   // Visual state
   ProjectionType _projectionType = ProjectionType.parallel;
@@ -465,35 +478,37 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     final indexById = {
       for (var i = 0; i < _objects.length; i++) _objects[i].documentId: i,
     };
-    _pointAttachments
-      ..clear()
-      ..addEntries(
-        pointAttachments.map(
-          (relation) => MapEntry(
-            indexById[relation.pointId]!,
-            indexById[relation.targetId]!,
-          ),
-        ),
+    _pointAttachments.clear();
+    for (final relation in pointAttachments) {
+      final pointIndex = indexById[relation.pointId];
+      final targetIndex = indexById[relation.targetId];
+      if (pointIndex == null || targetIndex == null) continue;
+      _pointAttachments[pointIndex] = targetIndex;
+    }
+
+    _constructionDependencies.clear();
+    for (final dependency in constructionDependencies) {
+      final objectIndex = indexById[dependency.objectId];
+      if (objectIndex == null) continue;
+      final sourcePointIndices = <int?>[];
+      var hasMissingSource = false;
+      for (final id in dependency.sourcePointIds) {
+        final sourceIndex = id == null ? null : indexById[id];
+        if (id != null && sourceIndex == null) {
+          hasMissingSource = true;
+          break;
+        }
+        sourcePointIndices.add(sourceIndex);
+      }
+      if (hasMissingSource) continue;
+      _constructionDependencies[objectIndex] = _SolidSourceDependency(
+        tool: dependency.tool,
+        points: dependency.inputPoints,
+        sourcePointIndices: sourcePointIndices,
+        workingPlaneNormal: dependency.workingPlaneNormal,
+        polygonSides: dependency.polygonSides,
       );
-    _constructionDependencies
-      ..clear()
-      ..addEntries(
-        constructionDependencies.map(
-          (dependency) => MapEntry(
-            indexById[dependency.objectId]!,
-            _SolidSourceDependency(
-              tool: dependency.tool,
-              points: dependency.inputPoints,
-              sourcePointIndices: [
-                for (final id in dependency.sourcePointIds)
-                  id == null ? null : indexById[id],
-              ],
-              workingPlaneNormal: dependency.workingPlaneNormal,
-              polygonSides: dependency.polygonSides,
-            ),
-          ),
-        ),
-      );
+    }
   }
 
   // Construction state
@@ -531,6 +546,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _selectedObjectIndex == null ? null : _objects[_selectedObjectIndex!];
   PointDragMode get pointDragMode => _pointDragMode;
 
+  void _notifySceneChanged({bool includeSceneSnapshot = true}) {
+    widget.onSceneChanged?.call();
+    if (includeSceneSnapshot) {
+      widget.onSceneUpdated?.call(
+        List.unmodifiable(_objects.map((object) => object.immutableCopy())),
+      );
+    }
+  }
+
   void updateSelectedObjectStyle({
     int? color,
     double? edgeWidth,
@@ -546,7 +570,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       );
       _objectsVersion++;
     });
-    widget.onSceneChanged?.call();
+    _notifySceneChanged();
   }
 
   void deleteSelectedObject() {
@@ -679,7 +703,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         break;
     }
     if (tool == ConstructionTool.showHideLabels) {
-      widget.onSceneChanged?.call();
+      _notifySceneChanged(includeSceneSnapshot: false);
     }
   }
 
@@ -724,10 +748,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   /// Reset the camera to the default view.
   void resetView() {
     setState(() {
-      _cameraDistance = _defaultDistance;
-      _cameraTheta = _defaultTheta;
-      _cameraPhi = _defaultPhi;
-      _cameraTarget = Point3D.origin;
+      _cameraDistance = _resetCamera.distance;
+      _cameraTheta = _resetCamera.theta;
+      _cameraPhi = _resetCamera.phi;
+      _cameraTarget = _resetCamera.target;
     });
     widget.onViewportChange?.call();
   }
@@ -958,7 +982,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         ..addAll(objects);
       _objectsVersion++;
     });
-    if (notify && !_completingConstruction) widget.onSceneChanged?.call();
+    if (notify && !_completingConstruction) _notifySceneChanged();
     if (notify &&
         hadSelection &&
         _selectedObjectIndex == null &&
@@ -975,7 +999,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _objects[index] = _objects[index].copyWith(color: color);
       _objectsVersion++;
     });
-    if (notify) widget.onSceneChanged?.call();
+    if (notify) _notifySceneChanged();
   }
 
   /// Replace plotted objects while retaining constructed objects and their
@@ -1079,7 +1103,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         !identical(currentSelection, previousPoint ?? previousObject)) {
       widget.onSelectionChanged?.call(currentSelection);
     }
-    widget.onSceneChanged?.call();
+    _notifySceneChanged();
   }
 
   /// Clear all objects.
@@ -1105,7 +1129,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _objects.clear();
       _objectsVersion++;
     });
-    widget.onSceneChanged?.call();
+    _notifySceneChanged();
     if (hadSelection) widget.onSelectionChanged?.call(null);
   }
 
@@ -1129,7 +1153,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       );
       _objectsVersion++;
     });
-    widget.onSceneChanged?.call();
+    _notifySceneChanged();
   }
 
   /// Get the current construction state (null if no tool is active).
@@ -1175,7 +1199,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _constPlaneNormal = null;
       _constructionPreview = null;
     });
-    if (sceneRolledBack) widget.onSceneChanged?.call();
+    if (sceneRolledBack) _notifySceneChanged();
     if (notifyInstruction) {
       widget.onToolInstruction?.call(
         _construction?.currentInstruction ?? ToolInfo.all[tool]!.tooltip,
@@ -1187,6 +1211,26 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   @override
   void initState() {
     super.initState();
+    _objects.addAll(widget.initialObjects);
+    final camera = widget.initialCamera;
+    if (camera.distance.isFinite &&
+        camera.distance > 0 &&
+        camera.theta.isFinite &&
+        camera.phi.isFinite &&
+        camera.target.x.isFinite &&
+        camera.target.y.isFinite &&
+        camera.target.z.isFinite) {
+      _resetCamera = Camera3D(
+        target: camera.target,
+        distance: camera.distance.clamp(0.1, 1000).toDouble(),
+        theta: camera.theta,
+        phi: camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49),
+      );
+    }
+    _cameraTarget = _resetCamera.target;
+    _cameraDistance = _resetCamera.distance;
+    _cameraTheta = _resetCamera.theta;
+    _cameraPhi = _resetCamera.phi;
     // Initialize tool from widget, which also creates construction state
     _currentTool = widget.currentTool;
     if (ToolInfo.all[_currentTool]!.behavior == ToolBehavior.construction) {
@@ -1218,7 +1262,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       });
     } else if (widget.polygonSides != oldWidget.polygonSides &&
         widget.currentTool == ConstructionTool.regularPolygon) {
-      setTool(widget.currentTool, notifyInstruction: false);
+      _construction?.updatePolygonSides(widget.polygonSides);
+      if (_constGroundPos != null && _constructionPreviewPoint != null) {
+        _construction?.updatePreviewPoint(
+          _constructionPreviewPoint!,
+          workingPlaneNormal: _constPlaneNormal,
+        );
+      }
+      _constructionPreview = _construction?.previewObject;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           widget.onToolInstruction?.call(
@@ -2251,7 +2302,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     var sceneChanged = false;
     switch (tool) {
       case ConstructionTool.deleteObject:
-        _removeObjectAt(index);
+        _removeObjectAt(index, notify: false);
+        sceneChanged = true;
       case ConstructionTool.showHideObject:
         setState(() {
           _objects[index] = _objects[index].copyWith(
@@ -2285,14 +2337,19 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                 ?.showSnackBar(SnackBar(content: _error('这两个对象没有可显示的离散交点')));
           } else {
             for (final point in points) {
-              _appendCreatedObject(Object3D.point(point, color: 0xFFD81B60));
+              sceneChanged =
+                  _appendCreatedObject(
+                    Object3D.point(point, color: 0xFFD81B60),
+                    notify: false,
+                  ) ||
+                  sceneChanged;
             }
           }
           widget.onToolInstruction?.call(ToolInfo.all[tool]!.tooltip);
         }
       case ConstructionTool.tangentLine:
       case ConstructionTool.polarDiameter:
-        _performConicLineAction(
+        sceneChanged = _performConicLineAction(
           index,
           tangent: tool == ConstructionTool.tangentLine,
         );
@@ -2304,7 +2361,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           final first = _objects[_intersectionSourceIndex!];
           final intersection = _createIntersectionCurve(first, _objects[index]);
           _intersectionSourceIndex = null;
-          if (intersection != null) _appendCreatedObject(intersection);
+          if (intersection != null) {
+            sceneChanged = _appendCreatedObject(intersection, notify: false);
+          }
           widget.onToolInstruction?.call(ToolInfo.all[tool]!.tooltip);
         }
       case ConstructionTool.copyStyle:
@@ -2369,14 +2428,22 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         }
       case ConstructionTool.unfoldNet:
         final unfolded = _unfoldPolyhedron(_objects[index]);
-        if (unfolded != null) _appendCreatedObject(unfolded);
+        if (unfolded != null) {
+          sceneChanged = _appendCreatedObject(unfolded, notify: false);
+        }
       default:
         break;
     }
-    if (sceneChanged) widget.onSceneChanged?.call();
+    if (sceneChanged) {
+      _notifySceneChanged();
+    } else if (tool == ConstructionTool.copyStyle) {
+      // Preserve the legacy interaction callback without reporting a scene
+      // payload when style selection produces no geometry change.
+      _notifySceneChanged(includeSceneSnapshot: false);
+    }
   }
 
-  void _appendCreatedObject(Object3D object, {bool notify = true}) {
+  bool _appendCreatedObject(Object3D object, {bool notify = true}) {
     final toolName = ToolInfo.all[_currentTool]!.name;
     var number = 1;
     while (_objects.any((existing) => existing.label == '$toolName$number')) {
@@ -2387,16 +2454,18 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         : object;
     if (widget.onObjectCreated != null) {
       widget.onObjectCreated!(labelled);
+      return false;
     } else {
       setState(() {
         _objects.add(labelled);
         _objectsVersion++;
       });
-      if (notify) widget.onSceneChanged?.call();
+      if (notify) _notifySceneChanged();
+      return true;
     }
   }
 
-  void _performConicLineAction(int index, {required bool tangent}) {
+  bool _performConicLineAction(int index, {required bool tangent}) {
     final sourceIndex = _conicSourceIndex;
     final isPolarDiameter = _currentTool == ConstructionTool.polarDiameter;
     if (sourceIndex == null) {
@@ -2418,7 +2487,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               : '再点击圆锥曲线生成极线',
         );
       }
-      return;
+      return false;
     }
 
     final source = _objects[sourceIndex];
@@ -2451,10 +2520,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           : '请选择曲线平面内能确定有限极线的点';
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: _error(message)));
-    } else {
-      _appendCreatedObject(line);
+      widget.onToolInstruction?.call(ToolInfo.all[_currentTool]!.tooltip);
+      return false;
     }
+    final sceneChanged = _appendCreatedObject(line, notify: false);
     widget.onToolInstruction?.call(ToolInfo.all[_currentTool]!.tooltip);
+    return sceneChanged;
   }
 
   bool _pointInConicPlane(Conic3D conic, Point3D point) {
@@ -2867,30 +2938,88 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   List<Point3D> _createIntersectionPoints(Object3D first, Object3D second) {
     if (identical(first, second)) return const [];
 
-    ({Point3D origin, Vector3D direction, double minT, double maxT})? lineInfo(
-      Object3D object,
-    ) {
+    double directionMagnitude(Vector3D direction) {
+      final scale = dart_math.max(
+        direction.x.abs(),
+        dart_math.max(direction.y.abs(), direction.z.abs()),
+      );
+      if (scale == 0) return 0;
+      final x = direction.x / scale;
+      final y = direction.y / scale;
+      final z = direction.z / scale;
+      return scale * dart_math.sqrt(x * x + y * y + z * z);
+    }
+
+    ({
+      Point3D origin,
+      Vector3D direction,
+      double minT,
+      double maxT,
+      double parameterScale,
+    })?
+    lineInfo(Object3D object) {
       if (object.type != Object3DType.line &&
           object.type != Object3DType.vector)
         return null;
       final origin = object.type == Object3DType.vector
           ? object.point
           : object.pointA;
-      final direction = object.type == Object3DType.vector
+      var direction = object.type == Object3DType.vector
           ? object.vector
           : object.pointB - object.pointA;
+      var segmentMaxT = 1.0;
+      var parameterScale = 1.0;
+      if (object.type == Object3DType.line &&
+          (!direction.x.isFinite ||
+              !direction.y.isFinite ||
+              !direction.z.isFinite ||
+              !directionMagnitude(direction).isFinite)) {
+        // Halve before subtracting so opposite-sign finite endpoints do not
+        // overflow. Quarter the delta only when its magnitude would overflow.
+        direction = Vector3D(
+          object.pointB.x / 2 - object.pointA.x / 2,
+          object.pointB.y / 2 - object.pointA.y / 2,
+          object.pointB.z / 2 - object.pointA.z / 2,
+        );
+        segmentMaxT = 2;
+        parameterScale = 2;
+        if (!directionMagnitude(direction).isFinite) {
+          direction = Vector3D(
+            object.pointB.x / 4 - object.pointA.x / 4,
+            object.pointB.y / 4 - object.pointA.y / 4,
+            object.pointB.z / 4 - object.pointA.z / 4,
+          );
+          segmentMaxT = 4;
+          parameterScale = 4;
+        }
+      }
+      if (!origin.x.isFinite ||
+          !origin.y.isFinite ||
+          !origin.z.isFinite ||
+          !direction.x.isFinite ||
+          !direction.y.isFinite ||
+          !direction.z.isFinite) {
+        return null;
+      }
       if (direction.x == 0 && direction.y == 0 && direction.z == 0) {
         return null;
       }
       if (object.type == Object3DType.vector ||
           object.lineKind == Line3DKind.segment) {
-        return (origin: origin, direction: direction, minT: 0, maxT: 1);
+        return (
+          origin: origin,
+          direction: direction,
+          minT: 0,
+          maxT: segmentMaxT,
+          parameterScale: parameterScale,
+        );
       }
       return (
         origin: origin,
         direction: direction,
         minT: object.lineKind == Line3DKind.ray ? 0 : double.negativeInfinity,
         maxT: double.infinity,
+        parameterScale: parameterScale,
       );
     }
 
@@ -2916,22 +3045,62 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           .toDouble();
     }
 
+    double coordinateOnLine(double origin, double direction, double t) {
+      final product = direction * t;
+      final point = origin + product;
+      if (product.isFinite && point.isFinite) return point;
+      final scale = dart_math.max(origin.abs(), direction.abs());
+      if (scale == 0) return 0;
+      return scale * (origin / scale + (direction / scale) * t);
+    }
+
+    Point3D pointOnLine(
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
+      double t,
+    ) => Point3D(
+      coordinateOnLine(line.origin.x, line.direction.x, t),
+      coordinateOnLine(line.origin.y, line.direction.y, t),
+      coordinateOnLine(line.origin.z, line.direction.z, t),
+    );
+
     double finiteLineScale(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
     ) {
       if (!line.minT.isFinite || !line.maxT.isFinite) return 0;
-      final scale = (line.maxT - line.minT).abs() * line.direction.magnitude;
+      final scale =
+          (line.maxT - line.minT).abs() * directionMagnitude(line.direction);
       return scale.isFinite ? scale : 0;
     }
 
     bool inRange(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       double t,
     ) {
       if (!t.isFinite) return false;
-      final directionMagnitude = line.direction.magnitude;
-      if (!directionMagnitude.isFinite || directionMagnitude == 0) return false;
-      final point = line.origin + line.direction * t;
+      final magnitude = directionMagnitude(line.direction);
+      if (!magnitude.isFinite || magnitude == 0) return false;
+      final point = pointOnLine(line, t);
       if (![
         point.x,
         point.y,
@@ -2941,17 +3110,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       if (t < line.minT) {
         if (!line.minT.isFinite) return false;
-        final boundary = line.origin + line.direction * line.minT;
+        final boundary = pointOnLine(line, line.minT);
         if (point.distanceTo(boundary) >
-            intersectionTolerance(boundary, point, finiteLineScale(line))) {
+            intersectionTolerance(boundary, point, 0)) {
           return false;
         }
       }
       if (t > line.maxT) {
         if (!line.maxT.isFinite) return false;
-        final boundary = line.origin + line.direction * line.maxT;
+        final boundary = pointOnLine(line, line.maxT);
         if (point.distanceTo(boundary) >
-            intersectionTolerance(boundary, point, finiteLineScale(line))) {
+            intersectionTolerance(boundary, point, 0)) {
           return false;
         }
       }
@@ -3056,9 +3225,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> collinearLineIntersectionPoints(
-      ({Point3D origin, Vector3D direction, double minT, double maxT})
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
       firstLine,
-      ({Point3D origin, Vector3D direction, double minT, double maxT})
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
       secondLine,
     ) {
       final firstLengthSquared = firstLine.direction.dot(firstLine.direction);
@@ -3134,8 +3315,87 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           : const [];
     }
 
+    (BigInt, int) sumBinaryTerms(List<(BigInt, int)> terms) {
+      if (terms.isEmpty) return (BigInt.zero, 0);
+      final exponent = terms.map((p) => p.$2).reduce(dart_math.min);
+      var sum = BigInt.zero;
+      for (final (value, power) in terms) {
+        sum += value << (power - exponent);
+      }
+      return (sum, exponent);
+    }
+
+    (BigInt, int) binaryDouble(double value) {
+      final bytes = ByteData(8)..setFloat64(0, value);
+      final high = bytes.getUint32(0);
+      final low = bytes.getUint32(4);
+      final exponent = (high >> 20) & 0x7ff;
+      var significand = (BigInt.from(high & 0xfffff) << 32) | BigInt.from(low);
+      if (exponent != 0) significand |= BigInt.one << 52;
+      if ((high & 0x80000000) != 0) significand = -significand;
+      return (significand, exponent == 0 ? -1074 : exponent - 1075);
+    }
+
+    // Sum products of finite binary doubles without rounding away a small
+    // residual when much larger terms cancel.
+    (BigInt, int) sumProducts(List<(double, double)> terms) {
+      final products = <(BigInt, int)>[];
+      for (final (left, right) in terms) {
+        final (a, aExponent) = binaryDouble(left);
+        final (b, bExponent) = binaryDouble(right);
+        if (a != BigInt.zero && b != BigInt.zero) {
+          products.add((a * b, aExponent + bExponent));
+        }
+      }
+      return sumBinaryTerms(products);
+    }
+
+    double scaleByPowerOfTwo(double value, int power) {
+      // Split the scale so an intermediate power of two stays representable.
+      final firstPower = power.clamp(-1022, 1023);
+      return value *
+          dart_math.pow(2.0, firstPower) *
+          dart_math.pow(2.0, power - firstPower);
+    }
+
+    double ratio(BigInt value, BigInt divisor, int exponent) {
+      if (value == BigInt.zero) return 0;
+      final numerator = value.abs();
+      final denominator = divisor.abs();
+      final negative = value.isNegative != divisor.isNegative;
+      final estimate = numerator.bitLength - denominator.bitLength;
+      final belowEstimate = estimate >= 0
+          ? numerator < (denominator << estimate)
+          : (numerator << -estimate) < denominator;
+      final valueExponent = exponent + estimate - (belowEstimate ? 1 : 0);
+      if (valueExponent > 1023) {
+        return negative ? double.negativeInfinity : double.infinity;
+      }
+      if (valueExponent < -1075) return negative ? -0.0 : 0.0;
+
+      // Round the quotient once, to the nearest representable significand.
+      final quantum = dart_math.max(valueExponent - 52, -1074);
+      final shift = exponent - quantum;
+      final scaledNumerator = numerator << dart_math.max(shift, 0);
+      final scaledDenominator = denominator << dart_math.max(-shift, 0);
+      final quotient = scaledNumerator ~/ scaledDenominator;
+      final twiceRemainder = (scaledNumerator % scaledDenominator) << 1;
+      final roundUp =
+          twiceRemainder > scaledDenominator ||
+          twiceRemainder == scaledDenominator && quotient.isOdd;
+      final rounded = (roundUp ? quotient + BigInt.one : quotient).toDouble();
+      return scaleByPowerOfTwo(negative ? -rounded : rounded, quantum);
+    }
+
     Point3D? linePlaneIntersection(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D plane,
       Object3D lineObject,
     ) {
@@ -3144,36 +3404,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       // Keep the supplied binary coefficients exact while summing products:
       // normalization and rounded dot products can turn parallel into crossing
       // (or vice versa) when their components nearly cancel.
-      (BigInt, int) binary(double value) {
-        final bytes = ByteData(8)..setFloat64(0, value);
-        final high = bytes.getUint32(0);
-        final low = bytes.getUint32(4);
-        final exponent = (high >> 20) & 0x7ff;
-        var significand =
-            (BigInt.from(high & 0xfffff) << 32) | BigInt.from(low);
-        if (exponent != 0) significand |= BigInt.one << 52;
-        if ((high & 0x80000000) != 0) significand = -significand;
-        return (significand, exponent == 0 ? -1074 : exponent - 1075);
-      }
-
-      (BigInt, int) sumProducts(List<(double, double)> terms) {
-        final products = <(BigInt, int)>[];
-        for (final (left, right) in terms) {
-          final (a, aExponent) = binary(left);
-          final (b, bExponent) = binary(right);
-          if (a != BigInt.zero && b != BigInt.zero) {
-            products.add((a * b, aExponent + bExponent));
-          }
-        }
-        if (products.isEmpty) return (BigInt.zero, 0);
-        final exponent = products.map((p) => p.$2).reduce(dart_math.min);
-        var sum = BigInt.zero;
-        for (final (value, power) in products) {
-          sum += value << (power - exponent);
-        }
-        return (sum, exponent);
-      }
-
       final direction = line.direction;
       final origin = line.origin;
       if (![
@@ -3206,30 +3436,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         (-plane.planeB, origin.y),
         (-plane.planeC, origin.z),
       ]);
-      double ratio(BigInt value, BigInt divisor, int exponent) {
-        if (value == BigInt.zero) return 0;
-        final valueShift = dart_math.max(0, value.abs().bitLength - 53);
-        final divisorShift = dart_math.max(0, divisor.abs().bitLength - 53);
-        final fraction =
-            (value.abs() >> valueShift).toDouble() /
-            (divisor.abs() >> divisorShift).toDouble();
-        final sign = value.isNegative == divisor.isNegative ? 1 : -1;
-        final power = exponent + valueShift - divisorShift;
-        // Split the scale so a representable result does not overflow or
-        // underflow merely because an intermediate power of two does.
-        final firstPower = power.clamp(-1022, 1023);
-        return sign *
-            fraction *
-            dart_math.pow(2, firstPower) *
-            dart_math.pow(2, power - firstPower);
-      }
-
       final t = ratio(
         numerator,
         denominator,
         numeratorExponent - denominatorExponent,
       );
-      if (!inRange(line, t)) return null;
+      if (!inRange(line, t * line.parameterScale)) return null;
       if (lineObject.type == Object3DType.line) {
         final a = lineObject.pointA;
         final b = lineObject.pointB;
@@ -3252,64 +3464,345 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> lineSphereIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D sphere,
+      Object3D lineObject,
     ) {
-      final directionMagnitude = line.direction.magnitude;
-      if (!directionMagnitude.isFinite || directionMagnitude == 0) {
-        return const [];
-      }
-      final unitDirection = line.direction * (1 / directionMagnitude);
-      final offset = line.origin - sphere.sphereCenter;
-      final closestDistance = -offset.dot(unitDirection);
-      final closestPoint = line.origin + unitDirection * closestDistance;
-      final closestOffset = closestPoint - sphere.sphereCenter;
-      final radius = sphere.sphereRadius.abs();
-      final scale = dart_math.max(
-        radius,
-        dart_math.max(
-          closestOffset.x.abs(),
-          dart_math.max(closestOffset.y.abs(), closestOffset.z.abs()),
-        ),
+      final directionScale = dart_math.max(
+        line.direction.x.abs(),
+        dart_math.max(line.direction.y.abs(), line.direction.z.abs()),
       );
-      if (!scale.isFinite) return const [];
-      final scaledRadius = scale == 0 ? 0 : radius / scale;
-      final scaledClosestX = scale == 0 ? 0 : closestOffset.x / scale;
-      final scaledClosestY = scale == 0 ? 0 : closestOffset.y / scale;
-      final scaledClosestZ = scale == 0 ? 0 : closestOffset.z / scale;
-      final scaledRadiusSquared = scaledRadius * scaledRadius;
-      final scaledClosestDistanceSquared =
-          scaledClosestX * scaledClosestX +
-          scaledClosestY * scaledClosestY +
-          scaledClosestZ * scaledClosestZ;
-      final scaledChordSquared =
-          scaledRadiusSquared - scaledClosestDistanceSquared;
-      final tangentTolerance =
-          (scaledRadiusSquared + scaledClosestDistanceSquared) * 1e-12;
-      if (!scaledChordSquared.isFinite ||
-          scaledChordSquared < -tangentTolerance) {
+      final center = sphere.sphereCenter;
+      final radius = sphere.sphereRadius.abs();
+      if (!center.x.isFinite ||
+          !center.y.isFinite ||
+          !center.z.isFinite ||
+          !radius.isFinite) {
         return const [];
       }
-      final halfChord =
-          scale * dart_math.sqrt(dart_math.max(0, scaledChordSquared));
-      final candidates = <double>[closestDistance - halfChord];
-      if (halfChord > 0) candidates.add(closestDistance + halfChord);
-      final intersections = <Point3D>[];
-      for (final distance in candidates) {
-        final t = distance / directionMagnitude;
-        if (!inRange(line, t)) continue;
-        final intersection = line.origin + line.direction * t;
-        if (intersection.x.isFinite &&
-            intersection.y.isFinite &&
-            intersection.z.isFinite) {
-          intersections.add(intersection);
+
+      final origin = line.origin;
+      final end = lineObject.pointB;
+      final exactDirection = lineObject.type == Object3DType.line
+          ? [
+              [end.x, -origin.x],
+              [end.y, -origin.y],
+              [end.z, -origin.z],
+            ]
+          : [
+              [line.direction.x],
+              [line.direction.y],
+              [line.direction.z],
+            ];
+      final centerOffset = [
+        [center.x, -origin.x],
+        [center.y, -origin.y],
+        [center.z, -origin.z],
+      ];
+      (BigInt, int) squaredLength(List<List<double>> components) =>
+          sumProducts([
+            for (final terms in components)
+              for (final term in terms)
+                for (final other in terms) (term, other),
+          ]);
+      final (directionSquared, directionExponent) = squaredLength(
+        exactDirection,
+      );
+      final (offsetSquared, offsetExponent) = squaredLength(centerOffset);
+      final (radiusSignificand, radiusPower) = binaryDouble(radius);
+      final (centerProjection, projectionExponent) = sumProducts([
+        for (var i = 0; i < centerOffset.length; i++)
+          for (final offset in centerOffset[i])
+            for (final direction in exactDirection[i]) (offset, direction),
+      ]);
+
+      // Keep the quadratic discriminant exact. Normalizing the coordinates
+      // first can lose a small perpendicular offset or turn tangency into
+      // two crossings.
+      final scaledRadiusSquared =
+          radiusSignificand * radiusSignificand * directionSquared;
+      final scaledRadiusExponent = 2 * radiusPower + directionExponent;
+      final (chordNumerator, chordExponent) = sumBinaryTerms([
+        (scaledRadiusSquared, scaledRadiusExponent),
+        (-offsetSquared * directionSquared, offsetExponent + directionExponent),
+        (centerProjection * centerProjection, 2 * projectionExponent),
+      ]);
+      const tangentTolerance = 1e-12;
+      if (chordNumerator.isNegative) {
+        // Preserve tangency within the existing tolerance relative to the
+        // sum of squared radius and perpendicular distance. Express that
+        // tolerance as a fraction of radius² to compare the exact residual.
+        if (scaledRadiusSquared == BigInt.zero ||
+            ratio(
+                  -chordNumerator,
+                  scaledRadiusSquared,
+                  chordExponent - scaledRadiusExponent,
+                ) >
+                2 * tangentTolerance / (1 - tangentTolerance)) {
+          return const [];
         }
+      }
+      (BigInt, int) scaleCoordinate(double coordinate) {
+        final (value, exponent) = binaryDouble(coordinate);
+        return (value * directionSquared, exponent + directionExponent);
+      }
+
+      final originCoordinates = [origin.x, origin.y, origin.z];
+      final directionCoordinates = [
+        for (final terms in exactDirection)
+          sumProducts([for (final term in terms) (term, 1)]),
+      ];
+      // The projected point is origin + direction * dot(center-origin,
+      // direction)/|direction|². Keep its numerator intact until the chord
+      // offset has been added, so the large terms can cancel exactly.
+      final projected = <(BigInt, int)>[];
+      for (var i = 0; i < originCoordinates.length; i++) {
+        final (directionValue, directionPower) = directionCoordinates[i];
+        projected.add(
+          sumBinaryTerms([
+            scaleCoordinate(originCoordinates[i]),
+            (
+              directionValue * centerProjection,
+              directionPower + projectionExponent,
+            ),
+          ]),
+        );
+      }
+      bool isRoundedAxisTangency() {
+        // Preserve an ordinary decimal tangent when the single axis offset
+        // rounds to the radius. Several squared components can round away a
+        // genuine positive chord, so use the exact result in that case.
+        final centerCoordinates = [center.x, center.y, center.z];
+        var nonzeroComponents = 0;
+        for (var i = 0; i < projected.length; i++) {
+          final (projectedValue, projectedPower) = projected[i];
+          final (value, exponent) = sumBinaryTerms([
+            scaleCoordinate(centerCoordinates[i]),
+            (-projectedValue, projectedPower),
+          ]);
+          if (value == BigInt.zero) continue;
+          nonzeroComponents++;
+          if (nonzeroComponents > 1 ||
+              ratio(
+                    value,
+                    directionSquared,
+                    exponent - directionExponent,
+                  ).abs() !=
+                  radius) {
+            return false;
+          }
+        }
+        return nonzeroComponents == 1;
+      }
+
+      BigInt integerSquareRoot(BigInt value) {
+        var estimate = BigInt.one << ((value.bitLength + 1) ~/ 2);
+        while (true) {
+          final next = (estimate + value ~/ estimate) >> 1;
+          if (next >= estimate) return estimate;
+          estimate = next;
+        }
+      }
+
+      final isSecant = chordNumerator > BigInt.zero;
+      // The dominant coordinate orders points on the line without the
+      // cancellation of a parameter measured from a distant origin.
+      final axis = line.direction.x.abs() == directionScale
+          ? 0
+          : line.direction.y.abs() == directionScale
+          ? 1
+          : 2;
+      double coordinate(Point3D point) => [point.x, point.y, point.z][axis];
+      double component(Vector3D vector) => [vector.x, vector.y, vector.z][axis];
+
+      final directionSign = component(line.direction) > 0 ? 1 : -1;
+
+      Point3D? clipAtBoundary(
+        Point3D intersection,
+        (BigInt, int) candidateCoordinate,
+        int side,
+        Point3D boundaryBase,
+        Vector3D boundaryOffset,
+        int outsideSign,
+      ) {
+        final boundary = boundaryBase + boundaryOffset;
+        final value = coordinate(intersection);
+        final limit = coordinate(boundary);
+        final displayedOutside = outsideSign < 0
+            ? value < limit
+            : value > limit;
+        // Compare before rounding either the crossing or the vector end.
+        final (difference, _) = sumBinaryTerms([
+          candidateCoordinate,
+          scaleCoordinate(-coordinate(boundaryBase)),
+          scaleCoordinate(-component(boundaryOffset)),
+        ]);
+        final distanceToBoundary = boundary.distanceTo(intersection);
+        final closeToBoundary =
+            distanceToBoundary.isFinite &&
+            distanceToBoundary <=
+                dart_math.max(
+                  intersectionTolerance(boundary, intersection, radius),
+                  2 * double.minPositive,
+                );
+        if (!closeToBoundary) {
+          return displayedOutside || difference.sign == outsideSign
+              ? null
+              : intersection;
+        }
+
+        // Near an endpoint, rounding in the chord itself can change which
+        // side it falls on. Evaluate the sphere equation at the endpoint to
+        // tell whether it precedes, follows, or lies between the two roots.
+        final offsets = [
+          [boundaryBase.x, boundaryOffset.x, -center.x],
+          [boundaryBase.y, boundaryOffset.y, -center.y],
+          [boundaryBase.z, boundaryOffset.z, -center.z],
+        ];
+        final (sphereSide, _) = sumProducts([
+          (-radius, radius),
+          for (final offset in offsets)
+            for (final term in offset)
+              for (final other in offset) (term, other),
+        ]);
+        final (projection, _) = sumProducts([
+          for (var i = 0; i < offsets.length; i++)
+            for (final term in offsets[i])
+              for (final direction in exactDirection[i]) (term, direction),
+        ]);
+        if (sphereSide == BigInt.zero &&
+            (projection.sign == side || projection.sign == 0 || !isSecant)) {
+          return boundary;
+        }
+
+        final crossingSide = sphereSide <= BigInt.zero && isSecant
+            ? side * directionSign
+            : projection.sign == 0
+            ? difference.sign
+            : -projection.sign * directionSign;
+        if (crossingSide == outsideSign) return null;
+        return displayedOutside ? boundary : intersection;
+      }
+
+      Point3D pointFromCoordinates(List<(BigInt, int)> coordinates) {
+        final parts = [
+          for (final (value, exponent) in coordinates)
+            ratio(value, directionSquared, exponent - directionExponent),
+        ];
+        return Point3D(parts[0], parts[1], parts[2]);
+      }
+
+      (List<(BigInt, int)>, Point3D) reconstructCrossing(int side) {
+        if (!isSecant) return (projected, pointFromCoordinates(projected));
+        final exponentParity = chordExponent.isOdd ? 1 : 0;
+        final radicand = chordNumerator << exponentParity;
+        var extraBits = dart_math.max(0, 2 * 53 - radicand.bitLength ~/ 2);
+
+        List<(BigInt, int)> coordinatesAt(BigInt root, int exponent) {
+          final signedRoot = side < 0 ? -root : root;
+          return [
+            for (var i = 0; i < projected.length; i++)
+              sumBinaryTerms([
+                projected[i],
+                (
+                  directionCoordinates[i].$1 * signedRoot,
+                  directionCoordinates[i].$2 + exponent,
+                ),
+              ]),
+          ];
+        }
+
+        // An integer square root bounds the exact root between consecutive
+        // scaled integers. Refine until even coordinates with cancellation
+        // round to the same double at both bounds. A nonzero direction
+        // times an irrational root cannot land on a binary rounding tie.
+        while (true) {
+          final scaledRadicand = radicand << (2 * extraBits);
+          final root = integerSquareRoot(scaledRadicand);
+          final exponent = (chordExponent - exponentParity) ~/ 2 - extraBits;
+          final coordinates = coordinatesAt(root, exponent);
+          final point = pointFromCoordinates(coordinates);
+          if (root * root == scaledRadicand ||
+              point ==
+                  pointFromCoordinates(
+                    coordinatesAt(root + BigInt.one, exponent),
+                  )) {
+            return (coordinates, point);
+          }
+          extraBits += dart_math.max(extraBits, 53);
+        }
+      }
+
+      final intersections = <Point3D>[];
+      for (final side in [-1, if (isSecant) 1]) {
+        final (coordinates, intersection) = reconstructCrossing(side);
+        if (!intersection.x.isFinite ||
+            !intersection.y.isFinite ||
+            !intersection.z.isFinite) {
+          continue;
+        }
+        final aboveStart = line.minT.isFinite
+            ? clipAtBoundary(
+                intersection,
+                coordinates[axis],
+                side,
+                line.origin,
+                Vector3D.zero,
+                -directionSign,
+              )
+            : intersection;
+        if (aboveStart == null) continue;
+        final belowEnd = line.maxT.isFinite
+            ? clipAtBoundary(
+                intersection,
+                coordinates[axis],
+                side,
+                lineObject.type == Object3DType.vector
+                    ? line.origin
+                    : lineObject.pointB,
+                lineObject.type == Object3DType.vector
+                    ? line.direction
+                    : Vector3D.zero,
+                directionSign,
+              )
+            : intersection;
+        if (belowEnd == null) continue;
+        final clipped = belowEnd == intersection ? aboveStart : belowEnd;
+        if (!intersections.contains(clipped)) {
+          intersections.add(clipped);
+        }
+      }
+      // Clip both true roots first. An approximate tangent may straddle
+      // an endpoint even though only one crossing is on the segment.
+      if (intersections.length == 2 &&
+          ratio(
+                chordNumerator,
+                scaledRadiusSquared,
+                chordExponent - scaledRadiusExponent,
+              ) <=
+              tangentTolerance &&
+          isRoundedAxisTangency()) {
+        return [pointFromCoordinates(projected)];
       }
       return intersections;
     }
 
     List<Point3D> lineConicIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Conic3D conic,
     ) {
       final normal = _conicPlaneNormal(conic);
@@ -3559,7 +4052,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> lineMeshIntersections(
-      ({Point3D origin, Vector3D direction, double minT, double maxT}) line,
+      ({
+        Point3D origin,
+        Vector3D direction,
+        double minT,
+        double maxT,
+        double parameterScale,
+      })
+      line,
       Object3D mesh,
     ) {
       final intersections = <({Point3D point, double scale})>[];
@@ -3951,7 +4451,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       return point == null ? const [] : [point];
     }
     if (other.type == Object3DType.sphere) {
-      return lineSphereIntersections(line, other);
+      return lineSphereIntersections(
+        line,
+        other,
+        firstLine != null ? first : second,
+      );
     }
     if (other.type == Object3DType.surface ||
         other.type == Object3DType.polyhedron) {
@@ -4057,7 +4561,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         selectedIndex == null ? null : _objects[selectedIndex],
       );
     }
-    if (notify) widget.onSceneChanged?.call();
+    if (notify) _notifySceneChanged();
   }
 
   bool _wouldCreateAttachmentCycle(int pointIndex, int targetIndex) {
@@ -4525,7 +5029,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _constStartPoint = null;
         _constructionPreview = null;
       });
-      if (sceneRolledBack) widget.onSceneChanged?.call();
+      if (sceneRolledBack) _notifySceneChanged();
       return;
     }
     _multiTouch = false;
@@ -4694,7 +5198,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _pointEditPointer = null;
         _pointDragApplied = false;
       });
-      if (sceneChanged) widget.onSceneChanged?.call();
+      if (sceneChanged) _notifySceneChanged();
       widget.onViewportChange?.call();
     }
     if (event.pointer != _mousePointer) return;
@@ -4720,7 +5224,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _constStartPoint = null;
       _constructionPreview = null;
     });
-    if (sceneRolledBack) widget.onSceneChanged?.call();
+    if (sceneRolledBack) _notifySceneChanged();
     _onPointerUp(event);
   }
 
@@ -5738,7 +6242,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               widget.onSelectionChanged?.call(obj);
             }
           }
-          widget.onSceneChanged?.call();
+          _notifySceneChanged();
         }
         _construction = ConstructionState(
           tool: _currentTool,

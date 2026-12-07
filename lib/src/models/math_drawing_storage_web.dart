@@ -1,10 +1,27 @@
+import 'dart:js_interop';
+
 import 'package:idb_shim/idb_browser.dart';
+import 'package:web/web.dart' as web;
 
 import 'math_drawing_document.dart';
 import 'math_drawing_storage_error.dart';
 
 const _databaseName = 'visual_math_documents';
 const _storeName = 'drawings';
+
+@JS('navigator.locks')
+external web.LockManager? get _locks;
+
+Future<void> withLegacyPreferencesLock(Future<void> Function() migrate) async {
+  final locks = _locks;
+  if (locks == null) return migrate();
+  await locks
+      .request(
+        'visual-math-legacy-drawing-preferences',
+        ((web.Lock _) => migrate().then<JSAny?>((_) => null).toJS).toJS,
+      )
+      .toDart;
+}
 
 Future<Database> _open() => idbFactoryBrowser.open(
   _databaseName,
@@ -83,6 +100,30 @@ Future<void> deleteDocument(String name) async {
     final transaction = database.transaction(_storeName, idbModeReadWrite);
     await transaction.objectStore(_storeName).delete(name);
     await transaction.completed;
+  } finally {
+    database.close();
+  }
+}
+
+Future<bool> transferDocument(
+  String name,
+  String newName, {
+  required bool move,
+}) async {
+  final database = await _open();
+  try {
+    final transaction = database.transaction(_storeName, idbModeReadWrite);
+    final store = transaction.objectStore(_storeName);
+    final source = await store.getObject(name);
+    if (source == null || await store.getObject(newName) != null) {
+      await transaction.completed;
+      if (source == null) return false;
+      throw DuplicateDrawingException(newName);
+    }
+    await store.put(source, newName);
+    if (move) await store.delete(name);
+    await transaction.completed;
+    return true;
   } finally {
     database.close();
   }
