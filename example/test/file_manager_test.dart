@@ -218,6 +218,77 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final labels in [
+    (
+      language: 'en',
+      settings: 'Settings',
+      examples: 'Developer examples',
+      search: 'Search drawings',
+      create: 'New drawing',
+      save: 'Save drawing',
+      exitTitle: 'Unsaved changes',
+      discard: 'Discard',
+    ),
+    (
+      language: 'zh',
+      settings: '设置',
+      examples: '开发者示例',
+      search: '搜索绘图',
+      create: '新建绘图',
+      save: '保存绘图',
+      exitTitle: '有未保存的更改',
+      discard: '放弃',
+    ),
+  ]) {
+    testWidgets('Developer Files honors ${labels.language} display language', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': labels.language,
+        'math_drawing_mathematical_input': false,
+      });
+      setScreen(tester, const Size(390, 844));
+      final storage = MemoryDrawings()
+        ..items['Existing'] = document('Existing');
+      await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text(labels.settings),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text(labels.examples));
+      await tester.tap(find.text(labels.examples));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Files'));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<SearchBar>(find.byType(SearchBar)).hintText,
+        labels.search,
+      );
+      await tester.tap(find.byTooltip(labels.create));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip(labels.save), findsOneWidget);
+
+      final drawing = tester.widget<MathDrawingPage>(
+        find.byType(MathDrawingPage),
+      );
+      drawing.controller!.setFormulas(const [
+        FormulaEntry(rawExpression: 'x+1'),
+      ]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text(labels.exitTitle), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, labels.discard));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchBar), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  }
+
   testWidgets('production Files shares saved documents and guards dirty Back', (
     tester,
   ) async {

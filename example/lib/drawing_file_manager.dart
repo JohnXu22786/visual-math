@@ -1,14 +1,22 @@
 part of 'main.dart';
 
 class FilesPage extends StatelessWidget {
-  const FilesPage({super.key, required this.documentStorage});
+  const FilesPage({
+    super.key,
+    required this.documentStorage,
+    this.isEnglish = false,
+  });
 
   final MathDrawingStorage documentStorage;
+  final bool isEnglish;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Files')),
-    body: _DrawingFileManager(documentStorage: documentStorage),
+    body: _DrawingFileManager(
+      documentStorage: documentStorage,
+      isEnglish: isEnglish,
+    ),
   );
 }
 

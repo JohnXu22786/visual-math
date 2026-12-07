@@ -412,9 +412,11 @@ class ExampleMenu extends StatelessWidget {
   const ExampleMenu({
     super.key,
     this.documentStorage = const MathDrawingStorage(),
+    this.isEnglish = false,
   });
 
   final MathDrawingStorage documentStorage;
+  final bool isEnglish;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -425,7 +427,10 @@ class ExampleMenu extends StatelessWidget {
         _ExampleLink(
           title: 'Files',
           subtitle: 'Open a saved drawing.',
-          page: FilesPage(documentStorage: documentStorage),
+          page: FilesPage(
+            documentStorage: documentStorage,
+            isEnglish: isEnglish,
+          ),
         ),
         _ExampleLink(
           title: 'Standalone 2D canvas',
