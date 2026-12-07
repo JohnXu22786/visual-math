@@ -417,6 +417,113 @@ void main() {
     },
   );
 
+  test(
+    'renames a drawing without changing its payload or replacing a target',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'visual-math-rename-',
+      );
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(channel, null);
+        await directory.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({});
+      const storage = MathDrawingStorage();
+      final drawing = MathDrawingSnapshot(
+        formulas: const [FormulaEntry(rawExpression: 'x^2')],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      );
+      await storage.save(
+        MathDrawingDocument(
+          name: 'Source',
+          drawing: drawing,
+          extensions: const {'source': true},
+        ),
+      );
+      await storage.save(
+        MathDrawingDocument(name: 'Existing', drawing: drawing),
+      );
+      await expectLater(
+        storage.fileManagement!.rename('Source', 'Existing'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Source'))?.extensions, {'source': true});
+      expect((await storage.load('Existing'))?.extensions, isEmpty);
+      final sourceFile = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .singleWhere(
+            (f) =>
+                f.path.endsWith('.vm') &&
+                f.readAsStringSync().contains('Source'),
+          );
+      final source = sourceFile.readAsStringSync().replaceFirst(
+        '{',
+        '{"opaque":900719925474099312345,',
+      );
+      await sourceFile.writeAsString(source);
+
+      expect(await storage.fileManagement!.copy('Source', 'Copied'), isTrue);
+      await expectLater(
+        storage.fileManagement!.copy('Source', 'Copied'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Copied'))?.name, 'Copied');
+      expect(await storage.listNames(), ['Copied', 'Existing', 'Source']);
+      final copiedPayloads = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .where(
+            (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+          );
+      expect(copiedPayloads, hasLength(2));
+
+      final copy = copiedPayloads.singleWhere(
+        (file) => File('${file.path}.name').readAsStringSync() == 'Copied',
+      );
+      await Directory('${copy.path}.reserve').create();
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+      final lock = File('${copy.path}.reserve.lock');
+      await lock.delete();
+      await Directory(lock.path).create();
+      await copy.writeAsString(source);
+      await File('${copy.path}.name').writeAsString('Copied');
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+
+      expect(await storage.fileManagement!.rename('Source', 'Renamed'), isTrue);
+      expect(
+        await storage.fileManagement!.rename('Source', 'Another'),
+        isFalse,
+      );
+      expect(await storage.listNames(), ['Existing', 'Renamed']);
+      final renamed = await storage.load('Renamed');
+      expect(renamed?.name, 'Renamed');
+      expect(renamed?.extensions, {'source': true});
+      expect(renamed?.drawing.formulas.single.rawExpression, 'x^2');
+      expect(
+        Directory('${directory.path}/visual_math')
+            .listSync()
+            .whereType<File>()
+            .any(
+              (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+            ),
+        isTrue,
+      );
+    },
+  );
+
   test('rejects blank document names before touching storage', () async {
     final directory = await Directory.systemTemp.createTemp(
       'visual-math-invalid-name-',

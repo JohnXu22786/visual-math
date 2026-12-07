@@ -2,6 +2,7 @@ part of 'main.dart';
 
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
+    required this.documentStorage,
     required this.isEnglish,
     required this.isActive,
     required this.themeMode,
@@ -11,6 +12,7 @@ class _SettingsDestination extends StatefulWidget {
     required this.onMathematicalModeChanged,
   });
 
+  final MathDrawingStorage documentStorage;
   final bool isEnglish;
   final bool isActive;
   final ThemeMode themeMode;
@@ -143,7 +145,10 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const ExampleMenu()),
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ExampleMenu(documentStorage: widget.documentStorage),
+                  ),
                 ),
               ),
               const Divider(height: 1),

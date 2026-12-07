@@ -1,0 +1,733 @@
+part of 'main.dart';
+
+class FilesPage extends StatelessWidget {
+  const FilesPage({super.key, required this.documentStorage});
+
+  final MathDrawingStorage documentStorage;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Files')),
+    body: _DrawingFileManager(documentStorage: documentStorage),
+  );
+}
+
+class _DrawingFileManager extends StatefulWidget {
+  const _DrawingFileManager({
+    required this.documentStorage,
+    this.isActive = true,
+    this.isEnglish = false,
+    this.mathematicalMode,
+    this.onMathematicalModeChanged,
+  });
+
+  final MathDrawingStorage documentStorage;
+  final bool isActive;
+  final bool isEnglish;
+  final bool? mathematicalMode;
+  final ValueChanged<bool>? onMathematicalModeChanged;
+
+  @override
+  State<_DrawingFileManager> createState() => _DrawingFileManagerState();
+}
+
+class _DrawingFileManagerState extends State<_DrawingFileManager> {
+  Future<List<String>>? _names;
+  bool _busy = false;
+  bool _grid = false;
+  bool _descending = false;
+  bool _selecting = false;
+  String _query = '';
+  final _searchFocus = FocusNode();
+  final Set<String> _selectedNames = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isActive) _refresh();
+  }
+
+  @override
+  void didUpdateWidget(_DrawingFileManager oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.isActive) _searchFocus.unfocus();
+    if (oldWidget.documentStorage != widget.documentStorage) {
+      _names = null;
+      _clearSelection();
+    }
+    if (widget.isActive && (!oldWidget.isActive || _names == null)) {
+      _refresh();
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void _refresh() {
+    late final Future<List<String>> request;
+    request = Future.sync(widget.documentStorage.listNames).then((items) {
+      if (identical(_names, request) && _selectedNames.isNotEmpty) {
+        _selectedNames.retainAll(items.toSet());
+      }
+      return items;
+    });
+    _names = request;
+    // Retry can fail before FutureBuilder subscribes on the next frame.
+    request.ignore();
+  }
+
+  String _text(String chinese, String english) =>
+      widget.isEnglish ? english : chinese;
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _open([String? name]) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    FocusScope.of(context).unfocus();
+    try {
+      final storage = widget.documentStorage;
+      final document = name == null ? null : await storage.load(name);
+      if (!mounted || !widget.isActive || storage != widget.documentStorage) {
+        return;
+      }
+      if (name != null && document == null) {
+        _showError(
+          _text(
+            '找不到此绘图文件。请选择其他绘图。',
+            'This drawing could not be found. Select another drawing.',
+          ),
+        );
+        return;
+      }
+      final controller = MathDrawingController();
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => MathDrawingPage(
+            controller: controller,
+            initialDocument: document,
+            documentStorage: storage,
+            initialMathematicalMode: widget.mathematicalMode,
+            onMathematicalModeChanged: widget.onMathematicalModeChanged,
+            options: MathWorkspaceOptions(
+              presentation: MathWorkspacePresentation(
+                labels: widget.isEnglish
+                    ? _englishAppWorkspaceLabels(
+                        pageTitle: 'Drawing',
+                        translate: _englishFileWorkspaceLabel,
+                      )
+                    : const MathWorkspaceLabels(),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (mounted) setState(_refresh);
+    } catch (error) {
+      if (!mounted || !widget.isActive) return;
+      // The decoder also uses these compatibility errors for invalid metadata.
+      final message = switch (error) {
+        FormatException(:final message)
+            when message.startsWith('Unsupported .vm document version:') =>
+          _text(
+            '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
+            'The drawing version is invalid or unsupported. Open it with a compatible version or restore a backup.',
+          ),
+        FormatException(:final message)
+            when message.startsWith(
+              'This document requires unsupported features.',
+            ) =>
+          _text(
+            '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
+            'The drawing has invalid or unsupported feature information. Open it with a compatible version or restore a backup.',
+          ),
+        FormatException() => _text(
+          '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
+          'The drawing format is invalid or damaged. Select another file or restore a backup.',
+        ),
+        _ => _text(
+          '无法打开绘图。请重试，或选择其他绘图。',
+          'Could not open the drawing. Try again or select another drawing.',
+        ),
+      };
+      _showError(message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _fileDialog(
+    BuildContext context, {
+    required Widget title,
+    required Widget content,
+    required List<Widget> actions,
+  }) {
+    final view = MediaQuery.of(context);
+    final height = view.size.height - view.viewInsets.vertical;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: 40,
+        vertical: height < 320 ? 8 : 24,
+      ),
+      title: title,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          content,
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            overflowAlignment: OverflowBarAlignment.end,
+            children: actions,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyOrRename(String name, {required bool rename}) async {
+    if (_busy) return;
+    final storage = widget.documentStorage;
+    final manager = storage.fileManagement;
+    if (manager == null) return;
+    setState(() => _busy = true);
+    final form = GlobalKey<FormState>();
+    var value = rename ? name : _text('$name 副本', '$name copy');
+    try {
+      final next = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) {
+          return _fileDialog(
+            dialogContext,
+            title: Text(
+              rename
+                  ? _text('重命名绘图', 'Rename drawing')
+                  : _text('复制绘图', 'Copy drawing'),
+            ),
+            content: Form(
+              key: form,
+              child: TextFormField(
+                initialValue: value,
+                onChanged: (text) => value = text,
+                validator: (text) => text == null || text.trim().isEmpty
+                    ? _text('请输入绘图名称。', 'Enter a drawing name.')
+                    : null,
+                autofocus: true,
+                decoration: InputDecoration(labelText: _text('名称', 'Name')),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text(_text('取消', 'Cancel')),
+              ),
+              TextButton(
+                onPressed: () {
+                  if (form.currentState!.validate()) {
+                    Navigator.pop(dialogContext, value.trim());
+                  }
+                },
+                child: Text(_text('确定', 'OK')),
+              ),
+            ],
+          );
+        },
+      );
+      if (!mounted ||
+          storage != widget.documentStorage ||
+          next == null ||
+          (rename && next == name)) {
+        return;
+      }
+      final found = rename
+          ? await manager.rename(name, next)
+          : await manager.copy(name, next);
+      if (!found) {
+        if (mounted) {
+          setState(_refresh);
+          _showError(_text('找不到此绘图文件。', 'This drawing could not be found.'));
+        }
+        return;
+      }
+      if (mounted) setState(_refresh);
+    } on DuplicateDrawingException {
+      if (mounted) {
+        _showError(
+          _text('同名绘图已存在。', 'A drawing with that name already exists.'),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(_refresh);
+        _showError(
+          _text('操作未完成。', 'The file operation could not be completed.'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _delete(List<String> names) async {
+    if (_busy) return;
+    final storage = widget.documentStorage;
+    final manager = storage.fileManagement;
+    if (manager == null) return;
+    setState(() => _busy = true);
+    final multiple = _selecting;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => _fileDialog(
+          context,
+          title: Text(
+            multiple
+                ? _text(
+                    '删除 ${names.length} 个绘图？',
+                    'Delete ${names.length} drawings?',
+                  )
+                : _text('删除绘图？', 'Delete drawing?'),
+          ),
+          content: multiple
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_text('删除后无法撤销。', 'This cannot be undone.')),
+                    const SizedBox(height: 12),
+                    for (final name in names) Text(name),
+                  ],
+                )
+              : Text(
+                  _text(
+                    '确定删除“${names.single}”吗？此操作无法撤销。',
+                    'Delete “${names.single}”? This cannot be undone.',
+                  ),
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_text('取消', 'Cancel')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(
+                _text('删除', 'Delete'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted || storage != widget.documentStorage) {
+        return;
+      }
+      for (final name in names) {
+        await manager.delete(name);
+        _selectedNames.remove(name);
+      }
+      if (mounted) {
+        setState(() {
+          _clearSelection();
+          _refresh();
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(_refresh);
+        _showError(
+          multiple
+              ? _text('部分绘图可能未删除。', 'Some drawings may not have been deleted.')
+              : _text('无法删除绘图。', 'Could not delete the drawing.'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _clearSelection() {
+    _selecting = false;
+    _selectedNames.clear();
+  }
+
+  void _startSelecting(String name) => setState(() {
+    _selecting = true;
+    _selectedNames.add(name);
+  });
+
+  void _toggleFile(String name) => setState(() {
+    if (!_selectedNames.add(name)) _selectedNames.remove(name);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (_names == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return FutureBuilder<List<String>>(
+      future: _names,
+      builder: (context, snapshot) {
+        final ready =
+            snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasError;
+        final visible =
+            (snapshot.data ?? const <String>[])
+                .where((name) => name.toLowerCase().contains(_query))
+                .toList()
+              ..sort((a, b) => _descending ? b.compareTo(a) : a.compareTo(b));
+        return CustomScrollView(
+          primary: false,
+          slivers: [
+            SliverToBoxAdapter(child: _controls(ready ? visible : const [])),
+            if (_selecting)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Center(
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        foregroundColor: theme.colorScheme.error,
+                      ),
+                      onPressed: _selectedNames.isEmpty || _busy || !ready
+                          ? null
+                          : () => _delete(_selectedNames.toList()),
+                      icon: const Icon(Icons.delete_outline),
+                      label: Text(_text('删除所选', 'Delete selected')),
+                    ),
+                  ),
+                ),
+              ),
+            _fileList(snapshot, visible),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _controls(List<String> visible) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+        child: Row(
+          children: [
+            if (_selecting) ...[
+              IconButton(
+                tooltip: _text('取消选择', 'Cancel selection'),
+                onPressed: _busy ? null : () => setState(_clearSelection),
+                icon: const Icon(Icons.close),
+              ),
+              Expanded(
+                child: Text(
+                  _text(
+                    '已选择 ${_selectedNames.length} 项',
+                    '${_selectedNames.length} selected',
+                  ),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              IconButton(
+                tooltip: _text('全选', 'Select all'),
+                onPressed: _busy || visible.isEmpty
+                    ? null
+                    : () => setState(() {
+                        if (visible.every(_selectedNames.contains)) {
+                          _selectedNames.removeAll(visible);
+                        } else {
+                          _selectedNames.addAll(visible);
+                        }
+                      }),
+                icon: const Icon(Icons.select_all),
+              ),
+            ] else ...[
+              const Spacer(),
+              PopupMenuButton<bool>(
+                tooltip: _text('名称排序', 'Sort by name'),
+                icon: const Icon(Icons.sort),
+                onSelected: (value) => setState(() => _descending = value),
+                itemBuilder: (_) => [
+                  CheckedPopupMenuItem(
+                    value: false,
+                    checked: !_descending,
+                    child: Text(_text('名称升序', 'Name ascending')),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: true,
+                    checked: _descending,
+                    child: Text(_text('名称降序', 'Name descending')),
+                  ),
+                ],
+              ),
+              IconButton(
+                tooltip: _grid
+                    ? _text('列表视图', 'List view')
+                    : _text('网格视图', 'Grid view'),
+                onPressed: () => setState(() => _grid = !_grid),
+                icon: Icon(
+                  _grid ? Icons.view_list_outlined : Icons.grid_view_outlined,
+                ),
+              ),
+              IconButton(
+                tooltip: _text('刷新', 'Refresh'),
+                onPressed: _busy ? null : () => setState(_refresh),
+                icon: const Icon(Icons.refresh),
+              ),
+              if (widget.documentStorage.fileManagement != null)
+                IconButton(
+                  tooltip: _text('新建绘图', 'New drawing'),
+                  onPressed: _busy ? null : _open,
+                  icon: const Icon(Icons.add),
+                ),
+            ],
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: SearchBar(
+          focusNode: _searchFocus,
+          leading: const Icon(Icons.search),
+          hintText: _text('搜索绘图', 'Search drawings'),
+          elevation: const WidgetStatePropertyAll(0),
+          onChanged: (value) => setState(() => _query = value.toLowerCase()),
+        ),
+      ),
+    ],
+  );
+
+  Widget _fileList(AsyncSnapshot<List<String>> snapshot, List<String> visible) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (snapshot.hasError) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _text(
+                  '无法读取绘图列表。请返回后重试。',
+                  'Could not load drawings. Please try again.',
+                ),
+              ),
+              TextButton(
+                onPressed: _busy ? null : () => setState(_refresh),
+                child: Text(_text('重试', 'Retry')),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (visible.isEmpty) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _query.isEmpty ? Icons.folder_open_outlined : Icons.search_off,
+                size: 48,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _query.isEmpty
+                    ? _text('还没有保存的绘图', 'No saved drawings yet')
+                    : _text('没有匹配的绘图', 'No matching drawings'),
+              ),
+              if (_query.isEmpty)
+                TextButton(
+                  onPressed: _busy ? null : _open,
+                  child: Text(_text('新建绘图', 'New drawing')),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    final textScale = MediaQuery.textScalerOf(context);
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      sliver: _grid
+          ? SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 240,
+                mainAxisExtent:
+                    160 +
+                    4 * (textScale.scale(16) - 16).clamp(0.0, double.infinity),
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+              ),
+              itemCount: visible.length,
+              itemBuilder: (context, index) => _fileItem(visible[index]),
+            )
+          : SliverList.builder(
+              itemCount: visible.length,
+              itemBuilder: (context, index) => _fileItem(visible[index]),
+            ),
+    );
+  }
+
+  Widget _fileItem(String name) {
+    final colors = Theme.of(context).colorScheme;
+    final icon = Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(Icons.functions, color: colors.onPrimaryContainer),
+    );
+    final canManage = widget.documentStorage.fileManagement != null;
+    final actions = !canManage
+        ? null
+        : _selecting
+        ? Checkbox(
+            value: _selectedNames.contains(name),
+            onChanged: _busy ? null : (_) => _toggleFile(name),
+          )
+        : PopupMenuButton<_FileAction>(
+            enabled: !_busy,
+            tooltip: _text('文件操作', 'File actions'),
+            onSelected: (action) {
+              switch (action) {
+                case _FileAction.open:
+                  _open(name);
+                case _FileAction.select:
+                  _startSelecting(name);
+                case _FileAction.copy:
+                  _copyOrRename(name, rename: false);
+                case _FileAction.rename:
+                  _copyOrRename(name, rename: true);
+                case _FileAction.delete:
+                  _delete([name]);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: _FileAction.open,
+                child: Text(_text('打开', 'Open')),
+              ),
+              PopupMenuItem(
+                value: _FileAction.select,
+                child: Text(_text('选择', 'Select')),
+              ),
+              PopupMenuItem(
+                value: _FileAction.rename,
+                child: Text(_text('重命名', 'Rename')),
+              ),
+              PopupMenuItem(
+                value: _FileAction.copy,
+                child: Text(_text('复制', 'Copy')),
+              ),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                value: _FileAction.delete,
+                child: Text(
+                  _text('删除', 'Delete'),
+                  style: TextStyle(color: colors.error),
+                ),
+              ),
+            ],
+          );
+    final subtitle = _text('数学绘图', 'Drawing');
+    return Card(
+      margin: _grid ? EdgeInsets.zero : const EdgeInsets.symmetric(vertical: 3),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: InkWell(
+        onTap: _busy
+            ? null
+            : () => _selecting ? _toggleFile(name) : _open(name),
+        onLongPress: _busy || !canManage ? null : () => _startSelecting(name),
+        child: _grid
+            ? Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        icon,
+                        const Spacer(),
+                        if (actions != null) actions,
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : ListTile(
+                leading: _selecting ? actions : icon,
+                title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: Text(subtitle),
+                trailing: _selecting ? null : actions,
+              ),
+      ),
+    );
+  }
+}
+
+enum _FileAction { open, select, copy, rename, delete }
+
+String _englishFileWorkspaceLabel(String source) =>
+    const {
+      '名称': 'Name',
+      '继续': 'Continue',
+      '保存': 'Save',
+      '保存绘图': 'Save drawing',
+      '请输入绘图名称后继续。': 'Enter a drawing name to continue.',
+      '同名绘图已存在': 'Drawing already exists',
+      '要覆盖“{name}”吗？': 'Replace “{name}”?',
+      '覆盖': 'Replace',
+      '有未保存的更改': 'Unsaved changes',
+      '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？': 'Could not read the formula editor changes. Discard them or cancel and try again.',
+      '绘图数据无法保存。要放弃更改，还是取消后继续编辑？': 'The drawing could not be saved. Discard the changes or cancel to keep editing.',
+      '离开绘图前，如何处理当前更改？':
+          'What would you like to do with your changes before leaving?',
+      '打开其他绘图前，如何处理当前更改？': 'What would you like to do with your changes before opening another drawing?',
+      '放弃': 'Discard',
+      '打开绘图': 'Open drawing',
+      '没有已保存的绘图': 'No saved drawings yet',
+      '无法读取公式编辑器中的更改，请重试。':
+          'Could not read the formula editor changes. Try again.',
+      '绘图数据无效，无法保存。': 'The drawing data is invalid and could not be saved.',
+      '无法保存绘图：{error}': 'Could not save the drawing: {error}',
+      '无法读取绘图列表：{error}': 'Could not load drawings: {error}',
+      '无法打开绘图：{error}': 'Could not open the drawing: {error}',
+      '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。': 'The drawing version is unsupported. Open it with a compatible version or choose another .vm file.',
+      '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。': 'This drawing uses unsupported features. Open it with a compatible version or choose another .vm file.',
+      '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。': 'The drawing format is invalid or damaged. Select another file or restore a backup.',
+    }[source] ??
+    _englishWorkspaceLabel(source);

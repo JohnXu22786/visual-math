@@ -6,12 +6,18 @@ import 'package:visual_math/visual_math.dart';
 
 import 'update_checker.dart';
 
+part 'drawing_file_manager.dart';
 part 'settings_destination.dart';
 
 void main() => runApp(const VisualMathExampleApp());
 
 class VisualMathExampleApp extends StatefulWidget {
-  const VisualMathExampleApp({super.key});
+  const VisualMathExampleApp({
+    super.key,
+    this.documentStorage = const MathDrawingStorage(),
+  });
+
+  final MathDrawingStorage documentStorage;
 
   @override
   State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
@@ -90,6 +96,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
     ),
     home: _preferencesLoaded
         ? _VisualMathShell(
+            documentStorage: widget.documentStorage,
             isEnglish: _isEnglish,
             themeMode: _themeMode,
             mathematicalMode: _mathematicalMode,
@@ -103,6 +110,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
 
 class _VisualMathShell extends StatefulWidget {
   const _VisualMathShell({
+    required this.documentStorage,
     required this.isEnglish,
     required this.themeMode,
     required this.mathematicalMode,
@@ -111,6 +119,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onMathematicalModeChanged,
   });
 
+  final MathDrawingStorage documentStorage;
   final bool isEnglish;
   final ThemeMode themeMode;
   final bool mathematicalMode;
@@ -136,12 +145,20 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final titles = _destinations;
     final pages = [
       _HomeDestination(
+        documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         mathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
       ),
-      _FilesDestination(isEnglish: widget.isEnglish),
+      _DrawingFileManager(
+        documentStorage: widget.documentStorage,
+        isActive: _selectedIndex == 1,
+        isEnglish: widget.isEnglish,
+        mathematicalMode: widget.mathematicalMode,
+        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+      ),
       _SettingsDestination(
+        documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
         themeMode: widget.themeMode,
@@ -159,6 +176,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         children: [
           if (wide) ...[
             NavigationRail(
+              scrollable: true,
               selectedIndex: _selectedIndex,
               onDestinationSelected: (index) =>
                   setState(() => _selectedIndex = index),
@@ -216,11 +234,13 @@ class _VisualMathShellState extends State<_VisualMathShell> {
 
 class _HomeDestination extends StatelessWidget {
   const _HomeDestination({
+    required this.documentStorage,
     required this.isEnglish,
     required this.mathematicalMode,
     required this.onMathematicalModeChanged,
   });
 
+  final MathDrawingStorage documentStorage;
   final bool isEnglish;
   final bool mathematicalMode;
   final ValueChanged<bool> onMathematicalModeChanged;
@@ -230,6 +250,7 @@ class _HomeDestination extends StatelessWidget {
     children: [
       Expanded(
         child: MathDrawingPage(
+          documentStorage: documentStorage,
           initialMathematicalMode: mathematicalMode,
           onMathematicalModeChanged: onMathematicalModeChanged,
           options: MathWorkspaceOptions(
@@ -237,31 +258,9 @@ class _HomeDestination extends StatelessWidget {
             showScaffold: false,
             showAppBar: false,
             presentation: MathWorkspacePresentation(
-              labels: MathWorkspaceLabels(
-                pageTitle: isEnglish ? 'Graphs' : '数学绘图',
-                addFormula: isEnglish ? 'Add formula' : '添加公式',
-                view2D: isEnglish ? 'Graphs' : '图像',
-                view3D: isEnglish ? 'Geometry' : '几何',
-                removeFormulaTitle: isEnglish ? 'Remove formula' : '删除公式',
-                confirmRemoveFormula: isEnglish
-                    ? 'Remove formula {index}?'
-                    : '确定要删除"公式 {index}"吗？',
-                selectColorTitle: isEnglish ? 'Select color' : '选择颜色',
-                cancel: isEnglish ? 'Cancel' : '取消',
-                removeFormula: isEnglish ? 'Remove' : '删除',
-                removeFormulaTooltip: isEnglish ? 'Remove formula' : '删除公式',
-                hideFormula: isEnglish ? 'Hide formula' : '隐藏公式',
-                showFormula: isEnglish ? 'Show formula' : '显示公式',
-                plotFormula: isEnglish ? 'Plot' : '绘制',
-                fit2DCanvas: isEnglish ? 'Fit graph' : '缩放至适合',
-                zoomIn: isEnglish ? 'Zoom in' : '放大',
-                zoomOut: isEnglish ? 'Zoom out' : '缩小',
-                formulaLabel: isEnglish ? 'Formula {index}' : '公式 {index}',
-                formulaColorLabel: isEnglish
-                    ? 'Formula color {index}'
-                    : '公式颜色 {index}',
-                translate: isEnglish ? _englishWorkspaceLabel : null,
-              ),
+              labels: isEnglish
+                  ? _englishAppWorkspaceLabels()
+                  : const MathWorkspaceLabels(view2D: '图像', view3D: '几何'),
               responsiveBreakpoint: 720,
             ),
           ),
@@ -409,20 +408,6 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   );
 }
 
-class _FilesDestination extends StatelessWidget {
-  const _FilesDestination({required this.isEnglish});
-
-  final bool isEnglish;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Text(
-      isEnglish ? 'Files will be available here.' : '文件功能后续开放',
-      style: Theme.of(context).textTheme.titleMedium,
-    ),
-  );
-}
-
 class ExampleMenu extends StatelessWidget {
   const ExampleMenu({
     super.key,
@@ -459,127 +444,6 @@ class ExampleMenu extends StatelessWidget {
         ),
         const _CapabilitiesCard(),
       ],
-    ),
-  );
-}
-
-class FilesPage extends StatefulWidget {
-  const FilesPage({super.key, required this.documentStorage});
-
-  final MathDrawingStorage documentStorage;
-
-  @override
-  State<FilesPage> createState() => _FilesPageState();
-}
-
-class _FilesPageState extends State<FilesPage> {
-  late Future<List<String>> _names;
-  bool _opening = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  void _refresh() => _names = widget.documentStorage.listNames();
-
-  Future<void> _open(String name) async {
-    if (_opening) return;
-    setState(() => _opening = true);
-    try {
-      final document = await widget.documentStorage.load(name);
-      if (!mounted) return;
-      if (document == null) {
-        _showOpenError('找不到此绘图文件。请选择其他绘图。');
-        return;
-      }
-      final controller = MathDrawingController();
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => MathDrawingPage(
-            controller: controller,
-            initialDocument: document,
-            documentStorage: widget.documentStorage,
-          ),
-        ),
-      );
-      if (mounted) setState(_refresh);
-    } catch (error) {
-      if (!mounted) return;
-      // The decoder also uses these compatibility errors for invalid metadata.
-      final message = switch (error) {
-        FormatException(:final message)
-            when message.startsWith('Unsupported .vm document version:') =>
-          '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
-        FormatException(:final message)
-            when message.startsWith(
-              'This document requires unsupported features.',
-            ) =>
-          '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
-        FormatException() => '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
-        _ => '无法打开绘图。请重试，或选择其他绘图。',
-      };
-      _showOpenError(message);
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-  }
-
-  void _showOpenError(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  Future<void> _startDrawing() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            MathDrawingPage(documentStorage: widget.documentStorage),
-      ),
-    );
-    if (mounted) setState(_refresh);
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Files')),
-    body: FutureBuilder<List<String>>(
-      future: _names,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return const Center(child: Text('无法读取绘图列表。请返回后重试。'));
-        }
-        final names = snapshot.data!;
-        if (names.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('没有已保存的绘图'),
-                const SizedBox(height: 12),
-                TextButton.icon(
-                  onPressed: _startDrawing,
-                  icon: const Icon(Icons.draw_outlined),
-                  label: const Text('前往绘图'),
-                ),
-              ],
-            ),
-          );
-        }
-        return ListView(
-          children: [
-            for (final name in names)
-              ListTile(
-                title: Text(name),
-                onTap: _opening ? null : () => _open(name),
-              ),
-          ],
-        );
-      },
     ),
   );
 }
@@ -709,6 +573,31 @@ class _CustomizedWorkspaceExampleState
     ),
   );
 }
+
+MathWorkspaceLabels _englishAppWorkspaceLabels({
+  String pageTitle = 'Graphs',
+  String Function(String) translate = _englishWorkspaceLabel,
+}) => MathWorkspaceLabels(
+  pageTitle: pageTitle,
+  addFormula: 'Add formula',
+  view2D: 'Graphs',
+  view3D: 'Geometry',
+  removeFormulaTitle: 'Remove formula',
+  confirmRemoveFormula: 'Remove formula {index}?',
+  selectColorTitle: 'Select color',
+  cancel: 'Cancel',
+  removeFormula: 'Remove',
+  removeFormulaTooltip: 'Remove formula',
+  hideFormula: 'Hide formula',
+  showFormula: 'Show formula',
+  plotFormula: 'Plot',
+  fit2DCanvas: 'Fit graph',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  formulaLabel: 'Formula {index}',
+  formulaColorLabel: 'Formula color {index}',
+  translate: translate,
+);
 
 // Translate additional package-owned canvas and toolbar strings as needed.
 // Unmapped text intentionally remains the package's source-language label.

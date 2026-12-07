@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 import 'package:visual_math_example/orbiting_math_splash.dart';
@@ -26,7 +27,7 @@ class MemoryStorage extends MathDrawingStorage {
   Future<MathDrawingDocument?> load(String name) async => document;
 }
 
-class SerializedStorage extends MathDrawingStorage {
+class SerializedStorage implements MathDrawingStorage {
   final files = <String, String>{};
 
   @override
@@ -44,6 +45,11 @@ class SerializedStorage extends MathDrawingStorage {
       throw DuplicateDrawingException(value.name);
     }
     files[value.name] = value.encode();
+  }
+
+  @override
+  Future<void> delete(String name) async {
+    files.remove(name);
   }
 }
 
@@ -70,6 +76,28 @@ class UnavailableStorage extends MathDrawingStorage {
 }
 
 void main() {
+  testWidgets('mobile startup exposes the drawing manager in Files', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      VisualMathExampleApp(documentStorage: EmptyStorage()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MathDrawingPage), findsOneWidget);
+    final navigation = find.byType(NavigationBar);
+    await tester.tap(
+      find.descendant(of: navigation, matching: find.text('文件')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchBar), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   testWidgets(
     'Files explains an unsupported version and lets another drawing open',
     (tester) async {
@@ -95,6 +123,7 @@ void main() {
         MaterialApp(home: FilesPage(documentStorage: storage)),
       );
       await tester.pumpAndSettle();
+      expect(find.byTooltip('文件操作'), findsNothing);
       await tester.tap(find.text('Future drawing'));
       await tester.pumpAndSettle();
       expect(find.text('绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。'), findsOneWidget);
@@ -178,6 +207,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('无法读取绘图列表。请返回后重试。'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取绘图列表。请返回后重试。'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('startup splash blocks menu taps until its exit completes', (

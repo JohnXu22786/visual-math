@@ -117,6 +117,7 @@ class MathDrawingFileReservation {
     this._registry,
     this._watcher,
     this._lockHandle,
+    this._hasMarker,
   );
 
   final File _file;
@@ -124,11 +125,16 @@ class MathDrawingFileReservation {
   final SendPort _registry;
   final SendPort _watcher;
   final RandomAccessFile _lockHandle;
+  final bool _hasMarker;
   bool _released = false;
 
   /// Returns null if another isolate in this process owns the reservation.
   /// Other processes serialize on a stable OS-locked sidecar file.
-  static Future<MathDrawingFileReservation?> acquire(String path) async {
+  static Future<MathDrawingFileReservation?> acquire(
+    String path, {
+    bool waitForProcess = false,
+    bool createMarker = true,
+  }) async {
     final registry = await _reservationRegistry();
     final owner = '$pid-${Random.secure().nextInt(1 << 32)}';
     final watcher = await _claimInProcessRegistry(registry, owner, path);
@@ -141,35 +147,46 @@ class MathDrawingFileReservation {
     final file = File(path);
     try {
       lockHandle = await File('$path.lock').open(mode: FileMode.append);
-      await lockHandle.lock(FileLock.exclusive);
+      await lockHandle.lock(
+        waitForProcess ? FileLock.blockingExclusive : FileLock.exclusive,
+      );
       hasLock = true;
-      // Any old marker is abandoned: the stable OS lock proves no other
-      // process currently owns it, while the in-process registry excludes
-      // every other isolate in this process.
-      if (await file.exists()) await file.delete();
-      await file.create(exclusive: true);
-      await file.writeAsString('$pid|$owner', flush: true);
+      if (createMarker) {
+        // The lock and registry make any old marker safe to reclaim.
+        if (await file.exists()) await file.delete();
+        await file.create(exclusive: true);
+        await file.writeAsString('$pid|$owner', flush: true);
+      }
       return MathDrawingFileReservation._(
         file,
         owner,
         registry,
         watcher,
         lockHandle,
+        createMarker,
       );
     } on Object {
-      if (hasLock && await file.exists()) {
-        final contents = await file.readAsString();
-        if (contents.isEmpty || contents == '$pid|$owner') {
-          await file.delete();
+      try {
+        if (hasLock && createMarker && await file.exists()) {
+          final contents = await file.readAsString();
+          if (contents.isEmpty || contents == '$pid|$owner') {
+            await file.delete();
+          }
         }
-      }
-      Isolate.current.removeOnExitListener(watcher);
-      registry.send(['release', owner]);
-      if (lockHandle != null) {
+      } on FileSystemException {
+        // A later acquisition can reclaim the marker after the lock is free.
+      } finally {
+        Isolate.current.removeOnExitListener(watcher);
         try {
-          await lockHandle.unlock();
+          if (lockHandle != null) {
+            try {
+              if (hasLock) await lockHandle.unlock();
+            } finally {
+              await lockHandle.close();
+            }
+          }
         } finally {
-          await lockHandle.close();
+          registry.send(['release', owner]);
         }
       }
       rethrow;
@@ -178,23 +195,32 @@ class MathDrawingFileReservation {
 
   /// The caller verifies ownership immediately before publishing its file.
   bool get isOwner =>
-      _file.existsSync() && _file.readAsStringSync() == '$pid|$_owner';
+      _hasMarker &&
+      _file.existsSync() &&
+      _file.readAsStringSync() == '$pid|$_owner';
 
   Future<void> release() async {
     if (_released) return;
     _released = true;
     try {
-      if (await _file.exists() &&
+      if (_hasMarker &&
+          await _file.exists() &&
           await _file.readAsString() == '$pid|$_owner') {
         await _file.delete();
       }
+    } on FileSystemException {
+      // Release the lock even if marker cleanup fails. The next owner can
+      // reclaim the stale marker after taking the same stable lock.
     } finally {
       Isolate.current.removeOnExitListener(_watcher);
       try {
         await _lockHandle.unlock();
       } finally {
-        await _lockHandle.close();
-        _registry.send(['release', _owner]);
+        try {
+          await _lockHandle.close();
+        } finally {
+          _registry.send(['release', _owner]);
+        }
       }
     }
   }

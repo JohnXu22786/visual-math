@@ -79,7 +79,45 @@ Future<void> _migrateLegacyDirectory(Directory destination) async {
       !await source.exists()) {
     return;
   }
+  final reservation = await _waitForMigrationLock('${marker.path}.reserve');
+  try {
+    if (!await marker.exists()) {
+      await _migrateLegacyDirectoryContents(source, destination, marker);
+    }
+  } finally {
+    await reservation.release();
+  }
+}
 
+Future<void> withLegacyPreferencesLock(Future<void> Function() migrate) async {
+  final directory = await _documentsDirectory();
+  final reservation = await _waitForMigrationLock(
+    '${directory.path}${Platform.pathSeparator}.legacy-drawing-preferences.reserve',
+  );
+  try {
+    await migrate();
+  } finally {
+    await reservation.release();
+  }
+}
+
+Future<MathDrawingFileReservation> _waitForMigrationLock(String path) async {
+  while (true) {
+    final reservation = await MathDrawingFileReservation.acquire(
+      path,
+      waitForProcess: true,
+    );
+    if (reservation != null) return reservation;
+    // The same-process registry reports an active isolate without blocking.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+Future<void> _migrateLegacyDirectoryContents(
+  Directory source,
+  Directory destination,
+  File marker,
+) async {
   await for (final entity in source.list(followLinks: false)) {
     if (entity is! File) continue;
     final target = File(
@@ -325,16 +363,20 @@ Future<List<String>> _listDocumentNames() async {
   return names.toList()..sort();
 }
 
-Future<File> _fileFor(String name) async => File(
-  '${(await _documentsDirectory()).path}${Platform.pathSeparator}${_fileName(name)}',
-);
+File _documentFile(Directory directory, String name) =>
+    File('${directory.path}${Platform.pathSeparator}${_fileName(name)}');
+
+Future<File> _fileFor(String name) async =>
+    _documentFile(await _documentsDirectory(), name);
+
+Future<File?> _findDocumentFile(File file, String name) async {
+  if (await file.exists()) return file;
+  final legacy = await _legacyFiles(file.parent, name);
+  return legacy.isEmpty ? null : legacy.first;
+}
 
 Future<Object?> loadDocumentSource(String name) => _locked(() async {
-  final file = await _fileFor(name);
-  final legacy = await _legacyFiles(file.parent, name);
-  final source = await file.exists()
-      ? file
-      : (legacy.isEmpty ? null : legacy.first);
+  final source = await _findDocumentFile(await _fileFor(name), name);
   if (source == null) return null;
   final bytes = await source.readAsBytes();
   try {
@@ -368,80 +410,192 @@ Future<MathDrawingDocument?> _loadDocument(String name) async {
   );
 }
 
+Future<MathDrawingFileReservation> _reserve(
+  File file, {
+  String? newName,
+  bool createMarker = true,
+}) async {
+  final reservation = await MathDrawingFileReservation.acquire(
+    '${file.path}.reserve',
+    createMarker: createMarker,
+  );
+  if (reservation != null) return reservation;
+  if (newName != null) throw DuplicateDrawingException(newName);
+  throw FileSystemException('Drawing is being modified', file.path);
+}
+
 Future<void> saveDocument(
   MathDrawingDocument document, {
   required bool overwrite,
-}) => _locked(() => _saveDocument(document, overwrite: overwrite));
+}) => _locked(() async {
+  final source = utf8.encode(document.encode());
+  final target = await _fileFor(document.name);
+  final reservation = await _reserve(
+    target,
+    newName: overwrite ? null : document.name,
+  );
+  try {
+    await _writeDocument(
+      target,
+      document.name,
+      source,
+      reservation,
+      overwrite: overwrite,
+    );
+  } finally {
+    await reservation.release();
+  }
+});
 
-Future<void> _saveDocument(
-  MathDrawingDocument document, {
+Future<void> _writeDocument(
+  File target,
+  String name,
+  List<int> source,
+  MathDrawingFileReservation reservation, {
   required bool overwrite,
 }) async {
-  final source = document.encode();
-  final target = await _fileFor(document.name);
-  final reservation = overwrite
-      ? null
-      : await MathDrawingFileReservation.acquire('${target.path}.reserve');
-  if (!overwrite && reservation == null) {
-    throw DuplicateDrawingException(document.name);
+  final legacy = await _legacyFiles(target.parent, name);
+  if ((await target.exists() || legacy.isNotEmpty) && !overwrite) {
+    throw DuplicateDrawingException(name);
   }
+  final temp = File(
+    '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+  );
   try {
-    final legacy = await _legacyFiles(target.parent, document.name);
-    if ((await target.exists() || legacy.isNotEmpty) && !overwrite) {
-      throw DuplicateDrawingException(document.name);
+    await _nameFile(target).writeAsString(name, flush: true);
+    await temp.writeAsBytes(source, flush: true);
+    if (!reservation.isOwner) {
+      throw FileSystemException('Lost drawing reservation', target.path);
     }
-    final temp = File(
-      '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
     try {
-      await _nameFile(target).writeAsString(document.name, flush: true);
-      await temp.writeAsString(source, flush: true);
+      temp.renameSync(target.path);
+    } catch (_) {
+      if (!overwrite || !await target.exists()) rethrow;
+      final backup = File('${target.path}.backup');
+      await target.rename(backup.path);
       try {
-        if (reservation == null) {
-          await temp.rename(target.path);
-        } else {
-          if (!reservation.isOwner) {
-            throw DuplicateDrawingException(document.name);
-          }
-          temp.renameSync(target.path);
-        }
+        await temp.rename(target.path);
+        await backup.delete();
       } catch (_) {
-        if (!overwrite || !await target.exists()) rethrow;
-        final backup = File('${target.path}.backup');
-        await target.rename(backup.path);
-        try {
-          await temp.rename(target.path);
-          await backup.delete();
-        } catch (_) {
-          if (!await target.exists() && await backup.exists()) {
-            await backup.rename(target.path);
-          }
-          rethrow;
+        if (!await target.exists() && await backup.exists()) {
+          await backup.rename(target.path);
         }
+        rethrow;
       }
-    } finally {
-      if (await temp.exists()) await temp.delete();
-    }
-    for (final file in legacy) {
-      if (await file.exists()) await file.delete();
     }
   } finally {
-    await reservation?.release();
+    if (await temp.exists()) await temp.delete();
+  }
+  for (final file in legacy) {
+    if (await file.exists()) await file.delete();
   }
 }
 
-Future<void> deleteDocument(String name) =>
-    _locked(() => _deleteDocument(name));
+Future<bool> transferDocument(
+  String name,
+  String newName, {
+  required bool move,
+}) => _locked(() async {
+  final directory = await _documentsDirectory();
+  final source = _documentFile(directory, name);
+  final target = _documentFile(directory, newName);
+  // Opposite renames in different processes must acquire locks in the same order.
+  final sourceFirst = source.path.compareTo(target.path) < 0;
+  final first = await _reserve(
+    sourceFirst ? source : target,
+    newName: sourceFirst ? null : newName,
+  );
+  try {
+    final second = await _reserve(
+      sourceFirst ? target : source,
+      newName: sourceFirst ? newName : null,
+    );
+    try {
+      final original = await _findDocumentFile(source, name);
+      if (original == null) return false;
+      final targetReservation = sourceFirst ? second : first;
+      if (move) {
+        await _moveDocument(original, target, newName, targetReservation);
+      } else {
+        await _writeDocument(
+          target,
+          newName,
+          await original.readAsBytes(),
+          targetReservation,
+          overwrite: false,
+        );
+      }
+      return true;
+    } finally {
+      await second.release();
+    }
+  } finally {
+    await first.release();
+  }
+});
 
-Future<void> _deleteDocument(String name) async {
+Future<void> _moveDocument(
+  File source,
+  File target,
+  String newName,
+  MathDrawingFileReservation reservation,
+) async {
+  if (await target.exists() ||
+      (await _legacyFiles(target.parent, newName)).isNotEmpty) {
+    throw DuplicateDrawingException(newName);
+  }
+  await _nameFile(target).writeAsString(newName, flush: true);
+  if (!reservation.isOwner) {
+    throw FileSystemException('Lost drawing reservation', target.path);
+  }
+  // Both paths are in the same directory, so a failed move leaves the only
+  // drawing at its old name. Its exact bytes and metadata are retained.
+  source.renameSync(target.path);
+  await _removeNameSidecar(source);
+}
+
+Future<void> _removeNameSidecar(File file) async {
+  try {
+    final sidecar = _nameFile(file);
+    if (await sidecar.exists()) await sidecar.delete();
+  } on FileSystemException {
+    // A sidecar without a drawing is ignored by listing.
+  }
+}
+
+Future<void> deleteDocument(String name) => _locked(() async {
   final file = await _fileFor(name);
+  // Keep deletion available when the disk has no room for an ownership marker.
+  final MathDrawingFileReservation reservation;
+  try {
+    reservation = await _reserve(file, createMarker: false);
+  } on FileSystemException catch (error) {
+    final lock = File('${file.path}.reserve.lock');
+    if (error.path != lock.path || await lock.exists()) rethrow;
+    // Some legacy drawings have no lock file. Unlink the drawing even if
+    // the filesystem cannot create one, but leave its name sidecar alone
+    // because another process can reuse that name after the unlink.
+    await _deleteDocument(file, name, removeSidecar: false);
+    return;
+  }
+  try {
+    await _deleteDocument(file, name);
+  } finally {
+    await reservation.release();
+  }
+});
+
+Future<void> _deleteDocument(
+  File file,
+  String name, {
+  bool removeSidecar = true,
+}) async {
   if (await file.exists()) await file.delete();
-  final nameFile = _nameFile(file);
-  if (await nameFile.exists()) await nameFile.delete();
   final legacy = await _legacyFiles(file.parent, name);
   for (final file in legacy) {
     await file.delete();
   }
+  if (removeSidecar) await _removeNameSidecar(file);
 }
 
 Future<Map<String, String>> importLegacyDocuments(
