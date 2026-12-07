@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:js_interop';
 
+import 'package:crypto/crypto.dart';
 import 'package:idb_shim/idb_browser.dart';
 import 'package:web/web.dart' as web;
 
@@ -9,6 +11,7 @@ import 'math_drawing_storage_error.dart';
 
 const _databaseName = 'visual_math_documents';
 const _storeName = 'drawings';
+const _legacyImportsStore = 'imports';
 
 @JS('navigator.locks')
 external web.LockManager? get _locks;
@@ -24,22 +27,146 @@ Future<bool> hasPendingLegacyPreferenceDocuments(
 Future<Map<String, String>?> migrateLegacyPreferenceDocuments(
   Map<String, String> documents,
   String? desktopKey,
+  LegacyPreferenceMigration migrate, {
+  required Future<bool> Function() isCurrent,
+}) async {
+  if (documents.isEmpty) return {};
+  Database? drawingDatabase;
+  Database? state;
+  try {
+    // Open both connections before taking the migration lock. Opening a
+    // drawing connection can wait, and must not leave a delayed write behind.
+    drawingDatabase = await _open();
+    // Keep the drawing database at version 1 so tabs running the previous
+    // release can still use it.
+    state = await idbFactoryBrowser.open(
+      'visual_math_legacy_preference_imports',
+      version: 1,
+      onUpgradeNeeded: (event) =>
+          event.database.createObjectStore(_legacyImportsStore),
+    );
+    final transaction = state.transaction(
+      _legacyImportsStore,
+      idbModeReadWrite,
+    );
+    final completed = transaction.completed;
+    completed.ignore();
+    final receipts = transaction.objectStore(_legacyImportsStore);
+    final pending = <String, String>{};
+    final receiptKeys = <String, String>{};
+    for (final entry in documents.entries) {
+      final key = sha256
+          .convert(utf8.encode(jsonEncode([entry.key, entry.value])))
+          .toString();
+      if (await receipts.getObject(key) != null) continue;
+      pending[entry.key] = entry.value;
+      receiptKeys[entry.key] = key;
+    }
+
+    Map<String, String> remaining = {};
+    if (pending.isNotEmpty &&
+        await _whileHoldingMigrationLock(receipts, isCurrent())) {
+      final drawingTransaction = drawingDatabase.transaction(
+        _storeName,
+        idbModeReadWrite,
+      );
+      try {
+        remaining = await _whileHoldingMigrationLock(
+          receipts,
+          _migratePendingLegacyDocuments(drawingTransaction, pending, migrate),
+        );
+      } catch (_) {
+        _abortMigrationTransaction(drawingTransaction);
+        rethrow;
+      }
+      // The drawings are committed. Record their import before a waiting
+      // peer can run migration or this tab can rename or delete them.
+      for (final entry in receiptKeys.entries) {
+        if (!remaining.containsKey(entry.key)) {
+          await receipts.put(true, entry.value);
+        }
+      }
+    }
+    await completed;
+    return remaining;
+  } on DatabaseError catch (error, stack) {
+    Error.throwWithStackTrace(
+      LegacyPreferenceMigrationUnavailable(error),
+      stack,
+    );
+  } finally {
+    state?.close();
+    drawingDatabase?.close();
+  }
+}
+
+Future<T> _whileHoldingMigrationLock<T>(
+  ObjectStore receipts,
+  Future<T> operation,
+) async {
+  // IndexedDB would commit this lock transaction between the requests made
+  // to the separate drawing database. Keep a request queued until it settles.
+  var settled = false;
+  final result = operation.whenComplete(() => settled = true);
+  result.ignore();
+  while (!settled) {
+    await receipts.getObject('');
+  }
+  return result;
+}
+
+Future<Map<String, String>> _migratePendingLegacyDocuments(
+  Transaction transaction,
+  Map<String, String> documents,
   LegacyPreferenceMigration migrate,
-) => migrate(
-  documents,
-  (batch, [_]) => importLegacyDocuments(batch),
-  (name, _) => loadDocumentSource(name),
-);
+) async {
+  final completed = transaction.completed;
+  completed.ignore();
+  final store = transaction.objectStore(_storeName);
+  final Map<String, String> remaining;
+  try {
+    remaining = await migrate(
+      documents,
+      (batch, [_]) => _importLegacyDocuments(store, batch),
+      (name, _) => store.getObject(name),
+    );
+  } catch (_) {
+    _abortMigrationTransaction(transaction);
+    rethrow;
+  }
+  await completed;
+  return remaining;
+}
+
+void _abortMigrationTransaction(Transaction transaction) {
+  try {
+    transaction.abort();
+  } on DatabaseError {
+    // A failed request may already have ended the transaction.
+  }
+}
 
 Future<void> withLegacyPreferencesLock(Future<void> Function() migrate) async {
   final locks = _locks;
   if (locks == null) return migrate();
+  Future<void>? work;
   await locks
       .request(
         'visual-math-legacy-drawing-preferences',
-        ((web.Lock _) => migrate().then<JSAny?>((_) => null).toJS).toJS,
+        ((web.Lock _) {
+          final migration = migrate();
+          work = migration;
+          return migration
+              .then<JSAny?>(
+                (_) => null,
+                onError: (Object _, StackTrace _) => null,
+              )
+              .toJS;
+        }).toJS,
       )
       .toDart;
+  // Read the original Dart error after the JavaScript lock is released.
+  await work;
 }
 
 Future<Database> _open() => idbFactoryBrowser.open(
@@ -148,24 +275,17 @@ Future<bool> transferDocument(
   }
 }
 
-Future<Map<String, String>> importLegacyDocuments(
+Future<Map<String, String>> _importLegacyDocuments(
+  ObjectStore store,
   Map<String, String> documents,
 ) async {
   final remaining = <String, String>{};
-  final database = await _open();
-  try {
-    final transaction = database.transaction(_storeName, idbModeReadWrite);
-    final store = transaction.objectStore(_storeName);
-    for (final entry in documents.entries) {
-      if (await store.getObject(entry.key) == null) {
-        await store.put(entry.value, entry.key);
-      } else {
-        remaining[entry.key] = entry.value;
-      }
+  for (final entry in documents.entries) {
+    if (await store.getObject(entry.key) == null) {
+      await store.put(entry.value, entry.key);
+    } else {
+      remaining[entry.key] = entry.value;
     }
-    await transaction.completed;
-    return remaining;
-  } finally {
-    database.close();
   }
+  return remaining;
 }

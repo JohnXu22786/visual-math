@@ -20,12 +20,12 @@ class MathDrawingStorage {
   const MathDrawingStorage();
 
   Future<List<String>> listNames() async {
-    await _ensureLegacyDocumentsMigrated();
+    await _ensureDrawingReadsAvailable();
     return backend.listDocumentNames();
   }
 
   Future<MathDrawingDocument?> load(String name) async {
-    await _ensureLegacyDocumentsMigrated();
+    await _ensureDrawingReadsAvailable();
     return backend.loadDocument(name);
   }
 
@@ -41,6 +41,14 @@ class MathDrawingStorage {
   Future<void> delete(String name) async {
     await _ensureLegacyDocumentsMigrated();
     await backend.deleteDocument(name);
+  }
+
+  static Future<void> _ensureDrawingReadsAvailable() async {
+    try {
+      await _ensureLegacyDocumentsMigrated();
+    } on LegacyPreferenceMigrationUnavailable {
+      // Existing drawings are readable even when an import must be retried.
+    }
   }
 
   static Future<void> _ensureLegacyDocumentsMigrated() {
@@ -75,8 +83,9 @@ class MathDrawingStorage {
       final latest = await backend.readLegacyPreference(_legacyDocumentsKey);
       completed = !latest.retry;
       final current = _decodeLegacyDocuments(latest.value);
-      if (current != null)
-        await _migrateLegacyDocuments(current, latest.desktopKey);
+      if (current != null) {
+        completed = await _migrateLegacyDocuments(current, latest);
+      }
     });
     return completed;
   }
@@ -101,18 +110,26 @@ class MathDrawingStorage {
     return decoded.cast<String, String>();
   }
 
-  static Future<void> _migrateLegacyDocuments(
+  static Future<bool> _migrateLegacyDocuments(
     Map<String, String> documents,
-    String? desktopKey,
+    LegacyPreferenceSnapshot snapshot,
   ) async {
     final remaining = await backend.migrateLegacyPreferenceDocuments(
       documents,
-      desktopKey,
+      snapshot.desktopKey,
       (pending, write, read) =>
           _importLegacyDocuments(pending, documents, write, read),
+      isCurrent: () async {
+        final latest = await backend.readLegacyPreference(_legacyDocumentsKey);
+        return !latest.retry && latest.value == snapshot.value;
+      },
     );
-    if (remaining == null) return;
+    if (remaining == null) return true;
     final preferences = await SharedPreferences.getInstance();
+    await preferences.reload();
+    final current = preferences.get(_legacyDocumentsKey);
+    // Another writer can change the preference while the import is running.
+    if (current != snapshot.value) return current == null;
     final saved = remaining.isEmpty
         ? await preferences.remove(_legacyDocumentsKey)
         : await preferences.setString(
@@ -122,6 +139,7 @@ class MathDrawingStorage {
     if (!saved) {
       throw StateError('Migrated drawings but could not remove the old index.');
     }
+    return true;
   }
 
   static Future<Map<String, String>> _importLegacyDocuments(

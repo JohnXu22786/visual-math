@@ -273,8 +273,9 @@ Future<bool> hasPendingLegacyPreferenceDocuments(
 Future<Map<String, String>?> migrateLegacyPreferenceDocuments(
   Map<String, String> documents,
   String? desktopKey,
-  LegacyPreferenceMigration migrate,
-) async {
+  LegacyPreferenceMigration migrate, {
+  required Future<bool> Function() isCurrent,
+}) async {
   if (desktopKey == null) {
     return migrate(
       documents,
