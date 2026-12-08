@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 
+import 'startup_test_utils.dart';
+
 class MemoryDrawings extends MathDrawingStorage
     implements MathDrawingFileManagement {
   final items = <String, MathDrawingDocument>{};
@@ -97,8 +99,8 @@ void main() {
     final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
     setScreen(tester, const Size(844, 390));
     addTearDown(tester.view.resetViewInsets);
-    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationRail),
@@ -250,8 +252,8 @@ void main() {
       setScreen(tester, const Size(390, 844));
       final storage = MemoryDrawings()
         ..items['Existing'] = document('Existing');
-      await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-      await tester.pumpAndSettle();
+      await tester.pumpWidget(buildTestExampleApp(storage));
+      await pumpStartupToWorkspace(tester);
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -298,8 +300,8 @@ void main() {
     });
     setScreen(tester, const Size(390, 844));
     final storage = MemoryDrawings();
-    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationBar),
@@ -377,8 +379,8 @@ void main() {
       ..items.addAll({
         for (final name in ['Alpha', 'Beta', 'Gamma']) name: document(name),
       });
-    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationBar),
@@ -437,8 +439,8 @@ void main() {
     setScreen(tester, const Size(1100, 780));
     final storage = MemoryDrawings()
       ..items.addAll({'Beta': document('Beta'), 'Alpha': document('Alpha')});
-    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationRail),

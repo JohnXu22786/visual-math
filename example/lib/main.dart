@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:visual_math/visual_math.dart';
 
+import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
 
 part 'drawing_file_manager.dart';
@@ -15,9 +16,14 @@ class VisualMathExampleApp extends StatefulWidget {
   const VisualMathExampleApp({
     super.key,
     this.documentStorage = const MathDrawingStorage(),
+    this.startupAudit,
   });
 
   final MathDrawingStorage documentStorage;
+  final Future<MathDrawingStoreAudit> Function(
+    void Function(MathDrawingStoreAuditProgress progress) onProgress,
+  )?
+  startupAudit;
 
   @override
   State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
@@ -31,27 +37,71 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   ThemeMode _themeMode = ThemeMode.system;
   bool _isEnglish = false;
   bool _mathematicalMode = true;
-  bool _preferencesLoaded = false;
+  late final StartupSequenceController _startup;
 
   @override
   void initState() {
     super.initState();
-    _loadPreferences();
+    _startup = StartupSequenceController(
+      loadPreferences: _loadPreferences,
+      audit:
+          widget.startupAudit ??
+          (onProgress) =>
+              const MathDrawingStoreAuditor().audit(onProgress: onProgress),
+    )..addListener(_startupChanged);
+    _startup.run();
+  }
+
+  void _startupChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _startup.removeListener(_startupChanged);
+    _startup.dispose();
+    super.dispose();
   }
 
   Future<void> _loadPreferences() async {
-    final preferences = await SharedPreferences.getInstance();
+    SharedPreferences? preferences;
+    try {
+      preferences = await SharedPreferences.getInstance();
+    } on Object {}
     if (!mounted) return;
     setState(() {
-      _themeMode = switch (preferences.getString(_themeKey)) {
+      _themeMode = _readThemeMode(preferences);
+      _isEnglish = _readLanguage(preferences);
+      _mathematicalMode = _readMathematicalMode(preferences);
+    });
+  }
+
+  ThemeMode _readThemeMode(SharedPreferences? preferences) {
+    try {
+      return switch (preferences?.getString(_themeKey)) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
         _ => ThemeMode.system,
       };
-      _isEnglish = preferences.getString(_languageKey) == 'en';
-      _mathematicalMode = preferences.getBool(_mathModeKey) ?? true;
-      _preferencesLoaded = true;
-    });
+    } on Object {
+      return ThemeMode.system;
+    }
+  }
+
+  bool _readLanguage(SharedPreferences? preferences) {
+    try {
+      return preferences?.getString(_languageKey) == 'en';
+    } on Object {
+      return false;
+    }
+  }
+
+  bool _readMathematicalMode(SharedPreferences? preferences) {
+    try {
+      return preferences?.getBool(_mathModeKey) ?? true;
+    } on Object {
+      return true;
+    }
   }
 
   Future<void> _setThemeMode(ThemeMode value) async {
@@ -94,22 +144,109 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       ),
       useMaterial3: true,
     ),
-    home: _preferencesLoaded
-        ? _VisualMathShell(
-            documentStorage: widget.documentStorage,
-            isEnglish: _isEnglish,
-            themeMode: _themeMode,
-            mathematicalMode: _mathematicalMode,
-            onThemeModeChanged: _setThemeMode,
-            onLanguageChanged: _setLanguage,
-            onMathematicalModeChanged: _setMathematicalMode,
-          )
-        : const Scaffold(body: Center(child: CircularProgressIndicator())),
+    home: AnimatedSwitcher(
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 240),
+      child: _startup.state.canEnterShell
+          ? _VisualMathShell(
+              key: const ValueKey('workspace-shell'),
+              documentStorage: widget.documentStorage,
+              isEnglish: _isEnglish,
+              themeMode: _themeMode,
+              mathematicalMode: _mathematicalMode,
+              onThemeModeChanged: _setThemeMode,
+              onLanguageChanged: _setLanguage,
+              onMathematicalModeChanged: _setMathematicalMode,
+              warningSummary: _warningSummary(_startup.state.audit, _isEnglish),
+            )
+          : VisualMathStartupPage(
+              key: const ValueKey('startup-page'),
+              progress:
+                  (_startup.state.phase == StartupSequencePhase.audit ||
+                          _startup.state.phase ==
+                              StartupSequencePhase.completionPending) &&
+                      _startup.state.totalDocuments > 0
+                  ? _startup.state.completedDocuments /
+                        _startup.state.totalDocuments
+                  : null,
+              isEnglish: _isEnglish,
+              appIcon: const AssetImage(
+                'assets/brand/visual-math-app-icon.png',
+              ),
+              status: _startupStatus(_startup.state, _isEnglish),
+              message: _startupMessage(_startup.state, _isEnglish),
+              checks: [
+                StartupCheckItem(
+                  label: _isEnglish ? 'Preferences' : '偏好设置',
+                  status:
+                      _startup.state.phase == StartupSequencePhase.preferences
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.idle
+                      ? StartupCheckStatus.waiting
+                      : StartupCheckStatus.complete,
+                ),
+                StartupCheckItem(
+                  label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
+                  status: _startup.state.phase == StartupSequencePhase.audit
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.blocked
+                      ? StartupCheckStatus.failed
+                      : _startup.state.phase ==
+                                StartupSequencePhase.completionPending ||
+                            _startup.state.canEnterShell
+                      ? StartupCheckStatus.complete
+                      : StartupCheckStatus.waiting,
+                  detail:
+                      (_startup.state.phase == StartupSequencePhase.audit ||
+                              _startup.state.phase ==
+                                  StartupSequencePhase.completionPending) &&
+                          _startup.state.totalDocuments > 0
+                      ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
+                      : null,
+                ),
+              ],
+              actionLabel: _startup.state.phase == StartupSequencePhase.blocked
+                  ? (_isEnglish ? 'Retry check' : '重试检查')
+                  : null,
+              onAction: _startup.state.phase == StartupSequencePhase.blocked
+                  ? _startup.run
+                  : null,
+            ),
+    ),
   );
+}
+
+String _startupStatus(StartupSequenceState state, bool en) =>
+    switch (state.phase) {
+      StartupSequencePhase.idle || StartupSequencePhase.preferences =>
+        en ? 'Loading preferences' : '正在读取偏好设置',
+      StartupSequencePhase.audit =>
+        en ? 'Checking saved drawings' : '正在检查已保存的绘图',
+      StartupSequencePhase.completionPending => en ? 'Ready' : '准备完成',
+      StartupSequencePhase.ready => en ? 'Ready' : '准备完成',
+      StartupSequencePhase.blocked =>
+        en ? 'Startup paused for safety' : '安全检查未通过，已暂停启动',
+    };
+
+String? _startupMessage(StartupSequenceState state, bool en) =>
+    state.phase == StartupSequencePhase.blocked
+    ? (en
+          ? 'Drawing storage could not be safely verified. No drawing data was changed. Retry after checking the storage location.'
+          : '无法安全验证绘图存储，因此暂不进入编辑器。检查过程没有修改绘图数据，可检查存储位置后重试。')
+    : null;
+
+String? _warningSummary(MathDrawingStoreAudit? audit, bool en) {
+  final count =
+      audit?.documents.where((document) => !document.isValid).length ?? 0;
+  if (count == 0) return null;
+  return en
+      ? '$count saved drawing(s) could not be verified. Other drawings remain available.'
+      : '$count 个已保存绘图无法验证，其他有效绘图仍可使用。';
 }
 
 class _VisualMathShell extends StatefulWidget {
   const _VisualMathShell({
+    super.key,
     required this.documentStorage,
     required this.isEnglish,
     required this.themeMode,
@@ -117,6 +254,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    this.warningSummary,
   });
 
   final MathDrawingStorage documentStorage;
@@ -126,6 +264,7 @@ class _VisualMathShell extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<bool> onLanguageChanged;
   final ValueChanged<bool> onMathematicalModeChanged;
+  final String? warningSummary;
 
   @override
   State<_VisualMathShell> createState() => _VisualMathShellState();
@@ -177,36 +316,58 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       body: SafeArea(
         top: _selectedIndex == 1,
         bottom: false,
-        child: Row(
+        child: Column(
           children: [
-            if (wide) ...[
-              NavigationRail(
-                scrollable: true,
-                selectedIndex: _selectedIndex,
-                onDestinationSelected: (index) =>
-                    setState(() => _selectedIndex = index),
-                labelType: NavigationRailLabelType.all,
-                destinations: [
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.home_outlined),
-                    selectedIcon: const Icon(Icons.home),
-                    label: Text(titles[0]),
-                  ),
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.folder_outlined),
-                    selectedIcon: const Icon(Icons.folder),
-                    label: Text(titles[1]),
-                  ),
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.settings_outlined),
-                    selectedIcon: const Icon(Icons.settings),
-                    label: Text(titles[2]),
+            if (widget.warningSummary != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                color: Theme.of(context).colorScheme.errorContainer,
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_outlined),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(widget.warningSummary!)),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: Row(
+                children: [
+                  if (wide) ...[
+                    NavigationRail(
+                      scrollable: true,
+                      selectedIndex: _selectedIndex,
+                      onDestinationSelected: (index) =>
+                          setState(() => _selectedIndex = index),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: [
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.home_outlined),
+                          selectedIcon: const Icon(Icons.home),
+                          label: Text(titles[0]),
+                        ),
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.folder_outlined),
+                          selectedIcon: const Icon(Icons.folder),
+                          label: Text(titles[1]),
+                        ),
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.settings_outlined),
+                          selectedIcon: const Icon(Icons.settings),
+                          label: Text(titles[2]),
+                        ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                  ],
+                  Expanded(
+                    key: const ValueKey('destination-pages'),
+                    child: content,
                   ),
                 ],
               ),
-              const VerticalDivider(width: 1),
-            ],
-            Expanded(key: const ValueKey('destination-pages'), child: content),
+            ),
           ],
         ),
       ),

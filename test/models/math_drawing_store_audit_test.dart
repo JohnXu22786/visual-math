@@ -19,10 +19,80 @@ void main() {
       if (await parent.exists()) await parent.delete(recursive: true);
     });
 
-    final result = await const MathDrawingStoreAuditor().audit();
+    var progressCallbacks = 0;
+    final result = await const MathDrawingStoreAuditor().audit(
+      onProgress: (_) {
+        progressCallbacks++;
+        throw StateError('presentation listener failed');
+      },
+    );
     expect(result.canContinue, isTrue);
     expect(result.documents, isEmpty);
+    expect(progressCallbacks, 1);
     expect(Directory('${parent.path}/visual_math').existsSync(), isFalse);
+  });
+
+  test('audits legacy desktop drawings without migrating them', () async {
+    final parent = await Directory.systemTemp.createTemp('vm-audit-legacy-');
+    final support = Directory('${parent.path}/support')..createSync();
+    final documents = Directory('${parent.path}/documents')..createSync();
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return switch (call.method) {
+            'getApplicationSupportDirectory' => support.path,
+            'getApplicationDocumentsDirectory' => documents.path,
+            _ => null,
+          };
+        });
+    final legacy = Directory('${documents.path}/visual_math')..createSync();
+    final data = utf8.encode('{damaged legacy drawing');
+    final drawing = File('${legacy.path}/old.vm')..writeAsBytesSync(data);
+    await File('${drawing.path}.name').writeAsString('Old drawing');
+    addTearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await parent.exists()) await parent.delete(recursive: true);
+    });
+
+    final result = await const MathDrawingStoreAuditor().audit();
+
+    expect(result.canContinue, isTrue);
+    expect(result.documents, hasLength(1));
+    expect(result.documents.single.name, 'Old drawing');
+    expect(result.documents.single.isValid, isFalse);
+    expect(await drawing.readAsBytes(), data);
+    expect(Directory('${support.path}/visual_math').existsSync(), isFalse);
+  });
+
+  test('blocks an unsafe legacy migration marker path', () async {
+    final parent = await Directory.systemTemp.createTemp('vm-audit-marker-');
+    final support = Directory('${parent.path}/support')..createSync();
+    final documents = Directory('${parent.path}/documents')..createSync();
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return switch (call.method) {
+            'getApplicationSupportDirectory' => support.path,
+            'getApplicationDocumentsDirectory' => documents.path,
+            _ => null,
+          };
+        });
+    final store = Directory('${support.path}/visual_math')..createSync();
+    Directory('${store.path}/.legacy-documents-migrated-v1').createSync();
+    final legacy = Directory('${documents.path}/visual_math')..createSync();
+    final data = utf8.encode('{still pending');
+    await File('${legacy.path}/old.vm').writeAsBytes(data);
+    addTearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await parent.exists()) await parent.delete(recursive: true);
+    });
+
+    final result = await const MathDrawingStoreAuditor().audit();
+
+    expect(result.canContinue, isFalse);
+    expect(result.findings.single.code, 'store_unavailable');
   });
 
   test(
@@ -157,7 +227,10 @@ void main() {
       await File('${store.path}/bad.vm.name').writeAsString('Bad');
       final before = store.listSync().map((entry) => entry.path).toSet();
 
-      final result = await const MathDrawingStoreAuditor().audit();
+      final progress = <MathDrawingStoreAuditProgress>[];
+      final result = await const MathDrawingStoreAuditor().audit(
+        onProgress: progress.add,
+      );
       expect(result.canContinue, isTrue);
       expect(result.documents.map((document) => document.isValid), [
         false,
@@ -167,6 +240,16 @@ void main() {
         'Bad',
         'Good',
       ]);
+      expect(
+        progress.map(
+          (event) => [event.completedDocuments, event.totalDocuments],
+        ),
+        [
+          [0, 2],
+          [1, 2],
+          [2, 2],
+        ],
+      );
       expect(await File('${store.path}/good.vm').readAsBytes(), valid);
       expect(await File('${store.path}/bad.vm').readAsBytes(), invalid);
       expect(store.listSync().map((entry) => entry.path).toSet(), before);
