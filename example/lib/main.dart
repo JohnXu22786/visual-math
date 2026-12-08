@@ -4,14 +4,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:visual_math/visual_math.dart';
 
+import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
 
+part 'drawing_file_manager.dart';
 part 'settings_destination.dart';
 
 void main() => runApp(const VisualMathExampleApp());
 
 class VisualMathExampleApp extends StatefulWidget {
-  const VisualMathExampleApp({super.key});
+  const VisualMathExampleApp({
+    super.key,
+    this.documentStorage = const MathDrawingStorage(),
+    this.startupAudit,
+  });
+
+  final MathDrawingStorage documentStorage;
+  final Future<MathDrawingStoreAudit> Function(
+    void Function(MathDrawingStoreAuditProgress progress) onProgress,
+  )?
+  startupAudit;
 
   @override
   State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
@@ -25,27 +37,71 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   ThemeMode _themeMode = ThemeMode.system;
   bool _isEnglish = false;
   bool _mathematicalMode = true;
-  bool _preferencesLoaded = false;
+  late final StartupSequenceController _startup;
 
   @override
   void initState() {
     super.initState();
-    _loadPreferences();
+    _startup = StartupSequenceController(
+      loadPreferences: _loadPreferences,
+      audit:
+          widget.startupAudit ??
+          (onProgress) =>
+              const MathDrawingStoreAuditor().audit(onProgress: onProgress),
+    )..addListener(_startupChanged);
+    _startup.run();
+  }
+
+  void _startupChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _startup.removeListener(_startupChanged);
+    _startup.dispose();
+    super.dispose();
   }
 
   Future<void> _loadPreferences() async {
-    final preferences = await SharedPreferences.getInstance();
+    SharedPreferences? preferences;
+    try {
+      preferences = await SharedPreferences.getInstance();
+    } on Object {}
     if (!mounted) return;
     setState(() {
-      _themeMode = switch (preferences.getString(_themeKey)) {
+      _themeMode = _readThemeMode(preferences);
+      _isEnglish = _readLanguage(preferences);
+      _mathematicalMode = _readMathematicalMode(preferences);
+    });
+  }
+
+  ThemeMode _readThemeMode(SharedPreferences? preferences) {
+    try {
+      return switch (preferences?.getString(_themeKey)) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
         _ => ThemeMode.system,
       };
-      _isEnglish = preferences.getString(_languageKey) == 'en';
-      _mathematicalMode = preferences.getBool(_mathModeKey) ?? true;
-      _preferencesLoaded = true;
-    });
+    } on Object {
+      return ThemeMode.system;
+    }
+  }
+
+  bool _readLanguage(SharedPreferences? preferences) {
+    try {
+      return preferences?.getString(_languageKey) == 'en';
+    } on Object {
+      return false;
+    }
+  }
+
+  bool _readMathematicalMode(SharedPreferences? preferences) {
+    try {
+      return preferences?.getBool(_mathModeKey) ?? true;
+    } on Object {
+      return true;
+    }
   }
 
   Future<void> _setThemeMode(ThemeMode value) async {
@@ -88,35 +144,127 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       ),
       useMaterial3: true,
     ),
-    home: _preferencesLoaded
-        ? _VisualMathShell(
-            isEnglish: _isEnglish,
-            themeMode: _themeMode,
-            mathematicalMode: _mathematicalMode,
-            onThemeModeChanged: _setThemeMode,
-            onLanguageChanged: _setLanguage,
-            onMathematicalModeChanged: _setMathematicalMode,
-          )
-        : const Scaffold(body: Center(child: CircularProgressIndicator())),
+    home: AnimatedSwitcher(
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 240),
+      child: _startup.state.canEnterShell
+          ? _VisualMathShell(
+              key: const ValueKey('workspace-shell'),
+              documentStorage: widget.documentStorage,
+              isEnglish: _isEnglish,
+              themeMode: _themeMode,
+              mathematicalMode: _mathematicalMode,
+              onThemeModeChanged: _setThemeMode,
+              onLanguageChanged: _setLanguage,
+              onMathematicalModeChanged: _setMathematicalMode,
+              warningSummary: _warningSummary(_startup.state.audit, _isEnglish),
+            )
+          : VisualMathStartupPage(
+              key: const ValueKey('startup-page'),
+              progress:
+                  (_startup.state.phase == StartupSequencePhase.audit ||
+                          _startup.state.phase ==
+                              StartupSequencePhase.completionPending) &&
+                      _startup.state.totalDocuments > 0
+                  ? _startup.state.completedDocuments /
+                        _startup.state.totalDocuments
+                  : null,
+              isEnglish: _isEnglish,
+              appIcon: const AssetImage(
+                'assets/brand/visual-math-app-icon.png',
+              ),
+              status: _startupStatus(_startup.state, _isEnglish),
+              message: _startupMessage(_startup.state, _isEnglish),
+              checks: [
+                StartupCheckItem(
+                  label: _isEnglish ? 'Preferences' : '偏好设置',
+                  status:
+                      _startup.state.phase == StartupSequencePhase.preferences
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.idle
+                      ? StartupCheckStatus.waiting
+                      : StartupCheckStatus.complete,
+                ),
+                StartupCheckItem(
+                  label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
+                  status: _startup.state.phase == StartupSequencePhase.audit
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.blocked
+                      ? StartupCheckStatus.failed
+                      : _startup.state.phase ==
+                                StartupSequencePhase.completionPending ||
+                            _startup.state.canEnterShell
+                      ? StartupCheckStatus.complete
+                      : StartupCheckStatus.waiting,
+                  detail:
+                      (_startup.state.phase == StartupSequencePhase.audit ||
+                              _startup.state.phase ==
+                                  StartupSequencePhase.completionPending) &&
+                          _startup.state.totalDocuments > 0
+                      ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
+                      : null,
+                ),
+              ],
+              actionLabel: _startup.state.phase == StartupSequencePhase.blocked
+                  ? (_isEnglish ? 'Retry check' : '重试检查')
+                  : null,
+              onAction: _startup.state.phase == StartupSequencePhase.blocked
+                  ? _startup.run
+                  : null,
+            ),
+    ),
   );
+}
+
+String _startupStatus(StartupSequenceState state, bool en) =>
+    switch (state.phase) {
+      StartupSequencePhase.idle || StartupSequencePhase.preferences =>
+        en ? 'Loading preferences' : '正在读取偏好设置',
+      StartupSequencePhase.audit =>
+        en ? 'Checking saved drawings' : '正在检查已保存的绘图',
+      StartupSequencePhase.completionPending => en ? 'Ready' : '准备完成',
+      StartupSequencePhase.ready => en ? 'Ready' : '准备完成',
+      StartupSequencePhase.blocked =>
+        en ? 'Startup paused for safety' : '安全检查未通过，已暂停启动',
+    };
+
+String? _startupMessage(StartupSequenceState state, bool en) =>
+    state.phase == StartupSequencePhase.blocked
+    ? (en
+          ? 'Drawing storage could not be safely verified. No drawing data was changed. Retry after checking the storage location.'
+          : '无法安全验证绘图存储，因此暂不进入编辑器。检查过程没有修改绘图数据，可检查存储位置后重试。')
+    : null;
+
+String? _warningSummary(MathDrawingStoreAudit? audit, bool en) {
+  final count =
+      audit?.documents.where((document) => !document.isValid).length ?? 0;
+  if (count == 0) return null;
+  return en
+      ? '$count saved drawing(s) could not be verified. Other drawings remain available.'
+      : '$count 个已保存绘图无法验证，其他有效绘图仍可使用。';
 }
 
 class _VisualMathShell extends StatefulWidget {
   const _VisualMathShell({
+    super.key,
+    required this.documentStorage,
     required this.isEnglish,
     required this.themeMode,
     required this.mathematicalMode,
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    this.warningSummary,
   });
 
+  final MathDrawingStorage documentStorage;
   final bool isEnglish;
   final ThemeMode themeMode;
   final bool mathematicalMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<bool> onLanguageChanged;
   final ValueChanged<bool> onMathematicalModeChanged;
+  final String? warningSummary;
 
   @override
   State<_VisualMathShell> createState() => _VisualMathShellState();
@@ -136,12 +284,20 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final titles = _destinations;
     final pages = [
       _HomeDestination(
+        documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         mathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
       ),
-      _FilesDestination(isEnglish: widget.isEnglish),
+      _DrawingFileManager(
+        documentStorage: widget.documentStorage,
+        isActive: _selectedIndex == 1,
+        isEnglish: widget.isEnglish,
+        mathematicalMode: widget.mathematicalMode,
+        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+      ),
       _SettingsDestination(
+        documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
         themeMode: widget.themeMode,
@@ -154,37 +310,66 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final content = IndexedStack(index: _selectedIndex, children: pages);
 
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_selectedIndex])),
-      body: Row(
-        children: [
-          if (wide) ...[
-            NavigationRail(
-              selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) =>
-                  setState(() => _selectedIndex = index),
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                NavigationRailDestination(
-                  icon: const Icon(Icons.home_outlined),
-                  selectedIcon: const Icon(Icons.home),
-                  label: Text(titles[0]),
+      appBar: _selectedIndex == 1
+          ? null
+          : AppBar(title: Text(titles[_selectedIndex])),
+      body: SafeArea(
+        top: _selectedIndex == 1,
+        bottom: false,
+        child: Column(
+          children: [
+            if (widget.warningSummary != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                color: Theme.of(context).colorScheme.errorContainer,
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_outlined),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(widget.warningSummary!)),
+                  ],
                 ),
-                NavigationRailDestination(
-                  icon: const Icon(Icons.folder_outlined),
-                  selectedIcon: const Icon(Icons.folder),
-                  label: Text(titles[1]),
-                ),
-                NavigationRailDestination(
-                  icon: const Icon(Icons.settings_outlined),
-                  selectedIcon: const Icon(Icons.settings),
-                  label: Text(titles[2]),
-                ),
-              ],
+              ),
+            Expanded(
+              child: Row(
+                children: [
+                  if (wide) ...[
+                    NavigationRail(
+                      scrollable: true,
+                      selectedIndex: _selectedIndex,
+                      onDestinationSelected: (index) =>
+                          setState(() => _selectedIndex = index),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: [
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.home_outlined),
+                          selectedIcon: const Icon(Icons.home),
+                          label: Text(titles[0]),
+                        ),
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.folder_outlined),
+                          selectedIcon: const Icon(Icons.folder),
+                          label: Text(titles[1]),
+                        ),
+                        NavigationRailDestination(
+                          icon: const Icon(Icons.settings_outlined),
+                          selectedIcon: const Icon(Icons.settings),
+                          label: Text(titles[2]),
+                        ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                  ],
+                  Expanded(
+                    key: const ValueKey('destination-pages'),
+                    child: content,
+                  ),
+                ],
+              ),
             ),
-            const VerticalDivider(width: 1),
           ],
-          Expanded(key: const ValueKey('destination-pages'), child: content),
-        ],
+        ),
       ),
       bottomNavigationBar: wide
           ? null
@@ -216,11 +401,13 @@ class _VisualMathShellState extends State<_VisualMathShell> {
 
 class _HomeDestination extends StatelessWidget {
   const _HomeDestination({
+    required this.documentStorage,
     required this.isEnglish,
     required this.mathematicalMode,
     required this.onMathematicalModeChanged,
   });
 
+  final MathDrawingStorage documentStorage;
   final bool isEnglish;
   final bool mathematicalMode;
   final ValueChanged<bool> onMathematicalModeChanged;
@@ -230,6 +417,7 @@ class _HomeDestination extends StatelessWidget {
     children: [
       Expanded(
         child: MathDrawingPage(
+          documentStorage: documentStorage,
           initialMathematicalMode: mathematicalMode,
           onMathematicalModeChanged: onMathematicalModeChanged,
           options: MathWorkspaceOptions(
@@ -237,31 +425,9 @@ class _HomeDestination extends StatelessWidget {
             showScaffold: false,
             showAppBar: false,
             presentation: MathWorkspacePresentation(
-              labels: MathWorkspaceLabels(
-                pageTitle: isEnglish ? 'Graphs' : '数学绘图',
-                addFormula: isEnglish ? 'Add formula' : '添加公式',
-                view2D: isEnglish ? 'Graphs' : '图像',
-                view3D: isEnglish ? 'Geometry' : '几何',
-                removeFormulaTitle: isEnglish ? 'Remove formula' : '删除公式',
-                confirmRemoveFormula: isEnglish
-                    ? 'Remove formula {index}?'
-                    : '确定要删除"公式 {index}"吗？',
-                selectColorTitle: isEnglish ? 'Select color' : '选择颜色',
-                cancel: isEnglish ? 'Cancel' : '取消',
-                removeFormula: isEnglish ? 'Remove' : '删除',
-                removeFormulaTooltip: isEnglish ? 'Remove formula' : '删除公式',
-                hideFormula: isEnglish ? 'Hide formula' : '隐藏公式',
-                showFormula: isEnglish ? 'Show formula' : '显示公式',
-                plotFormula: isEnglish ? 'Plot' : '绘制',
-                fit2DCanvas: isEnglish ? 'Fit graph' : '缩放至适合',
-                zoomIn: isEnglish ? 'Zoom in' : '放大',
-                zoomOut: isEnglish ? 'Zoom out' : '缩小',
-                formulaLabel: isEnglish ? 'Formula {index}' : '公式 {index}',
-                formulaColorLabel: isEnglish
-                    ? 'Formula color {index}'
-                    : '公式颜色 {index}',
-                translate: isEnglish ? _englishWorkspaceLabel : null,
-              ),
+              labels: isEnglish
+                  ? _englishAppWorkspaceLabels()
+                  : const MathWorkspaceLabels(view2D: '图像', view3D: '几何'),
               responsiveBreakpoint: 720,
             ),
           ),
@@ -409,27 +575,15 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   );
 }
 
-class _FilesDestination extends StatelessWidget {
-  const _FilesDestination({required this.isEnglish});
-
-  final bool isEnglish;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Text(
-      isEnglish ? 'Files will be available here.' : '文件功能后续开放',
-      style: Theme.of(context).textTheme.titleMedium,
-    ),
-  );
-}
-
 class ExampleMenu extends StatelessWidget {
   const ExampleMenu({
     super.key,
     this.documentStorage = const MathDrawingStorage(),
+    this.isEnglish = false,
   });
 
   final MathDrawingStorage documentStorage;
+  final bool isEnglish;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -440,7 +594,10 @@ class ExampleMenu extends StatelessWidget {
         _ExampleLink(
           title: 'Files',
           subtitle: 'Open a saved drawing.',
-          page: FilesPage(documentStorage: documentStorage),
+          page: FilesPage(
+            documentStorage: documentStorage,
+            isEnglish: isEnglish,
+          ),
         ),
         _ExampleLink(
           title: 'Standalone 2D canvas',
@@ -459,127 +616,6 @@ class ExampleMenu extends StatelessWidget {
         ),
         const _CapabilitiesCard(),
       ],
-    ),
-  );
-}
-
-class FilesPage extends StatefulWidget {
-  const FilesPage({super.key, required this.documentStorage});
-
-  final MathDrawingStorage documentStorage;
-
-  @override
-  State<FilesPage> createState() => _FilesPageState();
-}
-
-class _FilesPageState extends State<FilesPage> {
-  late Future<List<String>> _names;
-  bool _opening = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  void _refresh() => _names = widget.documentStorage.listNames();
-
-  Future<void> _open(String name) async {
-    if (_opening) return;
-    setState(() => _opening = true);
-    try {
-      final document = await widget.documentStorage.load(name);
-      if (!mounted) return;
-      if (document == null) {
-        _showOpenError('找不到此绘图文件。请选择其他绘图。');
-        return;
-      }
-      final controller = MathDrawingController();
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => MathDrawingPage(
-            controller: controller,
-            initialDocument: document,
-            documentStorage: widget.documentStorage,
-          ),
-        ),
-      );
-      if (mounted) setState(_refresh);
-    } catch (error) {
-      if (!mounted) return;
-      // The decoder also uses these compatibility errors for invalid metadata.
-      final message = switch (error) {
-        FormatException(:final message)
-            when message.startsWith('Unsupported .vm document version:') =>
-          '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
-        FormatException(:final message)
-            when message.startsWith(
-              'This document requires unsupported features.',
-            ) =>
-          '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
-        FormatException() => '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
-        _ => '无法打开绘图。请重试，或选择其他绘图。',
-      };
-      _showOpenError(message);
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-  }
-
-  void _showOpenError(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  Future<void> _startDrawing() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            MathDrawingPage(documentStorage: widget.documentStorage),
-      ),
-    );
-    if (mounted) setState(_refresh);
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Files')),
-    body: FutureBuilder<List<String>>(
-      future: _names,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return const Center(child: Text('无法读取绘图列表。请返回后重试。'));
-        }
-        final names = snapshot.data!;
-        if (names.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('没有已保存的绘图'),
-                const SizedBox(height: 12),
-                TextButton.icon(
-                  onPressed: _startDrawing,
-                  icon: const Icon(Icons.draw_outlined),
-                  label: const Text('前往绘图'),
-                ),
-              ],
-            ),
-          );
-        }
-        return ListView(
-          children: [
-            for (final name in names)
-              ListTile(
-                title: Text(name),
-                onTap: _opening ? null : () => _open(name),
-              ),
-          ],
-        );
-      },
     ),
   );
 }
@@ -709,6 +745,31 @@ class _CustomizedWorkspaceExampleState
     ),
   );
 }
+
+MathWorkspaceLabels _englishAppWorkspaceLabels({
+  String pageTitle = 'Graphs',
+  String Function(String) translate = _englishWorkspaceLabel,
+}) => MathWorkspaceLabels(
+  pageTitle: pageTitle,
+  addFormula: 'Add formula',
+  view2D: 'Graphs',
+  view3D: 'Geometry',
+  removeFormulaTitle: 'Remove formula',
+  confirmRemoveFormula: 'Remove formula {index}?',
+  selectColorTitle: 'Select color',
+  cancel: 'Cancel',
+  removeFormula: 'Remove',
+  removeFormulaTooltip: 'Remove formula',
+  hideFormula: 'Hide formula',
+  showFormula: 'Show formula',
+  plotFormula: 'Plot',
+  fit2DCanvas: 'Fit graph',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  formulaLabel: 'Formula {index}',
+  formulaColorLabel: 'Formula color {index}',
+  translate: translate,
+);
 
 // Translate additional package-owned canvas and toolbar strings as needed.
 // Unmapped text intentionally remains the package's source-language label.

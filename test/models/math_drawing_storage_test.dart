@@ -25,6 +25,99 @@ Future<void> _holdReservationUntilKilled(List<Object?> arguments) async {
   if (reservation != null) await ReceivePort().first;
 }
 
+final class _InterruptDrawingWrite extends IOOverrides {
+  _InterruptDrawingWrite(
+    this.drawingPath, {
+    this.tempSuffix,
+    this.interruptSidecarRead = false,
+    this.blockSidecarPublish = false,
+  });
+
+  final String drawingPath;
+  final String? tempSuffix;
+  final bool interruptSidecarRead;
+  final bool blockSidecarPublish;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (path == '$drawingPath.name') {
+      return _InterruptedWriteFile(file, interruptRead: interruptSidecarRead);
+    }
+    final suffix = tempSuffix;
+    if (suffix != null &&
+        path.startsWith('$drawingPath.') &&
+        path.endsWith(suffix)) {
+      return _InterruptedWriteFile(file, blockPublish: blockSidecarPublish);
+    }
+    return file;
+  }
+}
+
+class _InterruptedWriteFile implements File {
+  _InterruptedWriteFile(
+    this.file, {
+    this.interruptRead = false,
+    this.blockPublish = false,
+  });
+
+  final File file;
+  final bool interruptRead;
+  final bool blockPublish;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    if (interruptRead) {
+      throw FileSystemException('Sidecar read denied', path);
+    }
+    return file.readAsString(encoding: encoding);
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    if (blockPublish) throw FileSystemException('Sidecar cleanup denied', path);
+    return file.delete(recursive: recursive);
+  }
+
+  @override
+  File renameSync(String newPath) {
+    if (blockPublish) throw FileSystemException('Sidecar publish denied', path);
+    return file.renameSync(newPath);
+  }
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) => writeAsBytes(encoding.encode(contents), mode: mode, flush: flush);
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) async {
+    if (blockPublish) return file.writeAsBytes(bytes, mode: mode, flush: flush);
+    await file.writeAsBytes(const [], mode: mode, flush: true);
+    throw FileSystemException(
+      'Interrupted drawing write',
+      file.path,
+      const OSError('No space left on device', 28),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -416,6 +509,247 @@ void main() {
       );
     },
   );
+
+  test(
+    'renames a drawing without changing its payload or replacing a target',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'visual-math-rename-',
+      );
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(channel, null);
+        await directory.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({});
+      const storage = MathDrawingStorage();
+      final drawing = MathDrawingSnapshot(
+        formulas: const [FormulaEntry(rawExpression: 'x^2')],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      );
+      await storage.save(
+        MathDrawingDocument(
+          name: 'Source',
+          drawing: drawing,
+          extensions: const {'source': true},
+        ),
+      );
+      await storage.save(
+        MathDrawingDocument(name: 'Existing', drawing: drawing),
+      );
+      await expectLater(
+        storage.fileManagement!.rename('Source', 'Existing'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Source'))?.extensions, {'source': true});
+      expect((await storage.load('Existing'))?.extensions, isEmpty);
+      final sourceFile = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .singleWhere(
+            (f) =>
+                f.path.endsWith('.vm') &&
+                f.readAsStringSync().contains('Source'),
+          );
+      final source = sourceFile.readAsStringSync().replaceFirst(
+        '{',
+        '{"opaque":900719925474099312345,',
+      );
+      await sourceFile.writeAsString(source);
+
+      expect(await storage.fileManagement!.copy('Source', 'Copied'), isTrue);
+      await expectLater(
+        storage.fileManagement!.copy('Source', 'Copied'),
+        throwsA(isA<DuplicateDrawingException>()),
+      );
+      expect((await storage.load('Copied'))?.name, 'Copied');
+      expect(await storage.listNames(), ['Copied', 'Existing', 'Source']);
+      final copiedPayloads = Directory('${directory.path}/visual_math')
+          .listSync()
+          .whereType<File>()
+          .where(
+            (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+          );
+      expect(copiedPayloads, hasLength(2));
+
+      final copy = copiedPayloads.singleWhere(
+        (file) => File('${file.path}.name').readAsStringSync() == 'Copied',
+      );
+      await Directory('${copy.path}.reserve').create();
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+      final lock = File('${copy.path}.reserve.lock');
+      await lock.delete();
+      await Directory(lock.path).create();
+      await copy.writeAsString(source);
+      await File('${copy.path}.name').writeAsString('Copied');
+      await storage.delete('Copied');
+      expect(await storage.load('Copied'), isNull);
+
+      expect(await storage.fileManagement!.rename('Source', 'Renamed'), isTrue);
+      expect(
+        await storage.fileManagement!.rename('Source', 'Another'),
+        isFalse,
+      );
+      expect(await storage.listNames(), ['Existing', 'Renamed']);
+      final renamed = await storage.load('Renamed');
+      expect(renamed?.name, 'Renamed');
+      expect(renamed?.extensions, {'source': true});
+      expect(renamed?.drawing.formulas.single.rawExpression, 'x^2');
+      expect(
+        Directory('${directory.path}/visual_math')
+            .listSync()
+            .whereType<File>()
+            .any(
+              (f) => f.path.endsWith('.vm') && f.readAsStringSync() == source,
+            ),
+        isTrue,
+      );
+    },
+  );
+
+  test('failed overwrites preserve renamed and copied drawings', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'visual-math-interrupted-overwrite-',
+    );
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await directory.delete(recursive: true);
+    });
+    SharedPreferences.setMockInitialValues({});
+    const storage = MathDrawingStorage();
+    MathDrawingDocument document(String name, String formula) =>
+        MathDrawingDocument(
+          name: name,
+          extensions: const {'origin': 'preserve metadata'},
+          drawing: MathDrawingSnapshot(
+            formulas: [FormulaEntry(rawExpression: formula)],
+            parameters: const {},
+            activeView: ViewMode.mode2D,
+            activeTool: ConstructionTool.move,
+            viewport2D: Viewport.defaultViewport(),
+            camera3D: const Camera3D(),
+            projection3D: ProjectionType.parallel,
+            scene3D: const [],
+          ),
+        );
+
+    final original = document('Original', 'x^2');
+    await storage.save(original);
+    expect(await storage.fileManagement!.copy('Original', 'Copied'), isTrue);
+    final folder = Directory(
+      '${directory.path}${Platform.pathSeparator}visual_math',
+    );
+    File sidecarFor(String name) =>
+        folder.listSync().whereType<File>().singleWhere(
+          (file) =>
+              file.path.endsWith('.vm.name') && file.readAsStringSync() == name,
+        );
+    File payloadFor(File sidecar) =>
+        File(sidecar.path.substring(0, sidecar.path.length - '.name'.length));
+
+    // Deletion can leave a matching sidecar behind when it is still open.
+    final copied = payloadFor(sidecarFor('Copied'));
+    await copied.delete();
+    expect(
+      await IOOverrides.runWithIOOverrides(
+        () => storage.fileManagement!.copy('Original', 'Copied'),
+        _InterruptDrawingWrite(copied.path, tempSuffix: '.tmp.name'),
+      ),
+      isTrue,
+    );
+    expect(await storage.fileManagement!.rename('Original', 'Renamed'), isTrue);
+    expect(await storage.listNames(), ['Copied', 'Renamed']);
+
+    for (final name in ['Copied', 'Renamed']) {
+      final interruptSidecarRead = name == 'Copied';
+      final sidecar = sidecarFor(name);
+      final target = payloadFor(sidecar);
+      final before = await target.readAsBytes();
+      expect(before, utf8.encode(original.encode()));
+      final edited = document(name, 'x^3');
+
+      await expectLater(
+        IOOverrides.runWithIOOverrides(
+          () => storage.save(edited, overwrite: true),
+          _InterruptDrawingWrite(
+            target.path,
+            tempSuffix: interruptSidecarRead ? '.tmp.name' : '.tmp',
+            interruptSidecarRead: interruptSidecarRead,
+          ),
+        ),
+        throwsA(
+          isA<FileSystemException>().having(
+            (error) => error.osError?.errorCode,
+            'error code',
+            28,
+          ),
+        ),
+      );
+      expect(await storage.listNames(), ['Copied', 'Renamed']);
+      expect(await storage.load('Original'), isNull);
+      expect(
+        (await storage.load(name))?.drawing.formulas.single.rawExpression,
+        'x^2',
+      );
+      expect(await target.readAsBytes(), before);
+      expect(await sidecar.readAsString(), name);
+
+      if (interruptSidecarRead) {
+        await expectLater(
+          IOOverrides.runWithIOOverrides(
+            () => storage.save(edited, overwrite: true),
+            _InterruptDrawingWrite(
+              target.path,
+              tempSuffix: '.tmp.name',
+              interruptSidecarRead: true,
+              blockSidecarPublish: true,
+            ),
+          ),
+          throwsA(
+            isA<FileSystemException>().having(
+              (error) => error.message,
+              'message',
+              'Sidecar publish denied',
+            ),
+          ),
+        );
+        expect(
+          folder.listSync().where((file) => file.path.endsWith('.tmp')),
+          isEmpty,
+        );
+        expect(await target.readAsBytes(), before);
+      }
+
+      await IOOverrides.runWithIOOverrides(
+        () => storage.save(edited, overwrite: true),
+        _InterruptDrawingWrite(
+          target.path,
+          tempSuffix: interruptSidecarRead ? null : '.tmp.name',
+          interruptSidecarRead: interruptSidecarRead,
+        ),
+      );
+      expect(await storage.listNames(), ['Copied', 'Renamed']);
+      expect(
+        (await storage.load(name))?.drawing.formulas.single.rawExpression,
+        'x^3',
+      );
+      expect(await sidecar.readAsString(), name);
+    }
+  });
 
   test('rejects blank document names before touching storage', () async {
     final directory = await Directory.systemTemp.createTemp(

@@ -1065,13 +1065,45 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     });
   }
 
+  Widget _drawingDecisionDialog(
+    BuildContext context, {
+    required Widget title,
+    required Widget content,
+    required List<Widget> actions,
+  }) {
+    final view = MediaQuery.of(context);
+    final height = view.size.height - view.viewInsets.vertical;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: 40,
+        vertical: height < 320 ? 8 : 24,
+      ),
+      title: title,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          content,
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            overflowAlignment: OverflowBarAlignment.end,
+            children: actions,
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<String?> _askDocumentName() async {
+    final resolve = widget.options.presentation.labels.resolve;
     var value = '';
     var validationMessage = '';
     return _showWorkspaceDialog<String>(
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('保存绘图'),
+        builder: (context, setDialogState) => _drawingDecisionDialog(
+          context,
+          title: Text(resolve('保存绘图')),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1085,7 +1117,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   }
                 },
                 decoration: InputDecoration(
-                  labelText: '名称',
+                  labelText: resolve('名称'),
                   hintText: _currentDocumentName,
                 ),
               ),
@@ -1101,18 +1133,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
+              child: Text(resolve('取消')),
             ),
             TextButton(
               onPressed: () {
                 final name = value.trim();
                 if (name.isEmpty) {
-                  setDialogState(() => validationMessage = '请输入绘图名称后继续。');
+                  setDialogState(
+                    () => validationMessage = resolve('请输入绘图名称后继续。'),
+                  );
                   return;
                 }
                 Navigator.pop(context, name);
               },
-              child: const Text('继续'),
+              child: Text(resolve('继续')),
             ),
           ],
         ),
@@ -1237,18 +1271,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     } on DuplicateDrawingException {
       await _waitForVisibleWorkspace(isCurrentSave);
       if (!canContinue()) return null;
+      final resolve = widget.options.presentation.labels.resolve;
       final overwrite = await _showWorkspaceDialog<bool>(
-        builder: (context) => AlertDialog(
-          title: const Text('同名绘图已存在'),
-          content: Text('要覆盖“$name”吗？'),
+        builder: (context) => _drawingDecisionDialog(
+          context,
+          title: Text(resolve('同名绘图已存在')),
+          content: Text(resolve('要覆盖“{name}”吗？').replaceAll('{name}', name)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
+              child: Text(resolve('取消')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('覆盖'),
+              child: Text(resolve('覆盖')),
             ),
           ],
         ),
@@ -1258,12 +1294,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
         await _waitForVisibleWorkspace(isCurrentSave);
-        if (canContinue()) _showError('无法保存绘图：$error');
+        if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
         return null;
       }
     } catch (error) {
       await _waitForVisibleWorkspace(isCurrentSave);
-      if (canContinue()) _showError('无法保存绘图：$error');
+      if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
       return null;
     }
     // A write that already started can finish even if another drawing opens.
@@ -1459,6 +1495,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (watchUnreadInput) {
       _recheckOpenAfterInputSettles = onPendingInputSettled;
     }
+    final resolve = widget.options.presentation.labels.resolve;
     final decision =
         await _showWorkspaceDialog<_UnsavedDecision>(
           builder: (context) => StatefulBuilder(
@@ -1469,21 +1506,24 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   onPendingInputSettled();
                 });
               }
-              return AlertDialog(
-                title: const Text('有未保存的更改'),
+              return _drawingDecisionDialog(
+                context,
+                title: Text(resolve('有未保存的更改')),
                 content: Text(
-                  hasUnreadEdits
-                      ? '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？'
-                      : currentFingerprint == null
-                      ? '绘图数据无法保存。要放弃更改，还是取消后继续编辑？'
-                      : leaving
-                      ? '离开绘图前，如何处理当前更改？'
-                      : '打开其他绘图前，如何处理当前更改？',
+                  resolve(
+                    hasUnreadEdits
+                        ? '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？'
+                        : currentFingerprint == null
+                        ? '绘图数据无法保存。要放弃更改，还是取消后继续编辑？'
+                        : leaving
+                        ? '离开绘图前，如何处理当前更改？'
+                        : '打开其他绘图前，如何处理当前更改？',
+                  ),
                 ),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('取消'),
+                    child: Text(resolve('取消')),
                   ),
                   TextButton(
                     onPressed: loading
@@ -1532,13 +1572,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                               );
                             }
                           },
-                    child: const Text('放弃'),
+                    child: Text(resolve('放弃')),
                   ),
                   TextButton(
                     onPressed: canSave
                         ? () => Navigator.pop(context, _UnsavedDecision.save)
                         : null,
-                    child: const Text('保存'),
+                    child: Text(resolve('保存')),
                   ),
                 ],
               );
@@ -1759,18 +1799,22 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     } catch (error) {
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
       if (_isCurrentDrawingRequest(request)) {
-        _showError('无法读取绘图列表：$error');
+        _showError('无法读取绘图列表：{error}', detail: error);
       }
       return;
     }
     await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
     if (!_isCurrentDrawingRequest(request)) return;
+    final resolve = widget.options.presentation.labels.resolve;
     final selected = await _showWorkspaceDialog<String>(
       builder: (context) => SimpleDialog(
-        title: const Text('打开绘图'),
+        title: Text(resolve('打开绘图')),
         children: names.isEmpty
-            ? const [
-                Padding(padding: EdgeInsets.all(20), child: Text('没有已保存的绘图')),
+            ? [
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(resolve('没有已保存的绘图')),
+                ),
               ]
             : [
                 for (final name in names)
@@ -1886,7 +1930,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         }
         _showError(message);
       } else {
-        _showError('无法打开绘图：$error');
+        _showError('无法打开绘图：{error}', detail: error);
       }
     } finally {
       if (identical(_activeOpenPauses, pausedEditors)) _activeOpenPauses = null;
@@ -2899,16 +2943,23 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  void _showError(String msg) {
+  void _showError(String template, {Object? detail}) {
+    final msg = detail == null
+        ? template
+        : template.replaceAll('{error}', '$detail');
     _plotError = msg;
     _notifyHost(() => widget.controller?.onError?.call(msg));
     if (!mounted) return;
+    final presentation = widget.options.presentation;
+    final localized = presentation.labels.resolve(template);
+    final message = detail == null
+        ? localized
+        : localized == template
+        ? presentation.labels.resolve(msg)
+        : localized.replaceAll('{error}', '$detail');
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: widget.options.presentation.buildError(
-          context,
-          widget.options.presentation.labels.resolve(msg),
-        ),
+        content: presentation.buildError(context, message),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
       ),
@@ -2929,7 +2980,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       actions: [
         IconButton(
           icon: const Icon(Icons.folder_open),
-          tooltip: '打开绘图',
+          tooltip: labels.resolve('打开绘图'),
           onPressed: _openDrawingList,
         ),
         IconButton(
@@ -2938,7 +2989,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 ? Icons.save_outlined
                 : Icons.hourglass_top,
           ),
-          tooltip: '保存绘图',
+          tooltip: labels.resolve('保存绘图'),
           onPressed: _pendingDrawingSave != null
               ? null
               : () {
@@ -2972,8 +3023,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         final hasViewSelector =
             widget.options.show2D &&
             widget.options.show3D &&
-            (widget.options.showViewSelector ||
-                widget.options.viewSelectorBuilder != null);
+            (widget.options.viewSelectorBuilder != null ||
+                (widget.options.showViewSelector &&
+                    constraints.maxHeight >= 48));
         final availableHeight =
             (constraints.maxHeight - (hasViewSelector ? 48 : 0))
                 .clamp(0.0, double.infinity)
@@ -3257,9 +3309,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 children: [
                   Icon(Icons.show_chart, size: 18),
                   SizedBox(width: 6),
-                  Text(
-                    widget.options.presentation.labels.resolve(
-                      widget.options.presentation.labels.view2D,
+                  Flexible(
+                    child: Text(
+                      widget.options.presentation.labels.resolve(
+                        widget.options.presentation.labels.view2D,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
@@ -3277,9 +3333,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 children: [
                   Icon(Icons.view_in_ar, size: 18),
                   SizedBox(width: 6),
-                  Text(
-                    widget.options.presentation.labels.resolve(
-                      widget.options.presentation.labels.view3D,
+                  Flexible(
+                    child: Text(
+                      widget.options.presentation.labels.resolve(
+                        widget.options.presentation.labels.view3D,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
@@ -3507,60 +3567,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   // ==================================================================
 
   Widget _buildCanvas(ColorScheme cs) {
-    void toggleDisplaySetting(String setting) {
-      final canvas = _canvasKey.currentState;
-      if (canvas == null) return;
-      canvas.setDisplaySettings(
-        showAxes: setting == 'axes' ? !canvas.showAxes : canvas.showAxes,
-        showGrid: setting == 'grid' ? !canvas.showGrid : canvas.showGrid,
-        showZeros: setting == 'zeros' ? !canvas.showZeros : canvas.showZeros,
-        showExtrema: setting == 'extrema'
-            ? !canvas.showExtrema
-            : canvas.showExtrema,
-      );
-      _syncController();
-    }
-
     final defaultActions = _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
           ? Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                PopupMenuButton<String>(
-                  tooltip: '2D显示设置',
-                  onSelected: toggleDisplaySetting,
-                  itemBuilder: (context) => [
-                    PopupMenuItem(
-                      value: 'axes',
-                      child: Text(
-                        '${_canvasKey.currentState?.showAxes == true ? '✓ ' : ''}坐标轴',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'grid',
-                      child: Text(
-                        '${_canvasKey.currentState?.showGrid == true ? '✓ ' : ''}网格',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'zeros',
-                      child: Text(
-                        '${_canvasKey.currentState?.showZeros == true ? '✓ ' : ''}零点',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'extrema',
-                      child: Text(
-                        '${_canvasKey.currentState?.showExtrema == true ? '✓ ' : ''}极值点',
-                      ),
-                    ),
-                  ],
-                  child: const Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Icon(Icons.tune),
-                  ),
-                ),
                 _floatingControl(
                   icon: Icons.filter_center_focus,
                   tooltip: widget.options.presentation.labels.resolve(
@@ -3602,21 +3614,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                       _canvasKey.currentState?.zoomOut();
                     }
                   },
-                ),
-                PopupMenuButton<String>(
-                  tooltip: '更多画布工具与定积分面积',
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (_) => _showDefiniteIntegralDialog(),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'area',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.area_chart),
-                        title: Text('定积分与面积'),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             )
@@ -3678,6 +3675,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   },
                   onViewportChange: (_, __, ___, ____) =>
                       _report2DViewportChange(),
+                  onDisplaySettingsChanged: _syncController,
+                  onDefiniteIntegralRequest: _showDefiniteIntegralDialog,
                   onError: (msg) {
                     debugPrint('[MathDrawing] Canvas error: $msg');
                     _notifyHost(() => widget.controller?.onError?.call(msg));
@@ -3769,6 +3768,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   Widget _buildLocalAnalysisPanel(ColorScheme colorScheme) {
     final formulas = _analysisFormulas;
+    if (formulas.isEmpty) return const SizedBox.shrink();
     final selected = _selectedAnalysisFormula;
     final result = _selectedLocalDerivative;
     final panelWidth = dart_math
@@ -3833,57 +3833,47 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (formulas.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '绘制显式函数后可分析导数与临界点。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                )
-              else ...[
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _openLocalAnalysisDialog,
-                    icon: const Icon(Icons.tune, size: 18),
-                    label: const Text('选择函数与分析位置'),
-                  ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _openLocalAnalysisDialog,
+                  icon: const Icon(Icons.tune, size: 18),
+                  label: const Text('选择函数与分析位置'),
                 ),
-                const SizedBox(height: 6),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                derivativeDescription(),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              Text(
+                result?.hasFiniteTangent == true
+                    ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
+                    : result?.status ==
+                          LocalDerivativeStatus.possibleVerticalTangent
+                    ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
+                    : '导数未能可靠估计，切线与法线不可用。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (criticalPoints.isNotEmpty) ...[
+                const Divider(height: 12),
                 Text(
-                  derivativeDescription(),
-                  style: Theme.of(context).textTheme.bodySmall,
+                  '当前视窗内的采样分类',
+                  style: Theme.of(context).textTheme.labelMedium,
                 ),
-                Text(
-                  result?.hasFiniteTangent == true
-                      ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
-                      : result?.status ==
-                            LocalDerivativeStatus.possibleVerticalTangent
-                      ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
-                      : '导数未能可靠估计，切线与法线不可用。',
-                  style: Theme.of(context).textTheme.bodySmall,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 72),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final point in criticalPoints)
+                        Text(
+                          '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
                 ),
-                if (criticalPoints.isNotEmpty) ...[
-                  const Divider(height: 12),
-                  Text(
-                    '当前视窗内的采样分类',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 72),
-                    child: ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final point in criticalPoints)
-                          Text(
-                            '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
               ],
             ],
           ),
