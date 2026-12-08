@@ -12,10 +12,13 @@ class FilesPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Files')),
-    body: _DrawingFileManager(
-      documentStorage: documentStorage,
-      isEnglish: isEnglish,
+    body: SafeArea(
+      top: true,
+      bottom: false,
+      child: _DrawingFileManager(
+        documentStorage: documentStorage,
+        isEnglish: isEnglish,
+      ),
     ),
   );
 }
@@ -462,7 +465,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 icon: const Icon(Icons.select_all),
               ),
             ] else ...[
-              const Spacer(),
+              Expanded(
+                child: Text(
+                  _text('文件', 'Files'),
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
               PopupMenuButton<bool>(
                 tooltip: _text('名称排序', 'Sort by name'),
                 icon: const Icon(Icons.sort),

@@ -49,6 +49,12 @@ class MathCanvas extends StatefulWidget {
   /// Called when an expression cannot be parsed or plotted.
   final OnError? onError;
 
+  /// Called after a display setting is changed from the canvas menu.
+  final VoidCallback? onDisplaySettingsChanged;
+
+  /// Called when the canvas menu requests the definite integral dialog.
+  final VoidCallback? onDefiniteIntegralRequest;
+
   /// Whether touch and stylus gestures can pan or zoom the canvas.
   final bool allowTouchGestures;
 
@@ -69,6 +75,8 @@ class MathCanvas extends StatefulWidget {
     this.onCoordinateUpdate,
     this.onViewportChange,
     this.onError,
+    this.onDisplaySettingsChanged,
+    this.onDefiniteIntegralRequest,
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
     this.localAnalysis,
@@ -1115,9 +1123,22 @@ class MathCanvasState extends State<MathCanvas> {
     switch (value) {
       case 'axes':
         setState(() => _showAxes = !_showAxes);
+        widget.onDisplaySettingsChanged?.call();
         return;
       case 'grid':
         setState(() => _showGrid = !_showGrid);
+        widget.onDisplaySettingsChanged?.call();
+        return;
+      case 'zeros':
+        setState(() => _showZeros = !_showZeros);
+        widget.onDisplaySettingsChanged?.call();
+        return;
+      case 'extrema':
+        setState(() => _showExtrema = !_showExtrema);
+        widget.onDisplaySettingsChanged?.call();
+        return;
+      case 'area':
+        widget.onDefiniteIntegralRequest?.call();
         return;
       case 'standardView':
         await resetView();
@@ -1979,6 +2000,18 @@ class MathCanvasState extends State<MathCanvas> {
                           label: '网格',
                           selected: _showGrid,
                         ),
+                        _viewToggle(
+                          value: 'zeros',
+                          icon: Icons.radio_button_checked,
+                          label: '零点',
+                          selected: _showZeros,
+                        ),
+                        _viewToggle(
+                          value: 'extrema',
+                          icon: Icons.change_history,
+                          label: '极值点',
+                          selected: _showExtrema,
+                        ),
                         const PopupMenuItem(
                           value: 'characteristicPoints',
                           child: ListTile(
@@ -1988,7 +2021,20 @@ class MathCanvasState extends State<MathCanvas> {
                             title: Text('特征点显示'),
                           ),
                         ),
-                        const PopupMenuDivider(),
+                        if (widget.onDefiniteIntegralRequest != null) ...[
+                          const PopupMenuDivider(),
+                          const PopupMenuItem(
+                            value: 'area',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.area_chart, size: 20),
+                              title: Text('定积分与面积'),
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                        ] else
+                          const PopupMenuDivider(),
                         const PopupMenuItem(
                           value: 'standardView',
                           child: ListTile(

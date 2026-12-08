@@ -171,38 +171,44 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final content = IndexedStack(index: _selectedIndex, children: pages);
 
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_selectedIndex])),
-      body: Row(
-        children: [
-          if (wide) ...[
-            NavigationRail(
-              scrollable: true,
-              selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) =>
-                  setState(() => _selectedIndex = index),
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                NavigationRailDestination(
-                  icon: const Icon(Icons.home_outlined),
-                  selectedIcon: const Icon(Icons.home),
-                  label: Text(titles[0]),
-                ),
-                NavigationRailDestination(
-                  icon: const Icon(Icons.folder_outlined),
-                  selectedIcon: const Icon(Icons.folder),
-                  label: Text(titles[1]),
-                ),
-                NavigationRailDestination(
-                  icon: const Icon(Icons.settings_outlined),
-                  selectedIcon: const Icon(Icons.settings),
-                  label: Text(titles[2]),
-                ),
-              ],
-            ),
-            const VerticalDivider(width: 1),
+      appBar: _selectedIndex == 1
+          ? null
+          : AppBar(title: Text(titles[_selectedIndex])),
+      body: SafeArea(
+        top: _selectedIndex == 1,
+        bottom: false,
+        child: Row(
+          children: [
+            if (wide) ...[
+              NavigationRail(
+                scrollable: true,
+                selectedIndex: _selectedIndex,
+                onDestinationSelected: (index) =>
+                    setState(() => _selectedIndex = index),
+                labelType: NavigationRailLabelType.all,
+                destinations: [
+                  NavigationRailDestination(
+                    icon: const Icon(Icons.home_outlined),
+                    selectedIcon: const Icon(Icons.home),
+                    label: Text(titles[0]),
+                  ),
+                  NavigationRailDestination(
+                    icon: const Icon(Icons.folder_outlined),
+                    selectedIcon: const Icon(Icons.folder),
+                    label: Text(titles[1]),
+                  ),
+                  NavigationRailDestination(
+                    icon: const Icon(Icons.settings_outlined),
+                    selectedIcon: const Icon(Icons.settings),
+                    label: Text(titles[2]),
+                  ),
+                ],
+              ),
+              const VerticalDivider(width: 1),
+            ],
+            Expanded(key: const ValueKey('destination-pages'), child: content),
           ],
-          Expanded(key: const ValueKey('destination-pages'), child: content),
-        ],
+        ),
       ),
       bottomNavigationBar: wide
           ? null
