@@ -33,6 +33,16 @@ void main() {
       final panel = tester.getRect(
         find.byKey(const ValueKey('startup-status-panel')),
       );
+      final compositionLeft = artwork.left < panel.left
+          ? artwork.left
+          : panel.left;
+      final compositionRight = artwork.right > panel.right
+          ? artwork.right
+          : panel.right;
+      expect(
+        ((compositionLeft + compositionRight) / 2 - size.width / 2).abs(),
+        lessThanOrEqualTo(24),
+      );
       if (size.width > size.height) {
         expect(artwork.center.dx, lessThan(panel.center.dx));
       } else {
