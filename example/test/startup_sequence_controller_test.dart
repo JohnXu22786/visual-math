@@ -7,6 +7,41 @@ import 'package:visual_math/visual_math.dart';
 import '../lib/startup_sequence_controller.dart';
 
 void main() {
+  test(
+    'successful checks wait for the remaining minimum presentation time',
+    () async {
+      final waitGate = Completer<void>();
+      final waitStarted = Completer<Duration>();
+      final controller = StartupSequenceController(
+        loadPreferences: () async {},
+        audit: (_) async =>
+            const MathDrawingStoreAudit(documents: [], findings: []),
+        wait: (duration) {
+          waitStarted.complete(duration);
+          return waitGate.future;
+        },
+      );
+
+      final startup = controller.run();
+      final requestedWait = await waitStarted.future;
+
+      expect(requestedWait, greaterThan(Duration.zero));
+      expect(
+        requestedWait,
+        lessThanOrEqualTo(const Duration(milliseconds: 1500)),
+      );
+      expect(controller.state.phase, StartupSequencePhase.completionPending);
+      expect(controller.state.audit, isNotNull);
+      expect(controller.state.canEnterShell, isFalse);
+
+      waitGate.complete();
+      await startup;
+      expect(controller.state.phase, StartupSequencePhase.ready);
+      expect(controller.state.canEnterShell, isTrue);
+      controller.dispose();
+    },
+  );
+
   test('concurrent run requests are ignored', () async {
     final preferencesGate = Completer<void>();
     var preferencesCalls = 0;
@@ -20,6 +55,7 @@ void main() {
         auditCalls++;
         return const MathDrawingStoreAudit(documents: [], findings: []);
       },
+      minimumPresentationDuration: Duration.zero,
     );
     final first = controller.run();
     await controller.run();
@@ -47,6 +83,7 @@ void main() {
           );
           return const MathDrawingStoreAudit(documents: [], findings: []);
         },
+        minimumPresentationDuration: Duration.zero,
       );
       controller.addListener(() {
         if (controller.state.totalDocuments > 0)
@@ -90,6 +127,7 @@ void main() {
           documents: [DrawingDocumentAudit(name: 'broken', isValid: false)],
           findings: [],
         ),
+        minimumPresentationDuration: Duration.zero,
       );
       await warning.run();
       expect(warning.state.canEnterShell, isTrue);

@@ -113,6 +113,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth > constraints.maxHeight;
                   return SingleChildScrollView(
+                    key: const ValueKey('startup-content-scroll'),
                     padding: EdgeInsets.symmetric(
                       horizontal: wide ? 44 : 22,
                       vertical: 24,
@@ -127,6 +128,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             _BrandHeader(
+                              key: const ValueKey('startup-brand-header'),
                               versionLabel: widget.versionLabel,
                               appIcon: widget.appIcon,
                             ),
@@ -138,7 +140,10 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
                                   : _narrowContent(progress),
                             ),
                             const SizedBox(height: 28),
-                            _FooterNote(isEnglish: widget.isEnglish),
+                            _FooterNote(
+                              key: const ValueKey('startup-footer'),
+                              isEnglish: widget.isEnglish,
+                            ),
                           ],
                         ),
                       ),
@@ -159,6 +164,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
       Expanded(
         flex: 11,
         child: SizedBox(
+          key: const ValueKey('startup-artwork'),
           height: 440,
           child: AnimatedBuilder(
             animation: _orbit,
@@ -175,6 +181,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
   Widget _narrowContent(double? progress) => Column(
     children: [
       SizedBox(
+        key: const ValueKey('startup-artwork'),
         height: 250,
         child: AnimatedBuilder(
           animation: _orbit,
@@ -188,6 +195,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
   );
 
   Widget _statusPanel(double? progress) => _GlassPanel(
+    key: const ValueKey('startup-status-panel'),
     child: Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -279,7 +287,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
 }
 
 class _BrandHeader extends StatelessWidget {
-  const _BrandHeader({this.versionLabel, this.appIcon});
+  const _BrandHeader({super.key, this.versionLabel, this.appIcon});
 
   final String? versionLabel;
   final ImageProvider<Object>? appIcon;
@@ -468,7 +476,7 @@ class _StarFieldPainter extends CustomPainter {
 }
 
 class _GlassPanel extends StatelessWidget {
-  const _GlassPanel({required this.child});
+  const _GlassPanel({super.key, required this.child});
 
   final Widget child;
 
@@ -608,7 +616,7 @@ class _CheckRow extends StatelessWidget {
 }
 
 class _FooterNote extends StatelessWidget {
-  const _FooterNote({required this.isEnglish});
+  const _FooterNote({super.key, required this.isEnglish});
 
   final bool isEnglish;
 

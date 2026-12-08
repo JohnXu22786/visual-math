@@ -144,60 +144,75 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       ),
       useMaterial3: true,
     ),
-    home: _startup.state.canEnterShell
-        ? _VisualMathShell(
-            documentStorage: widget.documentStorage,
-            isEnglish: _isEnglish,
-            themeMode: _themeMode,
-            mathematicalMode: _mathematicalMode,
-            onThemeModeChanged: _setThemeMode,
-            onLanguageChanged: _setLanguage,
-            onMathematicalModeChanged: _setMathematicalMode,
-            warningSummary: _warningSummary(_startup.state.audit, _isEnglish),
-          )
-        : VisualMathStartupPage(
-            progress:
-                _startup.state.phase == StartupSequencePhase.audit &&
-                    _startup.state.totalDocuments > 0
-                ? _startup.state.completedDocuments /
-                      _startup.state.totalDocuments
-                : null,
-            isEnglish: _isEnglish,
-            appIcon: const AssetImage('assets/brand/visual-math-app-icon.png'),
-            status: _startupStatus(_startup.state, _isEnglish),
-            message: _startupMessage(_startup.state, _isEnglish),
-            checks: [
-              StartupCheckItem(
-                label: _isEnglish ? 'Preferences' : '偏好设置',
-                status: _startup.state.phase == StartupSequencePhase.preferences
-                    ? StartupCheckStatus.running
-                    : _startup.state.phase == StartupSequencePhase.idle
-                    ? StartupCheckStatus.waiting
-                    : StartupCheckStatus.complete,
+    home: AnimatedSwitcher(
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 240),
+      child: _startup.state.canEnterShell
+          ? _VisualMathShell(
+              key: const ValueKey('workspace-shell'),
+              documentStorage: widget.documentStorage,
+              isEnglish: _isEnglish,
+              themeMode: _themeMode,
+              mathematicalMode: _mathematicalMode,
+              onThemeModeChanged: _setThemeMode,
+              onLanguageChanged: _setLanguage,
+              onMathematicalModeChanged: _setMathematicalMode,
+              warningSummary: _warningSummary(_startup.state.audit, _isEnglish),
+            )
+          : VisualMathStartupPage(
+              key: const ValueKey('startup-page'),
+              progress:
+                  (_startup.state.phase == StartupSequencePhase.audit ||
+                          _startup.state.phase ==
+                              StartupSequencePhase.completionPending) &&
+                      _startup.state.totalDocuments > 0
+                  ? _startup.state.completedDocuments /
+                        _startup.state.totalDocuments
+                  : null,
+              isEnglish: _isEnglish,
+              appIcon: const AssetImage(
+                'assets/brand/visual-math-app-icon.png',
               ),
-              StartupCheckItem(
-                label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
-                status: _startup.state.phase == StartupSequencePhase.audit
-                    ? StartupCheckStatus.running
-                    : _startup.state.phase == StartupSequencePhase.blocked
-                    ? StartupCheckStatus.failed
-                    : _startup.state.canEnterShell
-                    ? StartupCheckStatus.complete
-                    : StartupCheckStatus.waiting,
-                detail:
-                    _startup.state.phase == StartupSequencePhase.audit &&
-                        _startup.state.totalDocuments > 0
-                    ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
-                    : null,
-              ),
-            ],
-            actionLabel: _startup.state.phase == StartupSequencePhase.blocked
-                ? (_isEnglish ? 'Retry check' : '重试检查')
-                : null,
-            onAction: _startup.state.phase == StartupSequencePhase.blocked
-                ? _startup.run
-                : null,
-          ),
+              status: _startupStatus(_startup.state, _isEnglish),
+              message: _startupMessage(_startup.state, _isEnglish),
+              checks: [
+                StartupCheckItem(
+                  label: _isEnglish ? 'Preferences' : '偏好设置',
+                  status:
+                      _startup.state.phase == StartupSequencePhase.preferences
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.idle
+                      ? StartupCheckStatus.waiting
+                      : StartupCheckStatus.complete,
+                ),
+                StartupCheckItem(
+                  label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
+                  status: _startup.state.phase == StartupSequencePhase.audit
+                      ? StartupCheckStatus.running
+                      : _startup.state.phase == StartupSequencePhase.blocked
+                      ? StartupCheckStatus.failed
+                      : _startup.state.phase ==
+                                StartupSequencePhase.completionPending ||
+                            _startup.state.canEnterShell
+                      ? StartupCheckStatus.complete
+                      : StartupCheckStatus.waiting,
+                  detail:
+                      (_startup.state.phase == StartupSequencePhase.audit ||
+                              _startup.state.phase ==
+                                  StartupSequencePhase.completionPending) &&
+                          _startup.state.totalDocuments > 0
+                      ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
+                      : null,
+                ),
+              ],
+              actionLabel: _startup.state.phase == StartupSequencePhase.blocked
+                  ? (_isEnglish ? 'Retry check' : '重试检查')
+                  : null,
+              onAction: _startup.state.phase == StartupSequencePhase.blocked
+                  ? _startup.run
+                  : null,
+            ),
+    ),
   );
 }
 
@@ -207,6 +222,7 @@ String _startupStatus(StartupSequenceState state, bool en) =>
         en ? 'Loading preferences' : '正在读取偏好设置',
       StartupSequencePhase.audit =>
         en ? 'Checking saved drawings' : '正在检查已保存的绘图',
+      StartupSequencePhase.completionPending => en ? 'Ready' : '准备完成',
       StartupSequencePhase.ready => en ? 'Ready' : '准备完成',
       StartupSequencePhase.blocked =>
         en ? 'Startup paused for safety' : '安全检查未通过，已暂停启动',
@@ -230,6 +246,7 @@ String? _warningSummary(MathDrawingStoreAudit? audit, bool en) {
 
 class _VisualMathShell extends StatefulWidget {
   const _VisualMathShell({
+    super.key,
     required this.documentStorage,
     required this.isEnglish,
     required this.themeMode,

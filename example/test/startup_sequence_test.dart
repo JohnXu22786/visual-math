@@ -19,6 +19,10 @@ void main() {
     expect(find.byType(VisualMathStartupPage), findsOneWidget);
     expect(find.text('主页'), findsNothing);
     expect(find.text('偏好设置'), findsOneWidget);
+    expect(
+      tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)).duration,
+      const Duration(milliseconds: 240),
+    );
     expect(result.isCompleted, isFalse);
   });
 
