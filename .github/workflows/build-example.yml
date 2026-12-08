@@ -101,6 +101,44 @@ jobs:
         name: Generate ${{ matrix.platform }} host scaffolding
         working-directory: example
         run: flutter create --platforms=${{ matrix.platform }} .
+      - if: matrix.platform == 'linux'
+        name: Configure the Linux window icon
+        working-directory: example
+        run: |
+          mkdir -p linux/runner/resources
+          cp assets/brand/visual-math-app-icon.png linux/runner/resources/visual_math_app_icon.png
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          cmake_file = Path('linux/CMakeLists.txt')
+          cmake_text, cmake_replacements = re.subn(
+              r'(?m)^(set\(INSTALL_BUNDLE_DATA_DIR "\$\{CMAKE_INSTALL_PREFIX\}/data"\))$',
+              r'\1\n\ninstall(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/resources/visual_math_app_icon.png"\n  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)',
+              cmake_file.read_text(),
+          )
+          if cmake_replacements != 1:
+              raise SystemExit('Expected one INSTALL_BUNDLE_DATA_DIR definition in linux/CMakeLists.txt.')
+          cmake_file.write_text(cmake_text)
+
+          runner_file = Path('linux/runner/my_application.cc')
+          runner_text, runner_replacements = re.subn(
+              r'(?m)^(  GtkWindow\* window =\n      GTK_WINDOW\(gtk_application_window_new\(GTK_APPLICATION\(application\)\)\);)$',
+              r'''\1
+
+            g_autofree gchar* executable_path = g_file_read_link("/proc/self/exe", nullptr);
+            if (executable_path != nullptr) {
+              g_autofree gchar* executable_dir = g_path_get_dirname(executable_path);
+              g_autofree gchar* icon_path =
+                  g_build_filename(executable_dir, "data", "visual_math_app_icon.png", nullptr);
+              gtk_window_set_icon_from_file(window, icon_path, nullptr);
+            }''',
+              runner_file.read_text(),
+          )
+          if runner_replacements != 1:
+              raise SystemExit('Expected one generated GtkApplication window in linux/runner/my_application.cc.')
+          runner_file.write_text(runner_text)
+          PYTHON
       - if: matrix.target == 'windows'
         name: Set Windows WebView coroutine compatibility define
         working-directory: example
@@ -245,6 +283,38 @@ jobs:
       - name: Resolve example dependencies
         working-directory: example
         run: flutter pub get
+      - if: matrix.platform != 'none' && matrix.platform != 'linux'
+        name: Generate branded native app icons
+        working-directory: example
+        env:
+          ICON_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import os
+
+          platform = os.environ['ICON_PLATFORM']
+          if platform not in {'android', 'ios', 'macos', 'windows'}:
+              raise SystemExit(f'No native icon configuration for {platform!r}.')
+          config = [
+              'image_path: assets/brand/visual-math-app-icon.png',
+              f'android: {str(platform == "android").lower()}',
+              f'ios: {str(platform == "ios").lower()}',
+          ]
+          if platform == 'ios':
+              config.append('remove_alpha_ios: true')
+          elif platform == 'macos':
+              config.extend(['macos:', '  generate: true'])
+          elif platform == 'windows':
+              config.extend(['windows:', '  generate: true', '  icon_size: 48'])
+          Path('launcher-icons.yaml').write_text(
+              'flutter_launcher_icons:\n'
+              + '\n'.join('  ' + line for line in config)
+              + '\n',
+              encoding='utf-8',
+          )
+          PYTHON
+          dart run flutter_launcher_icons -f launcher-icons.yaml
       - name: Build example
         id: build_example
         working-directory: example
