@@ -175,6 +175,36 @@ Future<Database> _open() => idbFactoryBrowser.open(
   onUpgradeNeeded: (event) => event.database.createObjectStore(_storeName),
 );
 
+/// Enumerates only an already-existing database. `indexedDB.databases()` does
+/// not create the database, unlike opening it through [_open].
+Future<List<Map<String, Object?>>> readAuditDocuments() async {
+  final known = await web.window.indexedDB.databases().toDart;
+  final exists = known.toDart.any((database) => database.name == _databaseName);
+  if (!exists) return const [];
+  Database? database;
+  try {
+    database = await idbFactoryBrowser.open(
+      _databaseName,
+      version: 1,
+      onUpgradeNeeded: (event) => event.transaction.abort(),
+    );
+    final transaction = database.transaction(_storeName, idbModeReadOnly);
+    final store = transaction.objectStore(_storeName);
+    final keys = await store.getAllKeys();
+    final records = <Map<String, Object?>>[];
+    for (final key in keys) {
+      records.add({
+        'name': key is String ? key : null,
+        'source': await store.getObject(key),
+      });
+    }
+    await transaction.completed;
+    return records;
+  } finally {
+    database?.close();
+  }
+}
+
 Future<List<String>> listDocumentNames() async {
   final database = await _open();
   try {

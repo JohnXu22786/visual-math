@@ -25,6 +25,72 @@ Future<Directory> _storagePath() async {
   return Directory('${app.path}${Platform.pathSeparator}visual_math');
 }
 
+/// Read the existing store without invoking the normal create/migrate/recover
+/// path used by list/load. A missing root is a safe empty first run.
+Future<List<Map<String, Object?>>> readAuditDocuments() async {
+  final root = await _storagePath();
+  final rootType = await FileSystemEntity.type(root.path, followLinks: false);
+  if (rootType == FileSystemEntityType.notFound) return const [];
+  if (rootType != FileSystemEntityType.directory) {
+    throw StateError('Drawing storage root is not a directory.');
+  }
+  final records = <Map<String, Object?>>[];
+  await for (final entity in root.list(followLinks: false)) {
+    if (!entity.path.endsWith('.vm')) continue;
+    if (entity is Link) {
+      records.add({
+        'name': _legacyName(entity.uri.pathSegments.last),
+        'source': null,
+      });
+      continue;
+    }
+    if (entity is! File) continue;
+    final List<int> bytes;
+    try {
+      bytes = await entity.readAsBytes();
+    } on FileSystemException {
+      records.add({
+        'name': _legacyName(entity.uri.pathSegments.last),
+        'source': null,
+      });
+      continue;
+    }
+    final nameFile = File('${entity.path}.name');
+    String? name;
+    var unsafeMetadata = false;
+    final nameFileType = await FileSystemEntity.type(
+      nameFile.path,
+      followLinks: false,
+    );
+    if (nameFileType == FileSystemEntityType.file) {
+      try {
+        name = utf8.decode(await nameFile.readAsBytes());
+      } on FormatException {
+        // Leave identity unknown; normal listing can attempt legacy recovery.
+      } on FileSystemException {
+        // A damaged sidecar must not prevent auditing other documents.
+      }
+    } else if (nameFileType != FileSystemEntityType.notFound) {
+      unsafeMetadata = true;
+    }
+    Object? source;
+    try {
+      source = utf8.decode(bytes);
+      final document = MathDrawingDocument.decode(source as String);
+      name ??= document.name;
+    } on FormatException {
+      source = bytes;
+      name ??= _legacyName(entity.uri.pathSegments.last);
+    }
+    records.add({
+      'name': name,
+      'source': source,
+      'unsafeMetadata': unsafeMetadata,
+    });
+  }
+  return records;
+}
+
 Future<Directory> _documentsDirectory() async {
   final directory = await _storagePath();
   await directory.create(recursive: true);
