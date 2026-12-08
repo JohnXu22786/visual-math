@@ -30,12 +30,59 @@ Future<Directory> _storagePath() async {
 Future<List<Map<String, Object?>>> readAuditDocuments() async {
   final root = await _storagePath();
   final rootType = await FileSystemEntity.type(root.path, followLinks: false);
-  if (rootType == FileSystemEntityType.notFound) return const [];
-  if (rootType != FileSystemEntityType.directory) {
+  if (rootType != FileSystemEntityType.notFound &&
+      rootType != FileSystemEntityType.directory) {
     throw StateError('Drawing storage root is not a directory.');
   }
+  final records = <Map<String, Object?>>[
+    if (rootType == FileSystemEntityType.directory)
+      ...await _readAuditDirectory(root),
+  ];
+  if (Platform.isWindows || Platform.isLinux) {
+    final legacy = await _legacyDocumentsDirectory();
+    if (legacy != null && legacy.path != root.path) {
+      final marker = File(
+        '${root.path}${Platform.pathSeparator}.legacy-documents-migrated-v1',
+      );
+      final markerType = await FileSystemEntity.type(
+        marker.path,
+        followLinks: false,
+      );
+      if (markerType == FileSystemEntityType.notFound) {
+        final legacyType = await FileSystemEntity.type(
+          legacy.path,
+          followLinks: false,
+        );
+        if (legacyType == FileSystemEntityType.directory) {
+          records.addAll(await _readAuditDirectory(legacy));
+        } else if (legacyType != FileSystemEntityType.notFound) {
+          throw StateError('Legacy drawing storage is not a directory.');
+        }
+      } else if (markerType != FileSystemEntityType.file) {
+        throw StateError('Legacy drawing migration marker is unsafe.');
+      }
+    }
+  }
+  final unique = <String, Map<String, Object?>>{};
+  for (final record in records) {
+    final source = record['source'];
+    final payload = source is String
+        ? 'text:$source'
+        : source is List<int>
+        ? 'bytes:${base64Encode(source)}'
+        : 'unreadable';
+    final key =
+        '${record['name']}\u0000$payload\u0000${record['unsafeMetadata']}';
+    unique.putIfAbsent(key, () => record);
+  }
+  return unique.values.toList();
+}
+
+Future<List<Map<String, Object?>>> _readAuditDirectory(
+  Directory directory,
+) async {
   final records = <Map<String, Object?>>[];
-  await for (final entity in root.list(followLinks: false)) {
+  await for (final entity in directory.list(followLinks: false)) {
     if (!entity.path.endsWith('.vm')) continue;
     if (entity is Link) {
       records.add({
@@ -68,7 +115,7 @@ Future<List<Map<String, Object?>>> readAuditDocuments() async {
       } on FormatException {
         // Leave identity unknown; normal listing can attempt legacy recovery.
       } on FileSystemException {
-        // A damaged sidecar must not prevent auditing other documents.
+        unsafeMetadata = true;
       }
     } else if (nameFileType != FileSystemEntityType.notFound) {
       unsafeMetadata = true;

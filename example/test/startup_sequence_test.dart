@@ -1,0 +1,131 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:visual_math/visual_math.dart';
+
+import '../lib/main.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('startup page remains until audit completes', (tester) async {
+    final result = Completer<MathDrawingStoreAudit>();
+    await tester.pumpWidget(
+      VisualMathExampleApp(startupAudit: (_) => result.future),
+    );
+    await tester.pump();
+    expect(find.byType(VisualMathStartupPage), findsOneWidget);
+    expect(find.text('主页'), findsNothing);
+    expect(find.text('偏好设置'), findsOneWidget);
+    expect(result.isCompleted, isFalse);
+  });
+
+  testWidgets('startup progress reflects completed audit document counts', (
+    tester,
+  ) async {
+    final result = Completer<MathDrawingStoreAudit>();
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (onProgress) {
+          onProgress(
+            const MathDrawingStoreAuditProgress(
+              completedDocuments: 1,
+              totalDocuments: 2,
+            ),
+          );
+          return result.future;
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final progress = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(progress.value, 0.5);
+    expect(find.text('1/2'), findsOneWidget);
+  });
+
+  testWidgets('saved English preference changes startup labels', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) => Completer<MathDrawingStoreAudit>().future,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Preferences'), findsOneWidget);
+    expect(find.text('偏好设置'), findsNothing);
+  });
+
+  testWidgets('invalid preference types fall back without blocking audit', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 42,
+      'visual_math_app_theme': true,
+    });
+    var auditCalls = 0;
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) {
+          auditCalls++;
+          return Completer<MathDrawingStoreAudit>().future;
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('偏好设置'), findsOneWidget);
+    expect(auditCalls, 1);
+    expect(find.text('重试检查'), findsNothing);
+  });
+
+  testWidgets('blocking audit stays on page and retry reruns read-only audit', (
+    tester,
+  ) async {
+    var calls = 0;
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) async {
+          calls++;
+          if (calls == 1) {
+            return const MathDrawingStoreAudit(
+              documents: [],
+              findings: [
+                DrawingAuditFinding(
+                  'store_unavailable',
+                  'unavailable',
+                  DrawingAuditSeverity.blocking,
+                ),
+              ],
+            );
+          }
+          return const MathDrawingStoreAudit(
+            documents: [],
+            findings: [
+              DrawingAuditFinding(
+                'store_unavailable',
+                'unavailable',
+                DrawingAuditSeverity.blocking,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('主页'), findsNothing);
+    expect(find.text('重试检查'), findsOneWidget);
+    await tester.tap(find.text('重试检查'));
+    await tester.pump();
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.byType(VisualMathStartupPage), findsOneWidget);
+  });
+}
