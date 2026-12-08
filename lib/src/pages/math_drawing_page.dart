@@ -3615,21 +3615,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     }
                   },
                 ),
-                PopupMenuButton<String>(
-                  tooltip: '更多画布工具与定积分面积',
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (_) => _showDefiniteIntegralDialog(),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'area',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.area_chart),
-                        title: Text('定积分与面积'),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             )
           : const SizedBox.shrink(),
@@ -3691,6 +3676,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   onViewportChange: (_, __, ___, ____) =>
                       _report2DViewportChange(),
                   onDisplaySettingsChanged: _syncController,
+                  onDefiniteIntegralRequest: _showDefiniteIntegralDialog,
                   onError: (msg) {
                     debugPrint('[MathDrawing] Canvas error: $msg');
                     _notifyHost(() => widget.controller?.onError?.call(msg));

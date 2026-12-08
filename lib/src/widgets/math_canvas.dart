@@ -52,6 +52,9 @@ class MathCanvas extends StatefulWidget {
   /// Called after a display setting is changed from the canvas menu.
   final VoidCallback? onDisplaySettingsChanged;
 
+  /// Called when the canvas menu requests the definite integral dialog.
+  final VoidCallback? onDefiniteIntegralRequest;
+
   /// Whether touch and stylus gestures can pan or zoom the canvas.
   final bool allowTouchGestures;
 
@@ -73,6 +76,7 @@ class MathCanvas extends StatefulWidget {
     this.onViewportChange,
     this.onError,
     this.onDisplaySettingsChanged,
+    this.onDefiniteIntegralRequest,
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
     this.localAnalysis,
@@ -1133,6 +1137,9 @@ class MathCanvasState extends State<MathCanvas> {
         setState(() => _showExtrema = !_showExtrema);
         widget.onDisplaySettingsChanged?.call();
         return;
+      case 'area':
+        widget.onDefiniteIntegralRequest?.call();
+        return;
       case 'standardView':
         await resetView();
         return;
@@ -1967,7 +1974,7 @@ class MathCanvasState extends State<MathCanvas> {
                     elevation: 2,
                     shape: const CircleBorder(),
                     child: PopupMenuButton<String>(
-                      tooltip: '视图设置',
+                      tooltip: '画布设置与定积分分析',
                       icon: const Icon(Icons.settings, size: 21),
                       onSelected: _handleViewSetting,
                       constraints: const BoxConstraints(minWidth: 232),
@@ -2014,7 +2021,20 @@ class MathCanvasState extends State<MathCanvas> {
                             title: Text('特征点显示'),
                           ),
                         ),
-                        const PopupMenuDivider(),
+                        if (widget.onDefiniteIntegralRequest != null) ...[
+                          const PopupMenuDivider(),
+                          const PopupMenuItem(
+                            value: 'area',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.area_chart, size: 20),
+                              title: Text('定积分与面积'),
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                        ] else
+                          const PopupMenuDivider(),
                         const PopupMenuItem(
                           value: 'standardView',
                           child: ListTile(
