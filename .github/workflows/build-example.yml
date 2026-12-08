@@ -286,10 +286,12 @@ jobs:
       - if: matrix.platform != 'none' && matrix.platform != 'linux'
         name: Generate branded native app icons
         working-directory: example
+        shell: bash
         env:
           ICON_PLATFORM: ${{ matrix.platform }}
+          ICON_PYTHON: ${{ matrix.platform == 'windows' && 'python' || 'python3' }}
         run: |
-          python3 - <<'PYTHON'
+          "$ICON_PYTHON" - <<'PYTHON'
           from pathlib import Path
           import os
 
