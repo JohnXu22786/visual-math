@@ -3567,60 +3567,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   // ==================================================================
 
   Widget _buildCanvas(ColorScheme cs) {
-    void toggleDisplaySetting(String setting) {
-      final canvas = _canvasKey.currentState;
-      if (canvas == null) return;
-      canvas.setDisplaySettings(
-        showAxes: setting == 'axes' ? !canvas.showAxes : canvas.showAxes,
-        showGrid: setting == 'grid' ? !canvas.showGrid : canvas.showGrid,
-        showZeros: setting == 'zeros' ? !canvas.showZeros : canvas.showZeros,
-        showExtrema: setting == 'extrema'
-            ? !canvas.showExtrema
-            : canvas.showExtrema,
-      );
-      _syncController();
-    }
-
     final defaultActions = _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
           ? Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                PopupMenuButton<String>(
-                  tooltip: '2D显示设置',
-                  onSelected: toggleDisplaySetting,
-                  itemBuilder: (context) => [
-                    PopupMenuItem(
-                      value: 'axes',
-                      child: Text(
-                        '${_canvasKey.currentState?.showAxes == true ? '✓ ' : ''}坐标轴',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'grid',
-                      child: Text(
-                        '${_canvasKey.currentState?.showGrid == true ? '✓ ' : ''}网格',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'zeros',
-                      child: Text(
-                        '${_canvasKey.currentState?.showZeros == true ? '✓ ' : ''}零点',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'extrema',
-                      child: Text(
-                        '${_canvasKey.currentState?.showExtrema == true ? '✓ ' : ''}极值点',
-                      ),
-                    ),
-                  ],
-                  child: const Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Icon(Icons.tune),
-                  ),
-                ),
                 _floatingControl(
                   icon: Icons.filter_center_focus,
                   tooltip: widget.options.presentation.labels.resolve(
@@ -3738,6 +3690,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   },
                   onViewportChange: (_, __, ___, ____) =>
                       _report2DViewportChange(),
+                  onDisplaySettingsChanged: _syncController,
                   onError: (msg) {
                     debugPrint('[MathDrawing] Canvas error: $msg');
                     _notifyHost(() => widget.controller?.onError?.call(msg));
@@ -3829,6 +3782,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   Widget _buildLocalAnalysisPanel(ColorScheme colorScheme) {
     final formulas = _analysisFormulas;
+    if (formulas.isEmpty) return const SizedBox.shrink();
     final selected = _selectedAnalysisFormula;
     final result = _selectedLocalDerivative;
     final panelWidth = dart_math
@@ -3893,57 +3847,47 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (formulas.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '绘制显式函数后可分析导数与临界点。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                )
-              else ...[
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _openLocalAnalysisDialog,
-                    icon: const Icon(Icons.tune, size: 18),
-                    label: const Text('选择函数与分析位置'),
-                  ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _openLocalAnalysisDialog,
+                  icon: const Icon(Icons.tune, size: 18),
+                  label: const Text('选择函数与分析位置'),
                 ),
-                const SizedBox(height: 6),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                derivativeDescription(),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              Text(
+                result?.hasFiniteTangent == true
+                    ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
+                    : result?.status ==
+                          LocalDerivativeStatus.possibleVerticalTangent
+                    ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
+                    : '导数未能可靠估计，切线与法线不可用。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (criticalPoints.isNotEmpty) ...[
+                const Divider(height: 12),
                 Text(
-                  derivativeDescription(),
-                  style: Theme.of(context).textTheme.bodySmall,
+                  '当前视窗内的采样分类',
+                  style: Theme.of(context).textTheme.labelMedium,
                 ),
-                Text(
-                  result?.hasFiniteTangent == true
-                      ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
-                      : result?.status ==
-                            LocalDerivativeStatus.possibleVerticalTangent
-                      ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
-                      : '导数未能可靠估计，切线与法线不可用。',
-                  style: Theme.of(context).textTheme.bodySmall,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 72),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final point in criticalPoints)
+                        Text(
+                          '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
                 ),
-                if (criticalPoints.isNotEmpty) ...[
-                  const Divider(height: 12),
-                  Text(
-                    '当前视窗内的采样分类',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 72),
-                    child: ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final point in criticalPoints)
-                          Text(
-                            '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
               ],
             ],
           ),
