@@ -8,6 +8,8 @@ import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 import 'package:visual_math_example/orbiting_math_splash.dart';
 
+import 'startup_test_utils.dart';
+
 class MemoryStorage extends MathDrawingStorage {
   MemoryStorage(this.document);
   MathDrawingDocument document;
@@ -84,10 +86,8 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    await tester.pumpWidget(
-      VisualMathExampleApp(documentStorage: EmptyStorage()),
-    );
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(EmptyStorage()));
+    await pumpStartupToWorkspace(tester);
     expect(find.byType(MathDrawingPage), findsOneWidget);
     final navigation = find.byType(NavigationBar);
     await tester.tap(
@@ -110,8 +110,8 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final storage = SerializedStorage();
-    await tester.pumpWidget(VisualMathExampleApp(documentStorage: storage));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationBar),
