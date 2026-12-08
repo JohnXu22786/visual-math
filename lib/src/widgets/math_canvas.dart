@@ -1974,7 +1974,7 @@ class MathCanvasState extends State<MathCanvas> {
                     elevation: 2,
                     shape: const CircleBorder(),
                     child: PopupMenuButton<String>(
-                      tooltip: '画布设置与定积分分析',
+                      tooltip: '视图设置',
                       icon: const Icon(Icons.settings, size: 21),
                       onSelected: _handleViewSetting,
                       constraints: const BoxConstraints(minWidth: 232),

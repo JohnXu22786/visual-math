@@ -130,7 +130,7 @@ void main() {
       expect(find.byType(TextField), findsNWidgets(2));
     });
 
-    testWidgets('canvas overflow menu identifies its area action', (
+    testWidgets('canvas settings menu identifies its area action', (
       tester,
     ) async {
       await tester.pumpWidget(_buildTestApp());
@@ -140,7 +140,7 @@ void main() {
       await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
-      final menu = find.byTooltip('更多画布工具与定积分面积');
+      final menu = find.byTooltip('视图设置');
       expect(menu, findsOneWidget);
       await tester.ensureVisible(menu);
       await tester.tap(menu);
