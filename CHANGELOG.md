@@ -6,6 +6,12 @@
 - Add initial 3D scene and camera inputs plus scene update callbacks for external hosts.
 - Preserve canvas `GlobalKey` controls; use `MathDrawingController` for complete workspace commands and snapshots.
 
+## 0.2.1
+
+- Add the responsive Files manager for app-local `.vm` drawings.
+- Improve save, open, legacy migration, and partial file deletion recovery.
+- Add startup and drawing safety audits to protect existing user work.
+
 ## 0.2.0
 
 - Add workspace configuration, presentation customization, and host capability controls.
