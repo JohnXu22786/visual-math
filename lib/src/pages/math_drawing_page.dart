@@ -1324,12 +1324,12 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         await widget.documentStorage.save(document, overwrite: true);
       } catch (error) {
         await _waitForVisibleWorkspace(isCurrentSave);
-        if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
+        if (canContinue()) _showStorageError('无法保存绘图。', error);
         return null;
       }
     } catch (error) {
       await _waitForVisibleWorkspace(isCurrentSave);
-      if (canContinue()) _showError('无法保存绘图：{error}', detail: error);
+      if (canContinue()) _showStorageError('无法保存绘图。', error);
       return null;
     }
     // A write that already started can finish even if another drawing opens.
@@ -1829,7 +1829,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     } catch (error) {
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
       if (_isCurrentDrawingRequest(request)) {
-        _showError('无法读取绘图列表：{error}', detail: error);
+        _showStorageError('无法读取绘图列表。', error);
       }
       return;
     }
@@ -1960,7 +1960,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         }
         _showError(message);
       } else {
-        _showError('无法打开绘图：{error}', detail: error);
+        _showStorageError('无法打开绘图。', error);
       }
     } finally {
       if (identical(_activeOpenPauses, pausedEditors)) _activeOpenPauses = null;
@@ -2988,9 +2988,6 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final msg = detail == null
         ? template
         : template.replaceAll('{error}', '$detail');
-    _plotError = msg;
-    _notifyHost(() => widget.controller?.onError?.call(msg));
-    if (!mounted) return;
     final presentation = widget.options.presentation;
     final localized = presentation.labels.resolve(template);
     final localizedDetail = detail == null
@@ -3008,6 +3005,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         : localized == template
         ? presentation.labels.resolve(msg)
         : localized.replaceAll('{error}', detailText ?? '$detail');
+    _plotError = message;
+    _notifyHost(() => widget.controller?.onError?.call(message));
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: presentation.buildError(context, message),
@@ -3015,6 +3015,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         duration: const Duration(seconds: 2),
       ),
     );
+  }
+
+  void _showStorageError(String message, Object error) {
+    debugPrint('[MathDrawing] Storage operation failed: $error');
+    _showError(message);
   }
 
   // ==================================================================

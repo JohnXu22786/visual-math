@@ -10,6 +10,7 @@ class MemoryDrawings extends MathDrawingStorage
     implements MathDrawingFileManagement {
   final items = <String, MathDrawingDocument>{};
   bool failSaving = false;
+  Object saveError = StateError('Storage unavailable');
 
   @override
   Future<List<String>> listNames() async => items.keys.toList();
@@ -22,7 +23,7 @@ class MemoryDrawings extends MathDrawingStorage
     MathDrawingDocument document, {
     bool overwrite = false,
   }) async {
-    if (failSaving) throw StateError('Storage unavailable');
+    if (failSaving) throw saveError;
     if (!overwrite && items.containsKey(document.name)) {
       throw DuplicateDrawingException(document.name);
     }
@@ -317,6 +318,8 @@ void main() {
     MathDrawingController controller() => tester
         .widget<MathDrawingPage>(find.byType(MathDrawingPage))
         .controller!;
+    final errors = <String>[];
+    controller().onError = errors.add;
     controller().setFormulas(const [FormulaEntry(rawExpression: 'x^2')]);
     await tester.pumpAndSettle();
     Future<void> save() async {
@@ -334,11 +337,11 @@ void main() {
     }
 
     storage.failSaving = true;
+    storage.saveError = StateError('存储不可用');
     await save();
-    expect(
-      find.text('Could not save the drawing: Bad state: Storage unavailable'),
-      findsOneWidget,
-    );
+    expect(find.text('Could not save the drawing.'), findsOneWidget);
+    expect(find.textContaining('存储不可用'), findsNothing);
+    expect(errors.last, 'Could not save the drawing.');
     storage.failSaving = false;
     await save();
     expect(
