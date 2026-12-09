@@ -20,7 +20,7 @@ const visualMathRoot = fileURLToPath(new URL(
 ));
 const assets = path.join(visualMathRoot, 'assets/vendor/mathlive');
 
-async function editor({clipboard, loadBridgeAfterMount = false} = {}) {
+async function editor({clipboard, loadBridgeAfterMount = false, initialBridge, deferMount = false} = {}) {
   const dom = new JSDOM('<div id="problem"></div>',
     {runScripts:'dangerously', url:'https://visual-math.test/editor.html', pretendToBeVisual:true});
   const w = dom.window;
@@ -60,13 +60,55 @@ async function editor({clipboard, loadBridgeAfterMount = false} = {}) {
   w.MathLive.MathfieldElement.plonkSound = null;
   const field = w.document.createElement('math-field');
   field.id = 'formula';
-  w.document.body.prepend(field);
+  if (initialBridge) w.flutter_inappwebview = initialBridge;
+  if (!deferMount) w.document.body.prepend(field);
+  else {
+    const getElementById = w.document.getElementById.bind(w.document);
+    w.document.getElementById = id => id === 'formula' ? field : getElementById(id);
+  }
   if (loadBridgeAfterMount) await new Promise(resolve => w.setTimeout(resolve, 0));
   w.eval(fs.readFileSync(path.join(assets,'navigation.js'),'utf8'));
   w.eval(fs.readFileSync(path.join(assets,'editor.js'),'utf8'));
   await new Promise(resolve => w.setTimeout(resolve,20));
   return {w, dom, field:w.document.getElementById('formula'), bridge:w.stroomMath};
 }
+
+test('ready waits for both MathLive mount and a callable native bridge', async () => {
+  for (const initial of ['absent', 'partial', 'early', 'event-before-mount']) {
+    const messages = [];
+    const handler = {callHandler: (_, message) => messages.push(message)};
+    const {w, dom, field, bridge} = await editor({
+      initialBridge: initial === 'partial' ? {} : initial === 'early' ? handler : undefined,
+      deferMount: initial === 'event-before-mount',
+      loadBridgeAfterMount: initial !== 'event-before-mount',
+    });
+    try {
+      if (initial === 'event-before-mount') {
+        w.flutter_inappwebview = handler;
+        w.dispatchEvent(new w.Event('flutterInAppWebViewPlatformReady'));
+        assert.equal(messages.length, 0);
+        w.document.body.prepend(field);
+        await new Promise(resolve => w.setTimeout(resolve, 20));
+      } else if (initial !== 'early') {
+        bridge.setSource('x', 7);
+        field.dispatchEvent(new w.FocusEvent('focus'));
+        w.flutter_inappwebview = handler;
+        w.dispatchEvent(new w.Event('flutterInAppWebViewPlatformReady'));
+      }
+      assert.equal(messages.filter(message => message.type === 'ready').length, 1, initial);
+      const ready = messages.find(message => message.type === 'ready');
+      assert.equal(ready.revision, initial === 'absent' || initial === 'partial' ? 7 : -1);
+      if (ready.revision === 7) {
+        assert.equal(ready.latex, 'x');
+        const focus = messages.find(message => message.type === 'focus');
+        assert.equal(focus?.revision, 7);
+        assert.equal(focus?.latex, 'x');
+      }
+      w.dispatchEvent(new w.Event('flutterInAppWebViewPlatformReady'));
+      assert.equal(messages.filter(message => message.type === 'ready').length, 1, initial);
+    } finally { dom.window.close(); }
+  }
+});
 
 test('native blur sends the current editor snapshot', async () => {
   const {w, dom, field, bridge} = await editor();

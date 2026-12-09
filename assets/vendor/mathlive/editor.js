@@ -188,11 +188,24 @@
       selection: JSON.stringify(field.selection),
     };
   }
-  function send(type) {
-    if (window.flutter_inappwebview) {
-      window.flutter_inappwebview.callHandler('StroomMathEditor', {type, ...snapshot()});
+  let mounted = false, readySent = false;
+  const pendingMessages = [];
+  function flushBridge() {
+    const bridge = window.flutter_inappwebview;
+    if (!mounted || typeof bridge?.callHandler !== 'function') return;
+    if (!readySent) {
+      readySent = true;
+      bridge.callHandler('StroomMathEditor', {type:'ready', ...snapshot()});
+    }
+    while (pendingMessages.length) {
+      bridge.callHandler('StroomMathEditor', pendingMessages.shift());
     }
   }
+  function send(type) {
+    pendingMessages.push({type, ...snapshot()});
+    flushBridge();
+  }
+  window.addEventListener('flutterInAppWebViewPlatformReady', flushBridge);
   function updateInputAvailability() {
     field.inert = openPaused || revision < 0;
     field.readOnly = field.inert || sourceReadOnly;
@@ -486,7 +499,8 @@
     trackComposition(mathfield);
     trackMenuEdits(mathfield.menu);
     trackScientificFormatting(mathfield);
-    send('ready');
+    mounted = true;
+    flushBridge();
   }
   field.addEventListener('mount', installNativeTracking);
   installNativeTracking();
