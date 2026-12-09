@@ -153,6 +153,36 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('formula action menu resolves labels in English', (
+      tester,
+    ) async {
+      const translated = {
+        '公式操作': 'Formula actions',
+        '打开数学键盘': 'Open math keyboard',
+        '切换到 LaTeX 输入': 'Switch to LaTeX input',
+        '设置定义域': 'Set domain',
+      };
+      await tester.pumpWidget(
+        _buildTestApp(
+          options: MathWorkspaceOptions(
+            showKeyboard: true,
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => translated[source] ?? source,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final menu = find.byTooltip('Formula actions');
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('Open math keyboard'), findsOneWidget);
+      expect(find.text('Set domain'), findsOneWidget);
+    });
   });
 
   group('MathDrawingPage - adjustable parameters', () {

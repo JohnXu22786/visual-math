@@ -2291,7 +2291,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
-              : '此公式暂不能绘图，编辑内容已保留。${parsed.parseError ?? ""}',
+              : '此公式暂不能绘图，编辑内容已保留。{error}',
+          detail: text.contains(r'\placeholder') || parsed.parseError == null
+              ? null
+              : parsed.parseError,
+          unresolvedDetailFallback: 'Check the formula syntax.',
         );
         return;
       }
@@ -2724,16 +2728,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<void> _editDomain(_FormulaState formula, int index) async {
+    final labels = widget.options.presentation.labels;
     final result = await showDialog<(String, String, bool, bool)?>(
       context: context,
       builder: (_) => _DomainEditorDialog(
-        title: '公式 ${index + 1} 定义域',
+        title: labels
+            .resolve('公式 {index} 定义域')
+            .replaceAll('{index}', '${index + 1}'),
         lowerExpression: formula.domainMinController.text,
         upperExpression: formula.domainMaxController.text,
         includeLower: formula.includeDomainMin,
         includeUpper: formula.includeDomainMax,
         mathematical: _mathMode,
         showWebView: widget.initialShowWebView,
+        labelResolver: widget.options.presentation.labels.resolve,
       ),
     );
     if (result != null && mounted) {
@@ -2943,7 +2951,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  void _showError(String template, {Object? detail}) {
+  void _showError(
+    String template, {
+    Object? detail,
+    String? unresolvedDetailFallback,
+  }) {
     final msg = detail == null
         ? template
         : template.replaceAll('{error}', '$detail');
@@ -2952,11 +2964,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (!mounted) return;
     final presentation = widget.options.presentation;
     final localized = presentation.labels.resolve(template);
+    final localizedDetail = detail == null
+        ? null
+        : presentation.labels.resolve('$detail');
+    final detailText =
+        localizedDetail != null &&
+            unresolvedDetailFallback != null &&
+            presentation.labels.fallbackToEnglish &&
+            RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
+        ? unresolvedDetailFallback
+        : localizedDetail;
     final message = detail == null
         ? localized
         : localized == template
         ? presentation.labels.resolve(msg)
-        : localized.replaceAll('{error}', '$detail');
+        : localized.replaceAll('{error}', detailText ?? '$detail');
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: presentation.buildError(context, message),
@@ -3268,7 +3290,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             SnackBar(
               content: widget.options.presentation.buildError(
                 context,
-                '剪贴板操作失败：$error',
+                widget.options.presentation.labels
+                    .resolve('剪贴板操作失败：{error}')
+                    .replaceAll('{error}', '$error'),
               ),
             ),
           );
@@ -3494,7 +3518,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           ),
 
           PopupMenuButton<String>(
-            tooltip: '公式操作',
+            tooltip: widget.options.presentation.labels.resolve('公式操作'),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             icon: const Icon(Icons.more_horiz),
@@ -3514,21 +3538,27 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               if (!_mathMode &&
                   (widget.options.showKeyboard ||
                       widget.options.keyboardBuilder != null))
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'math_keyboard',
                   child: ListTile(
                     dense: true,
                     leading: Icon(Icons.keyboard),
-                    title: Text('打开数学键盘'),
+                    title: Text(
+                      widget.options.presentation.labels.resolve('打开数学键盘'),
+                    ),
                   ),
                 ),
               if (_mathMode && !_keyboardVisible)
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'source_mode',
                   child: ListTile(
                     dense: true,
                     leading: Icon(Icons.code),
-                    title: Text('切换到 LaTeX 输入'),
+                    title: Text(
+                      widget.options.presentation.labels.resolve(
+                        '切换到 LaTeX 输入',
+                      ),
+                    ),
                   ),
                 ),
               PopupMenuItem(
@@ -3547,12 +3577,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
-              const PopupMenuItem(
+              PopupMenuItem(
                 value: 'domain',
                 child: ListTile(
                   dense: true,
                   leading: Icon(Icons.tune),
-                  title: Text('设置定义域'),
+                  title: Text(
+                    widget.options.presentation.labels.resolve('设置定义域'),
+                  ),
                 ),
               ),
             ],
@@ -3659,6 +3691,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   localAnalysis: _selectedLocalDerivative,
                   localAnalysisColor:
                       _selectedAnalysisFormula?.color ?? Colors.deepOrange,
+                  labelResolver: widget.options.presentation.labels.resolve,
                   allowTouchGestures: widget
                       .options
                       .presentation
@@ -3767,6 +3800,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Widget _buildLocalAnalysisPanel(ColorScheme colorScheme) {
+    final resolve = widget.options.presentation.labels.resolve;
     final formulas = _analysisFormulas;
     if (formulas.isEmpty) return const SizedBox.shrink();
     final selected = _selectedAnalysisFormula;
@@ -3806,20 +3840,28 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               )
               .toList();
     String derivativeDescription() {
-      if (result == null) return '请输入有限的 x 值';
+      if (result == null) return resolve('请输入有限的 x 值');
       return switch (result.status) {
         LocalDerivativeStatus.estimated =>
-          'f(${result.x}) ≈ ${result.y!.toStringAsPrecision(5)}，f′(${result.x}) ≈ ${result.derivative!.toStringAsPrecision(5)}',
-        LocalDerivativeStatus.undefined => '该点附近函数值未定义或超出定义域',
-        LocalDerivativeStatus.possibleVerticalTangent => '数值样本提示可能存在竖直切线',
-        LocalDerivativeStatus.unstable => '附近采样不稳定，无法可靠估计导数',
+          resolve('f({x}) ≈ {value}，f′({x}) ≈ {derivative}')
+              .replaceAll('{x}', '${result.x}')
+              .replaceAll('{value}', result.y!.toStringAsPrecision(5))
+              .replaceAll(
+                '{derivative}',
+                result.derivative!.toStringAsPrecision(5),
+              ),
+        LocalDerivativeStatus.undefined => resolve('该点附近函数值未定义或超出定义域'),
+        LocalDerivativeStatus.possibleVerticalTangent => resolve(
+          '数值样本提示可能存在竖直切线',
+        ),
+        LocalDerivativeStatus.unstable => resolve('附近采样不稳定，无法可靠估计导数'),
       };
     }
 
     String criticalLabel(LocalCriticalPoint point) => switch (point.kind) {
-      LocalCriticalPointKind.localMinimum => '局部极小值',
-      LocalCriticalPointKind.localMaximum => '局部极大值',
-      LocalCriticalPointKind.possibleStationaryInflection => '可能的驻点拐点',
+      LocalCriticalPointKind.localMinimum => resolve('局部极小值'),
+      LocalCriticalPointKind.localMaximum => resolve('局部极大值'),
+      LocalCriticalPointKind.possibleStationaryInflection => resolve('可能的驻点拐点'),
     };
 
     return SizedBox(
@@ -3838,7 +3880,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 child: OutlinedButton.icon(
                   onPressed: _openLocalAnalysisDialog,
                   icon: const Icon(Icons.tune, size: 18),
-                  label: const Text('选择函数与分析位置'),
+                  label: Text(resolve('选择函数与分析位置')),
                 ),
               ),
               const SizedBox(height: 6),
@@ -3848,17 +3890,23 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ),
               Text(
                 result?.hasFiniteTangent == true
-                    ? '切线与法线为步长 ${result!.step.toStringAsPrecision(2)} 的数值估计。'
+                    ? resolve('切线与法线为步长 {step} 的数值估计。').replaceAll(
+                        '{step}',
+                        result!.step.toStringAsPrecision(2),
+                      )
                     : result?.status ==
                           LocalDerivativeStatus.possibleVerticalTangent
-                    ? '步长 ${result!.step.toStringAsPrecision(2)} 的样本提示可能存在竖直切线。'
-                    : '导数未能可靠估计，切线与法线不可用。',
+                    ? resolve('步长 {step} 的样本提示可能存在竖直切线。').replaceAll(
+                        '{step}',
+                        result!.step.toStringAsPrecision(2),
+                      )
+                    : resolve('导数未能可靠估计，切线与法线不可用。'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (criticalPoints.isNotEmpty) ...[
                 const Divider(height: 12),
                 Text(
-                  '当前视窗内的采样分类',
+                  resolve('当前视窗内的采样分类'),
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
                 ConstrainedBox(
@@ -3868,7 +3916,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     children: [
                       for (final point in criticalPoints)
                         Text(
-                          '${criticalLabel(point)}：x ≈ ${point.x.toStringAsPrecision(4)}, y ≈ ${point.y.toStringAsPrecision(4)}',
+                          resolve('{kind}：x ≈ {x}, y ≈ {y}')
+                              .replaceAll('{kind}', criticalLabel(point))
+                              .replaceAll('{x}', point.x.toStringAsPrecision(4))
+                              .replaceAll(
+                                '{y}',
+                                point.y.toStringAsPrecision(4),
+                              ),
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                     ],
@@ -3883,6 +3937,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<void> _openLocalAnalysisDialog() async {
+    final resolve = widget.options.presentation.labels.resolve;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -3890,7 +3945,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
           return AlertDialog(
-            title: const Text('导数与局部性质'),
+            title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
               child: Column(
@@ -3926,9 +3981,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                             decimal: true,
                             signed: true,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
-                            hintText: '分析位置',
+                            hintText: resolve('分析位置'),
                           ),
                           onChanged: (_) {
                             setState(() {});
@@ -3940,7 +3995,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '数值结果显示在画布左上角；切线与法线会同步绘制。',
+                    resolve('数值结果显示在画布左上角；切线与法线会同步绘制。'),
                     style: Theme.of(dialogContext).textTheme.bodySmall,
                   ),
                 ],
@@ -3949,7 +4004,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('完成'),
+                child: Text(resolve('完成')),
               ),
             ],
           );
@@ -3998,6 +4053,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<void> _showDefiniteIntegralDialog() async {
+    final resolve = widget.options.presentation.labels.resolve;
     final functions = _plottedFormulas
         .where(
           (entry) =>
@@ -4063,7 +4119,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           return widget.options.presentation.buildDialog(
             dialogContext,
             AlertDialog(
-              title: const Text('定积分与面积'),
+              title: Text(resolve('定积分与面积')),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -4071,19 +4127,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                   children: [
                     DropdownButtonFormField<DefiniteIntegralKind>(
                       initialValue: kind,
-                      decoration: const InputDecoration(labelText: '计算类型'),
-                      items: const [
+                      decoration: InputDecoration(labelText: resolve('计算类型')),
+                      items: [
                         DropdownMenuItem(
                           value: DefiniteIntegralKind.signedIntegral,
-                          child: Text('定积分（带符号）'),
+                          child: Text(resolve('定积分（带符号）')),
                         ),
                         DropdownMenuItem(
                           value: DefiniteIntegralKind.areaUnderCurve,
-                          child: Text('曲线与 x 轴围成的面积'),
+                          child: Text(resolve('曲线与 x 轴围成的面积')),
                         ),
                         DropdownMenuItem(
                           value: DefiniteIntegralKind.areaBetweenCurves,
-                          child: Text('两曲线之间的面积'),
+                          child: Text(resolve('两曲线之间的面积')),
                         ),
                       ],
                       onChanged: (value) {
@@ -4097,7 +4153,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                       },
                     ),
                     const SizedBox(height: 8),
-                    functionPicker('函数', firstIndex, (value) {
+                    functionPicker(resolve('函数'), firstIndex, (value) {
                       setDialogState(() {
                         firstIndex = value;
                         result = null;
@@ -4105,7 +4161,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     }),
                     if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
                       const SizedBox(height: 8),
-                      functionPicker('第二个函数', secondIndex, (value) {
+                      functionPicker(resolve('第二个函数'), secondIndex, (value) {
                         setDialogState(() {
                           secondIndex = value;
                           result = null;
@@ -4122,7 +4178,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                               decimal: true,
                               signed: true,
                             ),
-                            decoration: const InputDecoration(labelText: '下限'),
+                            decoration: InputDecoration(
+                              labelText: resolve('下限'),
+                            ),
                             onChanged: (_) => setDialogState(() {
                               result = null;
                               inputError = null;
@@ -4137,7 +4195,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                               decimal: true,
                               signed: true,
                             ),
-                            decoration: const InputDecoration(labelText: '上限'),
+                            decoration: InputDecoration(
+                              labelText: resolve('上限'),
+                            ),
                             onChanged: (_) => setDialogState(() {
                               result = null;
                               inputError = null;
@@ -4177,7 +4237,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                         !upper.isFinite ||
                         upper <= lower) {
                       setDialogState(() {
-                        inputError = '请输入有限数值，且下限必须小于上限。';
+                        inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
                         result = null;
                       });
                       return;
@@ -4213,7 +4273,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                       );
                     });
                   },
-                  child: const Text('计算'),
+                  child: Text(resolve('计算')),
                 ),
               ],
             ),
@@ -4230,38 +4290,67 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     double lower,
     double upper,
   ) {
+    final resolve = widget.options.presentation.labels.resolve;
     if (formula.domainMin != null && lower < formula.domainMin!) {
-      return '积分区间超出函数 ${formula.rawExpression} 的定义域。';
+      return resolve('积分区间超出函数 {formula} 的定义域。')
+          .replaceAll('{formula}', formula.rawExpression);
     }
     if (formula.domainMax != null && upper > formula.domainMax!) {
-      return '积分区间超出函数 ${formula.rawExpression} 的定义域。';
+      return resolve('积分区间超出函数 {formula} 的定义域。')
+          .replaceAll('{formula}', formula.rawExpression);
     }
     if (formula.domainMin != null &&
         lower == formula.domainMin &&
         !formula.includeDomainMin) {
-      return '积分下限位于函数 ${formula.rawExpression} 未包含的定义域端点。';
+      return resolve('积分下限位于函数 {formula} 未包含的定义域端点。')
+          .replaceAll('{formula}', formula.rawExpression);
     }
     if (formula.domainMax != null &&
         upper == formula.domainMax &&
         !formula.includeDomainMax) {
-      return '积分上限位于函数 ${formula.rawExpression} 未包含的定义域端点。';
+      return resolve('积分上限位于函数 {formula} 未包含的定义域端点。')
+          .replaceAll('{formula}', formula.rawExpression);
     }
     return null;
   }
 
   Widget _buildIntegralResult(DefiniteIntegralResult result) {
+    final resolve = widget.options.presentation.labels.resolve;
     final message = switch (result.status) {
       DefiniteIntegralStatus.converged =>
-        '结果：${result.value!.toStringAsPrecision(10)}\n估计绝对误差：${result.estimatedAbsoluteError.toStringAsPrecision(3)}',
+        resolve('结果：{value}\n估计绝对误差：{error}')
+            .replaceAll('{value}', result.value!.toStringAsPrecision(10))
+            .replaceAll(
+              '{error}',
+              result.estimatedAbsoluteError.toStringAsPrecision(3),
+            ),
       DefiniteIntegralStatus.didNotConverge =>
         !result.estimatedAbsoluteError.isFinite
-            ? '表达式可能包含未采样的间断或未解析的快速振荡，无法确认区间有效性或误差。${result.value == null ? '未提供数值估计。' : '当前数值仅供参考：${result.value!.toStringAsPrecision(10)}'}'
-            : '未达到误差要求。当前估计：${result.value!.toStringAsPrecision(10)}\n估计绝对误差：${result.estimatedAbsoluteError.toStringAsPrecision(3)}',
-      DefiniteIntegralStatus.invalidFunction => '函数在区间内包含无效或非有限取值，无法给出可靠结果。',
-      DefiniteIntegralStatus.numericalOverflow => '积分估计超出可表示的数值范围，无法给出有限结果。',
-      DefiniteIntegralStatus.invalidBounds => '积分上下限无效。',
-      DefiniteIntegralStatus.invalidOptions => '数值积分设置无效。',
-      DefiniteIntegralStatus.invalidExpression => '请选择有效的显式函数。',
+            ? resolve('表达式可能包含未采样的间断或未解析的快速振荡，无法确认区间有效性或误差。{estimate}')
+                  .replaceAll(
+                    '{estimate}',
+                    result.value == null
+                        ? resolve('未提供数值估计。')
+                        : resolve('当前数值仅供参考：{value}').replaceAll(
+                            '{value}',
+                            result.value!.toStringAsPrecision(10),
+                          ),
+                  )
+            : resolve('未达到误差要求。当前估计：{value}\n估计绝对误差：{error}')
+                  .replaceAll('{value}', result.value!.toStringAsPrecision(10))
+                  .replaceAll(
+                    '{error}',
+                    result.estimatedAbsoluteError.toStringAsPrecision(3),
+                  ),
+      DefiniteIntegralStatus.invalidFunction => resolve(
+        '函数在区间内包含无效或非有限取值，无法给出可靠结果。',
+      ),
+      DefiniteIntegralStatus.numericalOverflow => resolve(
+        '积分估计超出可表示的数值范围，无法给出有限结果。',
+      ),
+      DefiniteIntegralStatus.invalidBounds => resolve('积分上下限无效。'),
+      DefiniteIntegralStatus.invalidOptions => resolve('数值积分设置无效。'),
+      DefiniteIntegralStatus.invalidExpression => resolve('请选择有效的显式函数。'),
     };
     return Text(message, style: Theme.of(context).textTheme.bodyMedium);
   }
@@ -4329,6 +4418,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                             .allowMouseGestures,
                         labelResolver:
                             widget.options.presentation.labels.resolve,
+                        constructionFallbackToEnglish: widget
+                            .options
+                            .presentation
+                            .labels
+                            .fallbackToEnglish,
                         dialogBuilder: widget.options.presentation.buildDialog,
                         errorBuilder: widget.options.presentation.errorBuilder,
                         onViewportChange: _publish3DChange,
@@ -4341,8 +4435,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                           ]);
                         },
                         onToolInstruction: (instruction) {
+                          final labels = widget.options.presentation.labels;
+                          final resolved = labels.resolve(instruction);
+                          final validationMessage = _canvas3DKey
+                              .currentState
+                              ?.constructionState
+                              ?.validationMessage;
+                          final remainsChinese =
+                              validationMessage != null &&
+                              labels.translate != null &&
+                              resolved == instruction &&
+                              RegExp(r'[\u4e00-\u9fff]').hasMatch(instruction);
                           setState(() {
-                            _toolInstruction = instruction;
+                            _toolInstruction = remainsChinese
+                                ? 'The selected input was not accepted. Follow the current step and try another selection.'
+                                : resolved;
                           });
                         },
                         onSelectionChanged: (object) => _notifyHost(
@@ -4421,6 +4528,7 @@ class _DomainEditorDialog extends StatefulWidget {
   final bool includeUpper;
   final bool mathematical;
   final bool showWebView;
+  final String Function(String sourceText) labelResolver;
 
   const _DomainEditorDialog({
     required this.title,
@@ -4430,6 +4538,7 @@ class _DomainEditorDialog extends StatefulWidget {
     required this.includeUpper,
     required this.mathematical,
     required this.showWebView,
+    required this.labelResolver,
   });
 
   @override
@@ -4437,6 +4546,7 @@ class _DomainEditorDialog extends StatefulWidget {
 }
 
 class _DomainEditorDialogState extends State<_DomainEditorDialog> {
+  String _label(String source) => widget.labelResolver(source);
   final GlobalKey<MathFormulaFieldState> _lowerEditorKey =
       GlobalKey<MathFormulaFieldState>();
   final GlobalKey<MathFormulaFieldState> _upperEditorKey =
@@ -4510,15 +4620,15 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      widget.title,
+                      _label(widget.title),
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
                   const SizedBox(height: 16),
                   SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: false, label: Text('源码输入')),
-                      ButtonSegment(value: true, label: Text('数学键盘输入')),
+                    segments: [
+                      ButtonSegment(value: false, label: Text(_label('源码输入'))),
+                      ButtonSegment(value: true, label: Text(_label('数学键盘输入'))),
                     ],
                     selected: {_mathematical},
                     onSelectionChanged: (selection) => setState(() {
@@ -4531,8 +4641,8 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                     children: [
                       Tooltip(
                         message: _includeLower
-                            ? '包含左端点；点击改为开区间'
-                            : '不包含左端点；点击改为闭区间',
+                            ? _label('包含左端点；点击改为开区间')
+                            : _label('不包含左端点；点击改为闭区间'),
                         child: TextButton(
                           onPressed: () =>
                               setState(() => _includeLower = !_includeLower),
@@ -4559,7 +4669,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _lower.text.isEmpty ? '−∞' : '左端点',
+                              label: _lower.text.isEmpty ? '−∞' : _label('左端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = true;
@@ -4609,7 +4719,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _upper.text.isEmpty ? '+∞' : '右端点',
+                              label: _upper.text.isEmpty ? '+∞' : _label('右端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = false;
@@ -4644,8 +4754,8 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                       ),
                       Tooltip(
                         message: _includeUpper
-                            ? '包含右端点；点击改为开区间'
-                            : '不包含右端点；点击改为闭区间',
+                            ? _label('包含右端点；点击改为开区间')
+                            : _label('不包含右端点；点击改为闭区间'),
                         child: TextButton(
                           onPressed: () =>
                               setState(() => _includeUpper = !_includeUpper),
@@ -4661,13 +4771,13 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                       ),
                     ],
                   ),
-                  const Align(
+                  Align(
                     alignment: Alignment.centerLeft,
-                    child: Text('空端点表示无界区间；端点支持公式参数。'),
+                    child: Text(_label('空端点表示无界区间；端点支持公式参数。')),
                   ),
-                  const Align(
+                  Align(
                     alignment: Alignment.centerLeft,
-                    child: Text('点击括号切换开闭区间。'),
+                    child: Text(_label('点击括号切换开闭区间。')),
                   ),
                   if (_mathematical)
                     Align(
@@ -4675,7 +4785,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                       child: TextButton.icon(
                         onPressed: _openEndpointKeyboard,
                         icon: const Icon(Icons.keyboard),
-                        label: const Text('打开端点数学键盘'),
+                        label: Text(_label('打开端点数学键盘')),
                       ),
                     ),
                   if (_mathematical && _keyboardVisible)
@@ -4694,13 +4804,13 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                     : _upperEditorKey.currentState)
                                 ?.supportsStructuredEditing ??
                             false,
-                        activeLabel: _editingLower ? '左端点' : '右端点',
+                        activeLabel: _label(_editingLower ? '左端点' : '右端点'),
                         location:
                             (_editingLower
                                     ? _lowerEditorKey.currentState
                                     : _upperEditorKey.currentState)
                                 ?.location ??
-                            '定义域端点',
+                            _label('定义域端点'),
                         onCommand: (kind, value) async {
                           final editor = (_editingLower
                               ? _lowerEditorKey.currentState
@@ -4718,10 +4828,13 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                     children: [
                       TextButton(
                         onPressed: () => Navigator.pop(context),
-                        child: const Text('取消'),
+                        child: Text(_label('取消')),
                       ),
                       const SizedBox(width: 8),
-                      FilledButton(onPressed: _apply, child: const Text('应用')),
+                      FilledButton(
+                        onPressed: _apply,
+                        child: Text(_label('应用')),
+                      ),
                     ],
                   ),
                 ],

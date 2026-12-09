@@ -26,6 +26,30 @@ void main() {
     expect(rect.right, lessThanOrEqualTo(390));
   });
 
+  testWidgets('regular polygon controls resolve English chrome labels', (
+    tester,
+  ) async {
+    const translations = {
+      '边数：': 'Sides: ',
+      '结束工具，返回移动': 'End tool and return to Move',
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.regularPolygon,
+            onToolSelected: (_) {},
+            labelResolver: (source) => translations[source] ?? source,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sides: '), findsOneWidget);
+    expect(find.byTooltip('End tool and return to Move'), findsOneWidget);
+  });
+
   testWidgets('command feedback follows the current label resolver', (
     tester,
   ) async {

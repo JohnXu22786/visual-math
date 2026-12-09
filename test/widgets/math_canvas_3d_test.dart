@@ -39,6 +39,82 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('MathCanvas3D - initial state', () {
+    testWidgets('construction instruction uses the host label resolver', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                labelResolver: (source) => source == '选择底面第一个顶点'
+                    ? 'Select the first base vertex'
+                    : source,
+              ),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(
+        key.currentState!.constructionInstruction,
+        'Select the first base vertex',
+      );
+    });
+
+    testWidgets(
+      'untranslated construction prompts use an actionable fallback',
+      (tester) async {
+        final key = GlobalKey<MathCanvas3DState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  labelResolver: (source) => source,
+                  constructionFallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        key.currentState!.setTool(ConstructionTool.pyramid);
+
+        expect(
+          key.currentState!.constructionInstruction,
+          'Select the next point for this construction.',
+        );
+      },
+    );
+
+    testWidgets('identity resolver preserves Chinese construction prompts', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(key: key, labelResolver: (source) => source),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(key.currentState!.constructionInstruction, '选择底面第一个顶点');
+    });
+
     testWidgets('canvas is ready callback fires', (tester) async {
       bool ready = false;
       await tester.pumpWidget(
@@ -302,6 +378,7 @@ void main() {
               child: MathCanvas3D(
                 key: key,
                 currentTool: ConstructionTool.line,
+                labelResolver: (source) => source == '直线' ? 'Line' : source,
                 onSceneUpdated: (objects) => sceneUpdate = objects,
               ),
             ),
@@ -317,6 +394,39 @@ void main() {
 
       expect(sceneUpdate, hasLength(1));
       expect(sceneUpdate!.single.type, Object3DType.line);
+      expect(sceneUpdate!.single.label, 'Line1');
+    });
+
+    testWidgets('measurement labels use the host translation', (tester) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      List<Object3D>? sceneUpdate;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                currentTool: ConstructionTool.distance,
+                labelResolver: (source) => source.startsWith('长度 ')
+                    ? 'Length ${source.substring('长度 '.length)}'
+                    : source,
+                onSceneUpdated: (objects) => sceneUpdate = objects,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tapAt(const Offset(150, 200));
+      await tester.pump();
+      await tester.tapAt(const Offset(250, 200));
+      await tester.pump();
+
+      expect(sceneUpdate, hasLength(1));
+      expect(sceneUpdate!.single.label, startsWith('Length '));
     });
 
     testWidgets('onSceneUpdated returns immutable object geometry', (

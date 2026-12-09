@@ -17,12 +17,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Host-owned controls'), findsOneWidget);
+    expect(find.text('宿主控件组合'), findsOneWidget);
     expect(find.byType(MathFormulaField), findsOneWidget);
     expect(find.byType(MathParameterControls), findsOneWidget);
     expect(find.byType(MathCanvas), findsOneWidget);
     expect(find.byType(MathKeyboard), findsOneWidget);
     expect(find.text('a = 1'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('host-owned composition follows the selected English language', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: HostOwnedCompositionPage(isEnglish: true)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Host-owned controls'), findsOneWidget);
+    expect(find.text('Formula'), findsOneWidget);
   });
 }

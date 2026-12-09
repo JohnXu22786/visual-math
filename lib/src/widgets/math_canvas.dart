@@ -64,6 +64,9 @@ class MathCanvas extends StatefulWidget {
   /// Numerical tangent and normal overlay for the selected explicit function.
   final LocalDerivativeResult? localAnalysis;
 
+  /// Translates package-provided canvas labels for the embedding host.
+  final String Function(String sourceText)? labelResolver;
+
   /// Color used for the local analysis overlay.
   final Color localAnalysisColor;
 
@@ -80,6 +83,7 @@ class MathCanvas extends StatefulWidget {
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
     this.localAnalysis,
+    this.labelResolver,
     this.localAnalysisColor = Colors.deepOrange,
   });
 
@@ -108,6 +112,7 @@ class _GraphPoint {
 /// The state class for [MathCanvas], exposing methods that can be
 /// called from the parent widget to control the canvas.
 class MathCanvasState extends State<MathCanvas> {
+  String _label(String source) => widget.labelResolver?.call(source) ?? source;
   // Viewport state (math coordinates)
   double _xMin = -10;
   double _yMin = -10;
@@ -1722,21 +1727,21 @@ class MathCanvasState extends State<MathCanvas> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, refresh) => AlertDialog(
-          title: const Text('特征点显示'),
+          title: Text(_label('特征点显示')),
           content: SizedBox(
             width: 420,
             child: ListView(
               shrinkWrap: true,
               children: [
-                const Padding(
+                Padding(
                   padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text('全部显示'),
+                  child: Text(_label('全部显示')),
                 ),
                 for (final category in categories)
                   CheckboxListTile(
                     dense: true,
                     tristate: true,
-                    title: Text(category),
+                    title: Text(_label(category)),
                     value: _categoryAggregate(category),
                     onChanged: (_) => refresh(() {
                       _setCategoryForAll(
@@ -1763,7 +1768,7 @@ class MathCanvasState extends State<MathCanvas> {
                       for (final category in categories)
                         CheckboxListTile(
                           dense: true,
-                          title: Text(category),
+                          title: Text(_label(category)),
                           value: _isCategoryEnabled(curve.formula, category),
                           onChanged: (value) => refresh(() {
                             _setFormulaCategory(
@@ -1785,7 +1790,7 @@ class MathCanvasState extends State<MathCanvas> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('完成'),
+              child: Text(_label('完成')),
             ),
           ],
         ),
@@ -1850,14 +1855,14 @@ class MathCanvasState extends State<MathCanvas> {
         showDialog<void>(
           context: context,
           builder: (context) => AlertDialog(
-            title: Text(point.kind),
+            title: Text(_label(point.kind)),
             content: Text(
               'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('关闭'),
+                child: Text(_label('关闭')),
               ),
             ],
           ),
@@ -1974,7 +1979,7 @@ class MathCanvasState extends State<MathCanvas> {
                     elevation: 2,
                     shape: const CircleBorder(),
                     child: PopupMenuButton<String>(
-                      tooltip: '视图设置',
+                      tooltip: _label('视图设置'),
                       icon: const Icon(Icons.settings, size: 21),
                       onSelected: _handleViewSetting,
                       constraints: const BoxConstraints(minWidth: 232),
@@ -1991,57 +1996,57 @@ class MathCanvasState extends State<MathCanvas> {
                         _viewToggle(
                           value: 'axes',
                           icon: Icons.straighten,
-                          label: '坐标轴',
+                          label: _label('坐标轴'),
                           selected: _showAxes,
                         ),
                         _viewToggle(
                           value: 'grid',
                           icon: Icons.grid_on,
-                          label: '网格',
+                          label: _label('网格'),
                           selected: _showGrid,
                         ),
                         _viewToggle(
                           value: 'zeros',
                           icon: Icons.radio_button_checked,
-                          label: '零点',
+                          label: _label('零点'),
                           selected: _showZeros,
                         ),
                         _viewToggle(
                           value: 'extrema',
                           icon: Icons.change_history,
-                          label: '极值点',
+                          label: _label('极值点'),
                           selected: _showExtrema,
                         ),
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'characteristicPoints',
                           child: ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(Icons.tune, size: 20),
-                            title: Text('特征点显示'),
+                            title: Text(_label('特征点显示')),
                           ),
                         ),
                         if (widget.onDefiniteIntegralRequest != null) ...[
                           const PopupMenuDivider(),
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'area',
                             child: ListTile(
                               dense: true,
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(Icons.area_chart, size: 20),
-                              title: Text('定积分与面积'),
+                              title: Text(_label('定积分与面积')),
                             ),
                           ),
                           const PopupMenuDivider(),
                         ] else
                           const PopupMenuDivider(),
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'standardView',
                           child: ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(Icons.home_outlined, size: 20),
-                            title: Text('标准视图'),
+                            title: Text(_label('标准视图')),
                           ),
                         ),
                       ],

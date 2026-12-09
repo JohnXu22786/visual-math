@@ -340,6 +340,9 @@ class MathCanvas3D extends StatefulWidget {
   final bool allowTouchGestures;
   final bool allowMouseGestures;
   final String Function(String sourceText)? labelResolver;
+
+  /// Whether unresolved construction prompts should use English guidance.
+  final bool constructionFallbackToEnglish;
   final Widget Function(BuildContext context, Widget dialog)? dialogBuilder;
   final Widget Function(BuildContext context, String message)? errorBuilder;
 
@@ -359,6 +362,7 @@ class MathCanvas3D extends StatefulWidget {
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
     this.labelResolver,
+    this.constructionFallbackToEnglish = false,
     this.dialogBuilder,
     this.errorBuilder,
   });
@@ -1166,7 +1170,19 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   ConstructionTool get activeTool => _currentTool;
 
   /// Get the current construction instruction.
-  String? get constructionInstruction => _construction?.currentInstruction;
+  String? get constructionInstruction {
+    final instruction = _construction?.currentInstruction;
+    if (instruction == null) return null;
+    final resolved = _label(instruction);
+    if (widget.constructionFallbackToEnglish &&
+        resolved == instruction &&
+        RegExp(r'[\u4e00-\u9fff]').hasMatch(instruction)) {
+      return _construction!.validationMessage == null
+          ? 'Select the next point for this construction.'
+          : 'That selection is invalid. Try a different point.';
+    }
+    return resolved;
+  }
 
   /// Set the active construction tool.
   void setTool(ConstructionTool tool, {bool notifyInstruction = true}) {
@@ -2319,7 +2335,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             content: _error(
               volume == null
                   ? '该对象不是封闭立体，无法测量体积'
-                  : '${_objects[index].label ?? '对象'} · 体积 ${volume.toStringAsFixed(3)}',
+                  : '${_label(_objects[index].label ?? '对象')} · ${_label('体积')} ${volume.toStringAsFixed(3)}',
             ),
             duration: const Duration(seconds: 3),
           ),
@@ -2444,7 +2460,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   bool _appendCreatedObject(Object3D object, {bool notify = true}) {
-    final toolName = ToolInfo.all[_currentTool]!.name;
+    final toolName = _label(ToolInfo.all[_currentTool]!.name);
     var number = 1;
     while (_objects.any((existing) => existing.label == '$toolName$number')) {
       number++;
@@ -2505,7 +2521,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         line = _createPolarLine(
           conic,
           source.point,
-          label: tangent ? 'Tangent' : 'Polar',
+          label: _label(tangent ? '切线' : '极线'),
         );
       } else if (isPolarDiameter && source.type == Object3DType.line) {
         line = _createConjugateDiameter(conic, source);
@@ -2878,7 +2894,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       center + diameterDirection,
       lineKind: Line3DKind.line,
       color: 0xFF4CAF50,
-      label: 'Conjugate diameter',
+      label: _label('共轭径线'),
     );
   }
 
@@ -6180,7 +6196,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       case ConstructionAction.complete:
         final result = construction.result;
         if (result != null) {
-          final name = ToolInfo.all[_currentTool]!.name;
+          final name = _label(ToolInfo.all[_currentTool]!.name);
           var number = 1;
           while (_objects.any((object) => object.label == '$name$number')) {
             number++;
@@ -6191,7 +6207,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             ConstructionTool.area,
           }.contains(_currentTool);
           final obj = result.copyWith(
-            label: keepMeasurement ? result.label : '$name$number',
+            label: keepMeasurement
+                ? _label(result.label ?? name)
+                : '$name$number',
             documentId: _newDocumentObjectId(
               _objects.map((object) => object.documentId).toSet(),
             ),
