@@ -1822,6 +1822,69 @@ void main() {
   });
 
   group('MathDrawingPage - error handling', () {
+    testWidgets('English clipboard errors omit untranslated detail', (
+      tester,
+    ) async {
+      final (_, editor) = await _pushNativeWorkspace(
+        tester,
+        clipboardReader: () async => throw StateError('读取剪贴板失败'),
+        presentation: MathWorkspacePresentation(
+          labels: MathWorkspaceLabels(
+            translate: (source) => source == '剪贴板操作失败：{error}'
+                ? 'Clipboard operation failed: {error}'
+                : source,
+            fallbackToEnglish: true,
+          ),
+        ),
+      );
+      editor.emit({'type': 'focus', 'revision': 0});
+      await tester.pumpAndSettle();
+      tester
+          .widget<MathKeyboard>(find.byType(MathKeyboard))
+          .onCommand('clipboard', 'paste');
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Clipboard operation failed: Clipboard details unavailable.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('读取剪贴板失败'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('3D expression error translates before inserting formula', (
+      tester,
+    ) async {
+      final errors = <String>[];
+      final controller = MathDrawingController()..onError = errors.add;
+      await tester.pumpWidget(
+        _buildTestApp(
+          controller: controller,
+          options: MathWorkspaceOptions(
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => source == '无法解析为3D表达式: {text}'
+                    ? 'Could not parse as a 3D expression: {text}'
+                    : source,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'x ^^ 2');
+      await tester.pump();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+
+      expect(errors, contains('Could not parse as a 3D expression: x ^^ 2'));
+      expect(errors, isNot(contains(matches(RegExp(r'[\u4e00-\u9fff]')))));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('shows error for invalid expression', (tester) async {
       await tester.pumpWidget(_buildTestApp());
       await tester.pump();
@@ -5451,6 +5514,7 @@ _pushNativeWorkspace(
   MathWorkspaceRegionBuilder? formulaEditorBuilder,
   Future<String?> Function()? clipboardReader,
   Future<void> Function(String)? clipboardWriter,
+  MathWorkspacePresentation presentation = const MathWorkspacePresentation(),
 }) async {
   final previousPlatform = InAppWebViewPlatform.instance;
   final platform = _DelayedEditorPlatform();
@@ -5498,6 +5562,7 @@ _pushNativeWorkspace(
       formulaEditorBuilder: formulaEditorBuilder,
       clipboardReader: clipboardReader,
       clipboardWriter: clipboardWriter,
+      presentation: presentation,
     ),
   );
   final route = MaterialPageRoute<void>(

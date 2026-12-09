@@ -2671,7 +2671,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         objects.add(savedPlot);
       }
       if (!skipInvalid) {
-        _showError('无法解析为3D表达式: $text');
+        final localized = widget.options.presentation.labels
+            .resolve('无法解析为3D表达式: {text}')
+            .replaceAll('{text}', text);
+        _showError(localized);
         if (removeEmptyFormulaCache) _removeBlankFormulaPlots3D();
         return;
       }
@@ -3320,14 +3323,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           }
         } catch (error) {
           if (!mounted) return;
+          final labels = widget.options.presentation.labels;
+          final localizedDetail = labels.resolve('$error');
+          final detail =
+              labels.fallbackToEnglish &&
+                  RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
+              ? 'Clipboard details unavailable.'
+              : localizedDetail;
+          final message = labels
+              .resolve('剪贴板操作失败：{error}')
+              .replaceAll('{error}', detail);
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             SnackBar(
-              content: widget.options.presentation.buildError(
-                context,
-                widget.options.presentation.labels
-                    .resolve('剪贴板操作失败：{error}')
-                    .replaceAll('{error}', '$error'),
-              ),
+              content: widget.options.presentation.buildError(context, message),
             ),
           );
         }
