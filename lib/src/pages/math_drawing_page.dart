@@ -4835,6 +4835,8 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                             setState(() => _keyboardVisible = false),
                         onCancel: _cancelEndpointEdit,
                         onPlot: _apply,
+                        plotLabel: _label('绘图'),
+                        labelResolver: widget.labelResolver,
                       ),
                     ),
                   Row(

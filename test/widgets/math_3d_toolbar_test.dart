@@ -50,6 +50,29 @@ void main() {
     expect(find.byTooltip('End tool and return to Move'), findsOneWidget);
   });
 
+  testWidgets('resolved instruction flag does not skip fallback tooltip', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            instructionIsResolved: true,
+            onToolSelected: (_) {},
+            labelResolver: (source) => 'en:$source',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('en:移动 · en:拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('command feedback follows the current label resolver', (
     tester,
   ) async {

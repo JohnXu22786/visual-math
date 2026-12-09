@@ -846,6 +846,9 @@ String englishWorkspaceLabel(String source) =>
       '定积分与面积': 'Definite integral and area',
       '完成': 'Done',
       '关闭': 'Close',
+      '暂不支持此语法，请切换源码':
+          'This syntax is not supported yet. Switch to source mode.',
+      '撤销修改': 'Undo changes',
       '导数与局部性质': 'Derivative and local properties',
       '分析位置': 'Analysis position',
       '数值结果显示在画布左上角；切线与法线会同步绘制。': 'Numerical results appear at the upper left of the canvas; tangent and normal lines are drawn.',

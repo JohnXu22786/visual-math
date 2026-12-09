@@ -272,7 +272,7 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${label(active.name)} · ${widget.instructionIsResolved ? instruction : label(instruction)}',
+                        '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
                         style: TextStyle(
                           fontSize: 12,
                           color: cs.onSurfaceVariant,

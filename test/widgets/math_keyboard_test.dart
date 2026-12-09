@@ -58,6 +58,38 @@ Future<void> _pumpKeyboard(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('keyboard resolves category, description, and plot labels', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 420,
+            child: MathKeyboard(
+              activeLabel: 'Endpoint',
+              enabled: true,
+              onDismiss: () {},
+              onCancel: () {},
+              onPlot: () {},
+              onCommand: (_, _) async {},
+              plotLabel: 'Plot',
+              labelResolver: (source) => 'en:$source',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Plot'), findsOneWidget);
+    expect(find.byTooltip('en:收起数学键盘'), findsOneWidget);
+    await tester.tap(find.byTooltip('en:全部符号分类'));
+    await tester.pumpAndSettle();
+    expect(find.text('en:常用'), findsNWidgets(2));
+    expect(find.text('en:四则运算、分数、根式与下标'), findsOneWidget);
+  });
+
   testWidgets('numeric keyboard scrolls to its keys on a short screen', (
     tester,
   ) async {
