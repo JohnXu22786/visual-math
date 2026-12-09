@@ -118,6 +118,94 @@ void main() {
     },
   );
 
+  testWidgets('missing native creation times out and ignores a late callback', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathFormulaField(
+            key: key,
+            controller: source,
+            mathematical: true,
+            onModeChanged: (_) {},
+            onActivate: () {},
+            onChanged: () {},
+            onSubmitted: () {},
+            label: 'formula',
+          ),
+        ),
+      ),
+    );
+    final native = platform.editor!;
+    await tester.pump(const Duration(seconds: 9));
+    expect(key.currentState!.failed, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(key.currentState!.failed, isTrue);
+    await key.currentState!.command('insert', '+y');
+    expect(source.text, 'x+y');
+    final controller = native.controllerFromPlatform<InAppWebViewController>(
+      native.controller,
+    );
+    native.params.onWebViewCreated!(controller);
+    expect(native.controller.handler, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('visibility resets the native creation deadline', (tester) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    Widget app(bool show) => MaterialApp(
+      home: Scaffold(
+        body: MathFormulaField(
+          key: key,
+          controller: source,
+          showWebView: show,
+          mathematical: true,
+          onModeChanged: (_) {},
+          onActivate: () {},
+          onChanged: () {},
+          onSubmitted: () {},
+          label: 'formula',
+        ),
+      ),
+    );
+    await tester.pumpWidget(app(true));
+    final old = platform.editor!;
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pumpWidget(app(false));
+    await tester.pump(const Duration(seconds: 20));
+    expect(key.currentState!.failed, isFalse);
+    await tester.pumpWidget(app(true));
+    final oldController = old.controllerFromPlatform<InAppWebViewController>(
+      old.controller,
+    );
+    old.params.onWebViewCreated!(oldController);
+    await tester.pump(const Duration(seconds: 9));
+    expect(key.currentState!.failed, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(key.currentState!.failed, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
   testWidgets(
     'document load without MathLive mount stays pending and falls back on timeout',
     (tester) async {
