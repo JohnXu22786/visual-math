@@ -1,4 +1,4 @@
-name: Android editor reproduction diagnostic
+name: Android editor candidate validation
 on:
   push:
     branches: ['chore/android-repro--diagnose-editor']
@@ -7,21 +7,37 @@ permissions:
 jobs:
   reproduce:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build candidate Android release
+        working-directory: example
+        run: |
+          flutter create --platforms=android .
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('android/settings.gradle.kts');s=p.read_text();assert 'id("com.android.application") version "9.1.0"' in s;s=s.replace('id("com.android.application") version "9.1.0"','id("com.android.application") version "8.13.2"');p.write_text(s)
+          p=Path('android/gradle/wrapper/gradle-wrapper.properties');s=p.read_text();assert 'gradle-9.3.1-all.zip' in s;s=s.replace('gradle-9.3.1-all.zip','gradle-8.14.3-all.zip');p.write_text(s)
+          PY
+          flutter pub get
+          flutter build apk --release
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt" dump permissions build/app/outputs/flutter-apk/app-release.apk
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
-      - name: Download released APK
-        run: |
-          curl -fsSL --retry 3 -o /tmp/visual-math.apk 'https://github.com/JohnXu22786/visual-math/releases/download/v0.2.1/visual-math-android-apk-release-v0.2.1.apk'
-          echo '10920b7c7962c7bf09d894de0fd62d035ab1c0355566ec0c542340b9dc8cf394  /tmp/visual-math.apk' | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/android-evidence"
-      - name: Repeat launch on Android
+      - name: Exercise candidate offline
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -30,9 +46,8 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash .github/android-repro-diagnostic.sh
-      - name: Upload evidence
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: android-editor-evidence
+          name: android-candidate-evidence
           path: ${{ runner.temp }}/android-evidence
