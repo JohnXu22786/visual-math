@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-adb install -r example/build/app/outputs/flutter-apk/app-release.apk
+adb install -r /tmp/control.apk
 adb shell dumpsys package com.example.visual_math_example | grep -A8 'requested permissions:' || true
 adb shell dumpsys webviewupdate | head -25 || true
 adb shell svc wifi disable
