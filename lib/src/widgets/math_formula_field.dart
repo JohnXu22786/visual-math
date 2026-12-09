@@ -332,6 +332,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _ready = false;
     _sourceReady = false;
     _initializing = false;
+    _retireQueuedNativeReply();
     _reportNativeBridgeFailure(generation);
   }
 
@@ -507,8 +508,12 @@ class MathFormulaFieldState extends State<MathFormulaField>
   }
 
   void _markNativeSourceReady(int generation, int revision) {
-    if (!mounted || generation != _webGeneration || revision != _revision)
+    if (!mounted ||
+        generation != _webGeneration ||
+        revision != _revision ||
+        (!_ready && _failure != null)) {
       return;
+    }
     if (_sourceReady && _unconfirmedSourceImport == null) {
       _resumeOpenInput();
       return;
