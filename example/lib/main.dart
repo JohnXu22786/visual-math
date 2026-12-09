@@ -897,7 +897,8 @@ String _englishWorkspaceLabel(String source) =>
       '有未保存的更改': 'Unsaved changes',
       '无法读取公式编辑器中的更改。要放弃更改，还是取消后重试？': 'Could not read changes from the formula editor. Discard them, or cancel and try again?',
       '绘图数据无法保存。要放弃更改，还是取消后继续编辑？': 'The drawing could not be saved. Discard changes, or cancel and continue editing?',
-      '离开绘图前，如何处理当前更改？': 'What would you like to do with the current changes before leaving?',
+      '离开绘图前，如何处理当前更改？':
+          'What would you like to do with the current changes before leaving?',
       '打开其他绘图前，如何处理当前更改？': 'What would you like to do with the current changes before opening another drawing?',
       '没有已保存的绘图': 'No saved drawings',
       '继续': 'Continue',
