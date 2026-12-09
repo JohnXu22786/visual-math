@@ -2,7 +2,7 @@ import 'dart:math' as dart_math;
 import 'dart:ui' show PointMode, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, listEquals;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -376,6 +376,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   static const double _defaultDistance = 10;
 
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
+
+  String? _displayLabel(Object3D object) {
+    final label = object.label;
+    final source = object.generatedLabelSource;
+    return source == null ? label : _label(source);
+  }
 
   Widget _dialog(BuildContext context, Widget child) =>
       widget.dialogBuilder?.call(context, child) ?? child;
@@ -1170,8 +1176,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   ConstructionTool get activeTool => _currentTool;
 
   /// Get the current construction instruction.
+  String? get constructionInstructionSource =>
+      _construction?.currentInstruction;
+
+  /// Get the current construction instruction resolved for this host language.
   String? get constructionInstruction {
-    final instruction = _construction?.currentInstruction;
+    final instruction = constructionInstructionSource;
     if (instruction == null) return null;
     final resolved = _label(instruction);
     if (widget.constructionFallbackToEnglish &&
@@ -2335,7 +2345,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             content: _error(
               volume == null
                   ? '该对象不是封闭立体，无法测量体积'
-                  : '${_label(_objects[index].label ?? '对象')} · ${_label('体积')} ${volume.toStringAsFixed(3)}',
+                  : '${_displayLabel(_objects[index]) ?? _label('对象')} · ${_label('体积')} ${volume.toStringAsFixed(3)}',
             ),
             duration: const Duration(seconds: 3),
           ),
@@ -2460,13 +2470,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   bool _appendCreatedObject(Object3D object, {bool notify = true}) {
-    final toolName = _label(ToolInfo.all[_currentTool]!.name);
+    final canonicalToolName = ToolInfo.all[_currentTool]!.name;
+    final toolName = _label(canonicalToolName);
     var number = 1;
-    while (_objects.any((existing) => existing.label == '$toolName$number')) {
+    while (_objects.any(
+      (existing) =>
+          existing.generatedLabelSource == '$canonicalToolName$number' ||
+          existing.label == '$toolName$number',
+    )) {
       number++;
     }
     final labelled = object.label == null
-        ? object.copyWith(label: '$toolName$number')
+        ? object.copyWith(
+            label: '$toolName$number',
+            generatedLabelSource: '$canonicalToolName$number',
+          )
         : object;
     if (widget.onObjectCreated != null) {
       widget.onObjectCreated!(labelled);
@@ -2522,7 +2540,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           conic,
           source.point,
           label: _label(tangent ? '切线' : '极线'),
-        );
+        )?.copyWith(generatedLabelSource: tangent ? '切线' : '极线');
       } else if (isPolarDiameter && source.type == Object3DType.line) {
         line = _createConjugateDiameter(conic, source);
       }
@@ -2895,7 +2913,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       lineKind: Line3DKind.line,
       color: 0xFF4CAF50,
       label: _label('共轭径线'),
-    );
+    ).copyWith(generatedLabelSource: '共轭径线');
   }
 
   Object3D? _createIntersectionCurve(Object3D first, Object3D second) {
@@ -4715,16 +4733,19 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         }
         final updated = construction.result;
         if (acceptedAllPoints && updated != null) {
+          final isMeasurement = const {
+            ConstructionTool.area,
+            ConstructionTool.angle,
+            ConstructionTool.distance,
+          }.contains(dependency.tool);
           _objects[solidIndex] = updated.copyWith(
             documentId: original.documentId,
-            label:
-                const {
-                  ConstructionTool.area,
-                  ConstructionTool.angle,
-                  ConstructionTool.distance,
-                }.contains(dependency.tool)
-                ? updated.label
+            label: isMeasurement && updated.label != null
+                ? _label(updated.label!)
                 : original.label,
+            generatedLabelSource: isMeasurement
+                ? updated.label ?? original.generatedLabelSource
+                : original.generatedLabelSource,
             color: original.color,
             opacity: original.opacity,
             edgeWidth: original.edgeWidth,
@@ -5012,7 +5033,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       indices: indices,
       color: object.color,
       label: _label('展开图'),
-    );
+    ).copyWith(generatedLabelSource: '展开图');
   }
 
   bool _cancelPointDrag() {
@@ -6196,9 +6217,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       case ConstructionAction.complete:
         final result = construction.result;
         if (result != null) {
-          final name = _label(ToolInfo.all[_currentTool]!.name);
+          final canonicalName = ToolInfo.all[_currentTool]!.name;
+          final name = _label(canonicalName);
           var number = 1;
-          while (_objects.any((object) => object.label == '$name$number')) {
+          while (_objects.any(
+            (object) =>
+                object.generatedLabelSource == '$canonicalName$number' ||
+                object.label == '$name$number',
+          )) {
             number++;
           }
           final keepMeasurement = const {
@@ -6206,10 +6232,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             ConstructionTool.distance,
             ConstructionTool.area,
           }.contains(_currentTool);
+          final canonicalLabel = keepMeasurement
+              ? result.label ?? canonicalName
+              : '$canonicalName$number';
           final obj = result.copyWith(
-            label: keepMeasurement
-                ? _label(result.label ?? name)
-                : '$name$number',
+            label: keepMeasurement ? _label(canonicalLabel) : '$name$number',
+            generatedLabelSource: canonicalLabel,
             documentId: _newDocumentObjectId(
               _objects.map((object) => object.documentId).toSet(),
             ),
@@ -6538,6 +6566,13 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                           showGrid: _showGrid,
                           showLabels: _showLabels,
                           objects: _objects,
+                          labelResolver: widget.labelResolver,
+                          resolvedGeneratedLabels: [
+                            for (final object in _objects)
+                              object.generatedLabelSource == null
+                                  ? null
+                                  : _displayLabel(object),
+                          ],
                           selectedPoint: selectedPoint,
                           pointDragMode: _pointDragMode,
                           constructionPreview: _constructionPreview,
@@ -6591,7 +6626,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '${selectedPoint!.label ?? _label('点')} · ${_label(_pointDragMode == PointDragMode.height ? '高度移动' : '平面移动')} · ${_label('点击切换')}',
+                                '${_displayLabel(selectedPoint!) ?? _label('点')} · ${_label(_pointDragMode == PointDragMode.height ? '高度移动' : '平面移动')} · ${_label('点击切换')}',
                                 style: const TextStyle(fontSize: 12),
                               ),
                               Text(
@@ -6846,7 +6881,9 @@ class _SolidStyleControlsState extends State<_SolidStyleControls> {
               children: [
                 Expanded(
                   child: Text(
-                    widget.object.label ?? _label('立体图形'),
+                    widget.object.generatedLabelSource == null
+                        ? widget.object.label ?? _label('立体图形')
+                        : _label(widget.object.generatedLabelSource!),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelLarge,
@@ -6956,6 +6993,8 @@ class MathCanvas3DPainter extends CustomPainter {
   final bool showGrid;
   final bool showLabels;
   final List<Object3D> objects;
+  final String Function(String sourceText)? labelResolver;
+  final List<String?> resolvedGeneratedLabels;
   final Object3D? constructionPreview;
   final Object3D? selectedPoint;
   final PointDragMode pointDragMode;
@@ -6978,6 +7017,8 @@ class MathCanvas3DPainter extends CustomPainter {
     this.showGrid = false,
     this.showLabels = true,
     this.objects = const [],
+    this.labelResolver,
+    this.resolvedGeneratedLabels = const [],
     this.constructionPreview,
     this.selectedPoint,
     this.pointDragMode = PointDragMode.plane,
@@ -6989,6 +7030,12 @@ class MathCanvas3DPainter extends CustomPainter {
     this.gridColor = const Color(0x4DCCCCCC),
     this.labelColor = Colors.grey,
   });
+
+  String _displayLabel(Object3D object) {
+    final source = object.generatedLabelSource;
+    if (source == null) return object.label ?? '';
+    return labelResolver?.call(source) ?? source;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -7392,7 +7439,9 @@ class MathCanvas3DPainter extends CustomPainter {
         case Object3DType.curve:
           _collectCurve(renderables, obj, camera, projection);
       }
-      if (showLabels && obj.label != null && obj.type != Object3DType.point) {
+      if (showLabels &&
+          (obj.label != null || obj.generatedLabelSource != null) &&
+          obj.type != Object3DType.point) {
         _collectObjectLabel(renderables, obj, camera, projection);
       }
     }
@@ -7458,10 +7507,11 @@ class MathCanvas3DPainter extends CustomPainter {
             );
           }
 
-          if ((showLabels || obj.isTextAnnotation) && obj.label != null) {
+          if ((showLabels || obj.isTextAnnotation) &&
+              (obj.label != null || obj.generatedLabelSource != null)) {
             final tp = TextPainter(
               text: TextSpan(
-                text: obj.label,
+                text: _displayLabel(obj),
                 style: TextStyle(color: color, fontSize: 11),
               ),
               textDirection: TextDirection.ltr,
@@ -7523,7 +7573,7 @@ class MathCanvas3DPainter extends CustomPainter {
         draw: (canvas) {
           final painter = TextPainter(
             text: TextSpan(
-              text: object.label,
+              text: _displayLabel(object),
               style: TextStyle(color: color, fontSize: 11),
             ),
             textDirection: TextDirection.ltr,
@@ -8453,6 +8503,11 @@ class MathCanvas3DPainter extends CustomPainter {
         oldDelegate.axisColor != axisColor ||
         oldDelegate.gridColor != gridColor ||
         oldDelegate.labelColor != labelColor ||
+        oldDelegate.labelResolver != labelResolver ||
+        !listEquals(
+          oldDelegate.resolvedGeneratedLabels,
+          resolvedGeneratedLabels,
+        ) ||
         oldDelegate.constructionPreview != constructionPreview ||
         oldDelegate.selectedPoint != selectedPoint ||
         oldDelegate.pointDragMode != pointDragMode;

@@ -183,6 +183,59 @@ void main() {
       expect(find.text('Open math keyboard'), findsOneWidget);
       expect(find.text('Set domain'), findsOneWidget);
     });
+
+    testWidgets(
+      'active construction instruction follows host language changes',
+      (tester) async {
+        var english = true;
+        late StateSetter update;
+        String translate(String source) => english && source == '选择底面第一个顶点'
+            ? 'Select the first base vertex'
+            : source;
+        Widget app() => MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return MathDrawingPage(
+                initialMathematicalMode: false,
+                initialShowWebView: false,
+                options: MathWorkspaceOptions(
+                  presentation: MathWorkspacePresentation(
+                    labels: MathWorkspaceLabels(translate: translate),
+                  ),
+                ),
+              );
+            },
+          ),
+          localizationsDelegates: const [
+            DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+          ],
+        );
+
+        await tester.pumpWidget(app());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3D').last);
+        await tester.pumpAndSettle();
+        final pyramid = find.widgetWithText(TextButton, '棱锥');
+        await tester.ensureVisible(pyramid);
+        await tester.tap(pyramid);
+        await tester.pumpAndSettle();
+        expect(
+          tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
+          ConstructionTool.pyramid,
+        );
+        expect(
+          find.textContaining('Select the first base vertex'),
+          findsOneWidget,
+        );
+
+        english = false;
+        update(() {});
+        await tester.pumpAndSettle();
+        expect(find.textContaining('选择底面第一个顶点'), findsOneWidget);
+      },
+    );
   });
 
   group('MathDrawingPage - adjustable parameters', () {

@@ -802,6 +802,8 @@ Map<String, dynamic> _objectToJson(
   'showEdges': o.showEdges,
   'visible': o.visible,
   'label': o.label,
+  if (o.generatedLabelSource != null)
+    'generatedLabelSource': o.generatedLabelSource,
   'transformOrigin': o.transformOrigin,
   'text': o.isTextAnnotation ? o.label : null,
   'point': _point(o.point),
@@ -850,6 +852,14 @@ Object3D _objectFromJson(
       opacity = _validatedOpacity(_num(j, 'opacity')),
       label = j['label'] as String?,
       edgeWidth = _num(j, 'edgeWidth');
+  final generatedLabelSource = j.containsKey('generatedLabelSource')
+      ? _optional<String>(j, 'generatedLabelSource', '')
+      : null;
+  if (generatedLabelSource != null && label == null) {
+    throw const FormatException(
+      'Generated object labels require a display label.',
+    );
+  }
   final showEdges = _required<bool>(j, 'showEdges');
   final savedFormulaRowId = j['formulaRowId'] as String?;
   final rawVertices = j['vertices'];
@@ -920,6 +930,7 @@ Object3D _objectFromJson(
           : Object3D.point(point, color: color, opacity: opacity, label: label);
       return result.copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -941,6 +952,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -964,6 +976,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -983,6 +996,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -999,6 +1013,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -1017,6 +1032,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -1033,6 +1049,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),
@@ -1067,6 +1084,7 @@ Object3D _objectFromJson(
         label: label,
       ).copyWith(
         documentId: _optional<String>(j, 'id', fallbackId),
+        generatedLabelSource: generatedLabelSource,
         formulaRowId: formulaRowId,
         detachedFormulaRowId: detachedFormulaRowId,
         visible: _required<bool>(j, 'visible'),

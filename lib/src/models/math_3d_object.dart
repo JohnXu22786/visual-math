@@ -302,6 +302,10 @@ class Object3D {
   final double edgeWidth;
   final bool showEdges;
   final String? label;
+
+  /// Canonical source text for an automatically generated, localized label.
+  /// User-authored labels leave this unset and remain unchanged across locales.
+  final String? generatedLabelSource;
   final bool transformOrigin;
   final bool visible;
 
@@ -334,6 +338,7 @@ class Object3D {
     this.edgeWidth = 1.5,
     this.showEdges = true,
     this.label,
+    this.generatedLabelSource,
     this.transformOrigin = false,
     this.visible = true,
     this.isTextAnnotation = false,
@@ -358,6 +363,7 @@ class Object3D {
     String? detachedFormulaRowId,
     Point3D? point,
     String? label,
+    String? generatedLabelSource,
     int? color,
     double? opacity,
     double? edgeWidth,
@@ -396,6 +402,9 @@ class Object3D {
         : edgeWidth.clamp(0, maxSolidEdgeWidth).toDouble(),
     showEdges: showEdges ?? this.showEdges,
     label: label ?? this.label,
+    generatedLabelSource:
+        generatedLabelSource ??
+        (label == null ? this.generatedLabelSource : null),
     transformOrigin: transformOrigin ?? this.transformOrigin,
     visible: visible ?? this.visible,
     isTextAnnotation: isTextAnnotation,
@@ -428,6 +437,7 @@ class Object3D {
     edgeWidth: edgeWidth,
     showEdges: showEdges,
     label: label,
+    generatedLabelSource: generatedLabelSource,
     transformOrigin: transformOrigin,
     visible: visible,
     isTextAnnotation: isTextAnnotation,

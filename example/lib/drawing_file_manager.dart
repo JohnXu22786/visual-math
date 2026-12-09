@@ -301,10 +301,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
           context,
           title: Text(
             multiple
-                ? _text(
-                    '删除 ${names.length} 个绘图？',
-                    'Delete ${names.length} drawings?',
-                  )
+                ? names.length == 1
+                      ? _text('删除 1 个绘图？', 'Delete 1 drawing?')
+                      : _text(
+                          '删除 ${names.length} 个绘图？',
+                          'Delete ${names.length} drawings?',
+                        )
                 : _text('删除绘图？', 'Delete drawing?'),
           ),
           content: multiple

@@ -403,6 +403,7 @@ void main() {
     final dialog = find.byType(AlertDialog);
     await tester.tap(deleteSelected);
     await tester.pumpAndSettle();
+    expect(find.text('Delete 3 drawings?'), findsOneWidget);
     for (final name in ['Alpha', 'Beta', 'Gamma']) {
       expect(
         find.descendant(of: dialog, matching: find.text(name)),
@@ -422,7 +423,7 @@ void main() {
     storage.unavailable = false;
     await tester.tap(deleteSelected);
     await tester.pumpAndSettle();
-    expect(find.text('Delete 1 drawings?'), findsOneWidget);
+    expect(find.text('Delete 1 drawing?'), findsOneWidget);
     expect(
       find.descendant(of: dialog, matching: find.text('Beta')),
       findsOneWidget,

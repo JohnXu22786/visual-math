@@ -115,6 +115,115 @@ void main() {
       expect(key.currentState!.constructionInstruction, '选择底面第一个顶点');
     });
 
+    testWidgets(
+      'construction instructions update when the host language changes',
+      (tester) async {
+        var english = true;
+        var currentTool = ConstructionTool.move;
+        String resolve(String source) => source == '选择底面第一个顶点' && english
+            ? 'Select the first base vertex'
+            : source;
+        final key = GlobalKey<MathCanvas3DState>();
+        late StateSetter update;
+        Widget app() => MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return SizedBox(
+                  width: 400,
+                  height: 400,
+                  child: MathCanvas3D(
+                    key: key,
+                    currentTool: currentTool,
+                    labelResolver: resolve,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(app());
+        currentTool = ConstructionTool.pyramid;
+        update(() {});
+        await tester.pumpAndSettle();
+        expect(
+          key.currentState!.constructionInstruction,
+          'Select the first base vertex',
+        );
+
+        english = false;
+        update(() {});
+        await tester.pump();
+        expect(key.currentState!.constructionInstruction, '选择底面第一个顶点');
+      },
+    );
+
+    testWidgets('generated object labels follow host language changes', (
+      tester,
+    ) async {
+      var english = true;
+      String resolve(String source) =>
+          source == '直线1' && english ? 'Line1' : source;
+      final generatedLine = Object3D.line(
+        const Point3D(-1, 0, 0),
+        const Point3D(1, 0, 0),
+        label: 'Line1',
+      ).copyWith(generatedLabelSource: '直线1');
+      final key = GlobalKey<MathCanvas3DState>();
+      late StateSetter update;
+      Widget app() => MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  initialObjects: [generatedLine],
+                  labelResolver: resolve,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      MathCanvas3DPainter canvasPainter() =>
+          tester
+                  .widget<CustomPaint>(
+                    find.byWidgetPredicate(
+                      (widget) =>
+                          widget is CustomPaint &&
+                          widget.painter is MathCanvas3DPainter,
+                    ),
+                  )
+                  .painter!
+              as MathCanvas3DPainter;
+
+      await tester.pumpWidget(app());
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('solid-style-controls')),
+        findsOneWidget,
+      );
+      expect(find.text('Line1'), findsOneWidget);
+      final englishPainter = canvasPainter();
+      expect(englishPainter.resolvedGeneratedLabels, ['Line1']);
+
+      english = false;
+      update(() {});
+      await tester.pump();
+      expect(find.text('直线1'), findsOneWidget);
+      expect(key.currentState!.objects.single.label, 'Line1');
+      final chinesePainter = canvasPainter();
+      expect(chinesePainter.resolvedGeneratedLabels, ['直线1']);
+      expect(chinesePainter.shouldRepaint(englishPainter), isTrue);
+    });
+
     testWidgets('canvas is ready callback fires', (tester) async {
       bool ready = false;
       await tester.pumpWidget(

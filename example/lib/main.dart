@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:visual_math/visual_math.dart';
@@ -132,6 +133,9 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Visual Math',
+    locale: _isEnglish ? const Locale('en') : const Locale('zh'),
+    supportedLocales: const [Locale('en'), Locale('zh')],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
     themeMode: _themeMode,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
@@ -1147,6 +1151,13 @@ String _englishDynamicLabel(String source) {
   ]) {
     if (source.startsWith(prefix))
       return '$english${source.substring(prefix.length)}';
+  }
+  for (final info in ToolInfo.all.values) {
+    if (!source.startsWith(info.name)) continue;
+    final suffix = source.substring(info.name.length);
+    if (RegExp(r'^\d+$').hasMatch(suffix)) {
+      return '${_englishToolLabel(info.name) ?? info.name}$suffix';
+    }
   }
   if (source.startsWith('命令：')) {
     return 'Command: ${_englishWorkspaceLabel(source.substring('命令：'.length))}';

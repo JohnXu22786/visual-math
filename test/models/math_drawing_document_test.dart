@@ -99,6 +99,38 @@ MathDrawingSnapshot snapshot({
 );
 
 void main() {
+  test('persists generated label source without changing user labels', () {
+    final generated = Object3D.line(
+      const Point3D(0, 0, 0),
+      const Point3D(1, 0, 0),
+      label: 'Line1',
+    ).copyWith(documentId: 'generated-line', generatedLabelSource: '直线1');
+    final authored = Object3D.line(
+      const Point3D(0, 1, 0),
+      const Point3D(1, 1, 0),
+      label: 'My custom label',
+    ).copyWith(documentId: 'authored-line');
+    final document = MathDrawingDocument(
+      name: 'Labels',
+      drawing: snapshot(
+        scene: [generated, authored],
+        attachments: const [],
+        dependencies: const [],
+      ),
+    );
+
+    final decoded = MathDrawingDocument.decode(document.encode());
+    final restored = decoded.drawing.scene3D;
+
+    expect(restored[0].label, 'Line1');
+    expect(restored[0].generatedLabelSource, '直线1');
+    expect(restored[1].label, 'My custom label');
+    expect(restored[1].generatedLabelSource, isNull);
+    final renamed = restored[0].copyWith(label: 'My renamed line');
+    expect(renamed.label, 'My renamed line');
+    expect(renamed.generatedLabelSource, isNull);
+  });
+
   test('preserves scene objects with missing formula row references', () {
     final document = MathDrawingDocument(
       name: 'orphan scene object',

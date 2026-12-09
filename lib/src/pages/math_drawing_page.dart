@@ -753,6 +753,29 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     widget.controller?.onToolChanged?.call(tool);
   }
 
+  String _resolveToolInstruction(String source) {
+    final labels = widget.options.presentation.labels;
+    final resolved = labels.resolve(source);
+    final validationMessage =
+        _canvas3DKey.currentState?.constructionState?.validationMessage;
+    final remainsChinese =
+        validationMessage != null &&
+        labels.translate != null &&
+        resolved == source &&
+        RegExp(r'[\u4e00-\u9fff]').hasMatch(source);
+    return remainsChinese
+        ? 'The selected input was not accepted. Follow the current step and try another selection.'
+        : resolved;
+  }
+
+  String? _currentToolInstruction() {
+    final canvas = _canvas3DKey.currentState;
+    final constructionInstruction = canvas?.constructionInstruction;
+    if (constructionInstruction != null) return constructionInstruction;
+    final source = canvas?.constructionInstructionSource ?? _toolInstruction;
+    return source.isEmpty ? null : _resolveToolInstruction(source);
+  }
+
   void _controllerSetActiveView(ViewMode view) {
     if (_tabController.index != (view == ViewMode.mode2D ? 0 : 1)) {
       _tabController.animateTo(view == ViewMode.mode2D ? 0 : 1);
@@ -2069,8 +2092,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       polygonSides: _polygonSides,
       toolInstruction: _current3DTool == ConstructionTool.move
           ? null
-          : (_canvas3DKey.currentState?.constructionInstruction ??
-                _toolInstruction),
+          : _currentToolInstruction(),
       parameters: {for (final name in parameterNames) name: _parameters[name]!},
       editorReady: _isEditorInputReady(editor),
       supportsStructuralNavigation:
@@ -4373,10 +4395,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                     polygonSides: _polygonSides,
                     labelResolver: widget.options.presentation.labels.resolve,
                     onPolygonSidesChanged: _setPolygonSides,
-                    instruction: _current3DTool != ConstructionTool.move
-                        ? (_canvas3DKey.currentState?.constructionInstruction ??
-                              _toolInstruction)
-                        : null,
+                    instruction: _current3DTool == ConstructionTool.move
+                        ? null
+                        : _currentToolInstruction(),
+                    instructionIsResolved: true,
                     onToolSelected: (tool) {
                       if (ToolInfo.all[tool]!.behavior ==
                           ToolBehavior.command) {
@@ -4435,22 +4457,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                           ]);
                         },
                         onToolInstruction: (instruction) {
-                          final labels = widget.options.presentation.labels;
-                          final resolved = labels.resolve(instruction);
-                          final validationMessage = _canvas3DKey
-                              .currentState
-                              ?.constructionState
-                              ?.validationMessage;
-                          final remainsChinese =
-                              validationMessage != null &&
-                              labels.translate != null &&
-                              resolved == instruction &&
-                              RegExp(r'[\u4e00-\u9fff]').hasMatch(instruction);
-                          setState(() {
-                            _toolInstruction = remainsChinese
-                                ? 'The selected input was not accepted. Follow the current step and try another selection.'
-                                : resolved;
-                          });
+                          setState(() => _toolInstruction = instruction);
                         },
                         onSelectionChanged: (object) => _notifyHost(
                           () => widget.controller?.onSelectionChanged?.call(
