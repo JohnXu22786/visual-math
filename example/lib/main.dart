@@ -427,7 +427,7 @@ class _HomeDestination extends StatelessWidget {
             presentation: MathWorkspacePresentation(
               labels: isEnglish
                   ? _englishAppWorkspaceLabels()
-                  : const MathWorkspaceLabels(view2D: '图像', view3D: '几何'),
+                  : const MathWorkspaceLabels(view2D: '2D', view3D: '3D'),
               responsiveBreakpoint: 720,
             ),
           ),
@@ -752,8 +752,8 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
 }) => MathWorkspaceLabels(
   pageTitle: pageTitle,
   addFormula: 'Add formula',
-  view2D: 'Graphs',
-  view3D: 'Geometry',
+  view2D: '2D',
+  view3D: '3D',
   removeFormulaTitle: 'Remove formula',
   confirmRemoveFormula: 'Remove formula {index}?',
   selectColorTitle: 'Select color',
