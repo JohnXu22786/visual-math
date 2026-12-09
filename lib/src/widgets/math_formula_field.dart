@@ -1487,6 +1487,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                 initialFile: 'packages/visual_math/assets/vendor/mathlive/editor.html',
                                 initialSettings: InAppWebViewSettings(
                                   javaScriptEnabled: true,
+                                  // The editor uses bundled assets. Android
+                                  // requires INTERNET permission to unblock
+                                  // network loads during WebView creation.
+                                  blockNetworkLoads: true,
                                   transparentBackground: true,
                                   disableContextMenu: false,
                                   supportZoom: false,
