@@ -185,6 +185,18 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _lastSource = widget.controller.text;
     _lastSelection = widget.controller.selection;
     widget.controller.addListener(_sourceChanged);
+    _startLoadTimer();
+  }
+
+  void _startLoadTimer() {
+    _loadTimer?.cancel();
+    if (!widget.showWebView || !MathFormulaField.supported) return;
+    final generation = _webGeneration;
+    _loadTimer = Timer(_initialLoadTimeout, () {
+      if (generation == _webGeneration && (!_sourceReady || _initializing)) {
+        _markFailed(generation);
+      }
+    });
   }
 
   @override
@@ -231,6 +243,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
       _failure = null;
       _hasUnsupportedSyntax = false;
       _sequence = -1;
+      _startLoadTimer();
       final generation = _webGeneration;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && generation == _webGeneration) {
@@ -1378,6 +1391,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   /// Rejects pending native messages before the workspace replaces this row.
   void invalidateNativeBridge() {
     _webGeneration++;
+    _loadTimer?.cancel();
     _initializing = false;
     _invalidateStaleNativeClipboardCaptures();
     _retireQueuedNativeReply();
@@ -1496,16 +1510,11 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                   supportZoom: false,
                                 ),
                                 onWebViewCreated: (controller) {
-                                  if (!mounted || generation != _webGeneration)
+                                  if (!mounted ||
+                                      generation != _webGeneration ||
+                                      _failure != null)
                                     return;
                                   _web = controller;
-                                  _loadTimer?.cancel();
-                                  _loadTimer = Timer(_initialLoadTimeout, () {
-                                    if (generation == _webGeneration &&
-                                        (!_sourceReady || _initializing)) {
-                                      _markFailed(generation);
-                                    }
-                                  });
                                   controller.addJavaScriptHandler(
                                     handlerName: 'StroomMathEditor',
                                     callback: (args) {
