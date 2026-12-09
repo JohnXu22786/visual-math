@@ -189,8 +189,10 @@
     };
   }
   function send(type) {
-    if (window.flutter_inappwebview) {
+    if (typeof window.flutter_inappwebview?.callHandler === 'function') {
       window.flutter_inappwebview.callHandler('StroomMathEditor', {type, ...snapshot()});
+    } else if (type === 'ready') {
+      window.addEventListener('flutterInAppWebViewPlatformReady', () => send('ready'), {once:true});
     }
   }
   function updateInputAvailability() {
