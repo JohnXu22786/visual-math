@@ -277,6 +277,7 @@ void main() {
       );
       final source = TextEditingController(text: 'x');
       final key = GlobalKey<MathFormulaFieldState>();
+      bool? switchedMode;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -284,7 +285,7 @@ void main() {
               key: key,
               controller: source,
               mathematical: true,
-              onModeChanged: (_) {},
+              onModeChanged: (mode) => switchedMode = mode,
               onActivate: () {},
               onChanged: () {},
               onSubmitted: () {},
@@ -303,6 +304,7 @@ void main() {
       final editor = key.currentState!;
       final stalledEvaluation = Completer<void>();
       native.controller.evaluationBlocker = stalledEvaluation;
+      native.controller.evaluationResponse = {'revision': editor.revision};
 
       native.controller.sendMessage({'type': 'ready', 'revision': -1});
       await tester.pump();
@@ -316,17 +318,29 @@ void main() {
         hasLength(1),
       );
 
+      var switchCompleted = false;
+      final switching = editor.switchToSourceMode().then((_) {
+        switchCompleted = true;
+      });
+      await tester.pump();
+      expect(switchCompleted, isFalse);
+
       await tester.pump(const Duration(seconds: 10));
       await tester.pump();
 
       expect(editor.failed, isTrue);
+      expect(switchCompleted, isTrue);
+      expect(switchedMode, isFalse);
       expect(editor.ready, isTrue);
+      stalledEvaluation.complete();
+      await tester.pump();
+      expect(editor.failed, isTrue);
       await editor.command('insert', '+y');
       await editor.command('insert', '+z');
       expect(source.text, 'x+y+z');
 
-      stalledEvaluation.complete();
-      await tester.pump();
+      await switching;
+      expect(source.text, 'x+y+z');
       await tester.pumpWidget(const SizedBox.shrink());
       source.dispose();
     },
