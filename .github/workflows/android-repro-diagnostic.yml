@@ -18,31 +18,14 @@ jobs:
           path: /tmp/watchdog-fixed
           github-token: ${{ github.token }}
           run-id: 48298352856
-      - name: Prepare final no-permission control APK
+      - name: Verify the app retains network permission
         run: |
           apk=$(find /tmp/watchdog-fixed -name '*.apk' -print -quit)
           test -n "$apk"
-          sha256sum "$apk"
-          curl -fsSL --retry 3 -o /tmp/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-          java -jar /tmp/apktool.jar d -f -s "$apk" -o /tmp/vm-decoded
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          import re
-          p=Path('/tmp/vm-decoded/AndroidManifest.xml');s=p.read_text()
-          s,n=re.subn(r'<uses-permission\s+android:name="android.permission.INTERNET"\s*/>', '', s)
-          assert n == 1, f'expected one INTERNET permission, found {n}'
-          p.write_text(s)
-          PYTHON
-          cp assets/vendor/mathlive/editor.js /tmp/vm-decoded/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js
-          java -jar /tmp/apktool.jar b /tmp/vm-decoded -o /tmp/control-unsigned.apk
+          cp "$apk" /tmp/control.apk
           buildtools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort -V | tail -1)
-          "$ANDROID_HOME/build-tools/$buildtools/zipalign" -f -p 4 /tmp/control-unsigned.apk /tmp/control-aligned.apk
-          keytool -genkeypair -keystore /tmp/control.keystore -storepass android -keypass android -alias diagnostic -dname 'CN=Diagnostic' -keyalg RSA -validity 1 > /dev/null 2>&1
-          "$ANDROID_HOME/build-tools/$buildtools/apksigner" sign --ks /tmp/control.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/control.apk /tmp/control-aligned.apk
           "$ANDROID_HOME/build-tools/$buildtools/aapt" dump permissions /tmp/control.apk | tee /tmp/control-permissions.txt
-          if grep -q "name='android.permission.INTERNET'" /tmp/control-permissions.txt; then echo 'Unexpected INTERNET permission' >&2; exit 1; fi
-          unzip -p /tmp/control.apk assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js | sha256sum
-          sha256sum assets/vendor/mathlive/editor.js
+          grep -q "name='android.permission.INTERNET'" /tmp/control-permissions.txt
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -50,7 +33,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
           mkdir -p "$RUNNER_TEMP/android-evidence"
-      - name: Exercise final candidate offline
+      - name: Inspect update check online
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
