@@ -287,7 +287,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
 
-    await tester.tap(find.text('Files'), warnIfMissed: false);
+    await tester.tap(find.text('文件'), warnIfMissed: false);
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
     expect(transitionComplete, isTrue);
@@ -324,7 +324,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ExampleMenu(documentStorage: storage)),
     );
-    await tester.tap(find.text('Customized workspace'));
+    await tester.tap(find.text('自定义工作区'));
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
@@ -343,7 +343,7 @@ void main() {
     expect(storage.document.drawing.formulas.single.rawExpression, 'x^2');
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Files'));
+    await tester.tap(find.text('文件'));
     await tester.pumpAndSettle();
     expect(find.text('New graph'), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
@@ -353,6 +353,7 @@ void main() {
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final document = MathDrawingDocument(
       name: 'Saved graph',
       extensions: const {
@@ -373,7 +374,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ExampleMenu(documentStorage: storage)),
     );
-    await tester.tap(find.text('Files'));
+    await tester.tap(find.text('文件'));
     await tester.pumpAndSettle();
     expect(find.text('Saved graph'), findsOneWidget);
     await tester.tap(find.text('Saved graph'));

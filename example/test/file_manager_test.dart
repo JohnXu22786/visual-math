@@ -223,6 +223,7 @@ void main() {
   for (final labels in [
     (
       language: 'en',
+      files: 'Files',
       settings: 'Settings',
       examples: 'Developer examples',
       search: 'Search drawings',
@@ -233,6 +234,7 @@ void main() {
     ),
     (
       language: 'zh',
+      files: '文件',
       settings: '设置',
       examples: '开发者示例',
       search: '搜索绘图',
@@ -264,7 +266,7 @@ void main() {
       await tester.ensureVisible(find.text(labels.examples));
       await tester.tap(find.text(labels.examples));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Files'));
+      await tester.tap(find.text(labels.files));
       await tester.pumpAndSettle();
 
       expect(
