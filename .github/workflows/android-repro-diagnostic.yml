@@ -1,34 +1,40 @@
-name: Android editor candidate validation
+name: Android combined editor validation
 on:
   push:
     branches: ['chore/android-repro--diagnose-editor']
 permissions:
   contents: read
+  actions: read
 jobs:
   reproduce:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare Android bridge control APK
+      - name: Download permission-fix Android CI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: visual-math-android-apk-release-0ca9c61f83cbb7508e9e0538fd5803e78f5a0293
+          path: /tmp/permission-fixed
+          github-token: ${{ github.token }}
+          run-id: 48288541507
+      - name: Prepare combined control APK
         run: |
-          curl -fsSL --retry 3 -o /tmp/visual-math.apk 'https://github.com/JohnXu22786/visual-math/releases/download/v0.2.1/visual-math-android-apk-release-v0.2.1.apk'
-          echo '10920b7c7962c7bf09d894de0fd62d035ab1c0355566ec0c542340b9dc8cf394  /tmp/visual-math.apk' | sha256sum -c -
-          curl -fsSL --retry 3 -o /tmp/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-          java -jar /tmp/apktool.jar d -f -s /tmp/visual-math.apk -o /tmp/vm-decoded
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          p=Path('/tmp/vm-decoded/AndroidManifest.xml');s=p.read_text();needle='<application '
-          assert 'android.permission.INTERNET' not in s and needle in s
-          p.write_text(s.replace(needle,'<uses-permission android:name="android.permission.INTERNET"/>'+needle,1))
-          PYTHON
-          cp assets/vendor/mathlive/editor.js /tmp/vm-decoded/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js
-          java -jar /tmp/apktool.jar b /tmp/vm-decoded -o /tmp/control-unsigned.apk
+          apk=$(find /tmp/permission-fixed -name '*.apk' -print -quit)
+          test -n "$apk"
+          mkdir -p /tmp/patch/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive
+          cp assets/vendor/mathlive/editor.js /tmp/patch/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js
+          cp "$apk" /tmp/control-unsigned.apk
+          zip -d /tmp/control-unsigned.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/MANIFEST.MF' || true
+          (cd /tmp/patch && zip -q -u /tmp/control-unsigned.apk assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js)
           buildtools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort -V | tail -1)
           "$ANDROID_HOME/build-tools/$buildtools/zipalign" -f -p 4 /tmp/control-unsigned.apk /tmp/control-aligned.apk
           keytool -genkeypair -keystore /tmp/control.keystore -storepass android -keypass android -alias diagnostic -dname 'CN=Diagnostic' -keyalg RSA -validity 1 > /dev/null 2>&1
           "$ANDROID_HOME/build-tools/$buildtools/apksigner" sign --ks /tmp/control.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/control.apk /tmp/control-aligned.apk
-          "$ANDROID_HOME/build-tools/$buildtools/aapt" dump permissions /tmp/control.apk
+          "$ANDROID_HOME/build-tools/$buildtools/aapt" dump permissions /tmp/control.apk | tee /tmp/control-permissions.txt
+          if grep -q "name='android.permission.INTERNET'" /tmp/control-permissions.txt; then echo 'Unexpected INTERNET permission' >&2; exit 1; fi
+          unzip -p /tmp/control.apk assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js | sha256sum
+          sha256sum assets/vendor/mathlive/editor.js
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -36,7 +42,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
           mkdir -p "$RUNNER_TEMP/android-evidence"
-      - name: Exercise candidate offline
+      - name: Exercise combined candidate offline
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -48,5 +54,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-candidate-evidence
+          name: android-combined-evidence
           path: ${{ runner.temp }}/android-evidence
