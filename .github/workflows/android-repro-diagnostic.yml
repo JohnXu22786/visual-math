@@ -9,6 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
+      - uses: actions/checkout@v4
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -28,25 +29,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            adb shell settings put global window_animation_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global animator_duration_scale 0
-            adb install -r /tmp/visual-math.apk
-            adb shell dumpsys webviewupdate > "$RUNNER_TEMP/android-evidence/webview-provider.txt" || true
-            for run in 1 2 3; do
-              adb shell am force-stop com.example.visual_math_example
-              adb shell pm clear com.example.visual_math_example
-              adb logcat -c
-              adb shell am start -n com.example.visual_math_example/.MainActivity
-              sleep 15
-              adb exec-out screencap -p > "$RUNNER_TEMP/android-evidence/run-${run}-15.png"
-              sleep 20
-              adb exec-out screencap -p > "$RUNNER_TEMP/android-evidence/run-${run}-35.png"
-              adb logcat -d -v threadtime > "$RUNNER_TEMP/android-evidence/run-${run}-logcat.txt"
-              adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
-              adb shell cat /sdcard/window.xml > "$RUNNER_TEMP/android-evidence/run-${run}-ui.xml" || true
-            done
+          script: bash .github/android-repro-diagnostic.sh
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
