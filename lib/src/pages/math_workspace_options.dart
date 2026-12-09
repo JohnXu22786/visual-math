@@ -57,6 +57,10 @@ class MathWorkspaceLabels {
   final String formulaColorLabel;
   final String Function(String sourceText)? translate;
 
+  /// Allows construction prompts without an English translation to use English
+  /// guidance. Leave false for Chinese or other custom language resolvers.
+  final bool fallbackToEnglish;
+
   const MathWorkspaceLabels({
     this.pageTitle = '数学绘图',
     this.addFormula = '添加公式',
@@ -77,11 +81,12 @@ class MathWorkspaceLabels {
     this.formulaLabel = '公式 {index}',
     this.formulaColorLabel = '公式颜色 {index}',
     this.translate,
+    this.fallbackToEnglish = false,
   });
 
   /// Replaces a numbered `{index}` placeholder in a workspace label.
   String withIndex(String pattern, int index) =>
-      resolve(pattern.replaceAll('{index}', '$index'));
+      resolve(pattern).replaceAll('{index}', '$index');
 
   /// Translates a package default label when a host translation callback exists.
   String resolve(String sourceText) =>

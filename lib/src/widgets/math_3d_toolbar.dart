@@ -11,6 +11,7 @@ import 'math_ui_tokens.dart';
 class Math3DToolbar extends StatefulWidget {
   final ConstructionTool activeTool;
   final String? instruction;
+  final bool instructionIsResolved;
   final ValueChanged<ConstructionTool> onToolSelected;
   final int polygonSides;
   final ValueChanged<int>? onPolygonSidesChanged;
@@ -20,6 +21,7 @@ class Math3DToolbar extends StatefulWidget {
     super.key,
     required this.activeTool,
     this.instruction,
+    this.instructionIsResolved = false,
     required this.onToolSelected,
     this.polygonSides = 6,
     this.onPolygonSidesChanged,
@@ -270,7 +272,7 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${label(active.name)} · ${label(instruction)}',
+                        '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
                         style: TextStyle(
                           fontSize: 12,
                           color: cs.onSurfaceVariant,

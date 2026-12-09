@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
@@ -55,7 +56,10 @@ void main() {
   testWidgets('saved English preference changes startup labels', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
     await tester.pumpWidget(
       VisualMathExampleApp(
         startupAudit: (_) => Completer<MathDrawingStoreAudit>().future,
@@ -64,6 +68,66 @@ void main() {
     await tester.pump();
     expect(find.text('Preferences'), findsOneWidget);
     expect(find.text('偏好设置'), findsNothing);
+  });
+
+  testWidgets('saved English preference prevents Chinese first-frame labels', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) => Completer<MathDrawingStoreAudit>().future,
+      ),
+    );
+
+    expect(find.text('偏好设置'), findsNothing);
+    await tester.pump();
+    expect(find.text('Preferences'), findsOneWidget);
+    expect(find.text('偏好设置'), findsNothing);
+  });
+
+  testWidgets('third-party licenses follow app language, not device locale', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    tester.platformDispatcher.localeTestValue = const Locale('zh', 'CN');
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) => Completer<MathDrawingStoreAudit>().future,
+      ),
+    );
+    await tester.pump();
+    final exampleApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(exampleApp.locale, const Locale('en'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: exampleApp.locale,
+        supportedLocales: exampleApp.supportedLocales,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showLicensePage(
+                context: context,
+                applicationName: 'Visual Math',
+              ),
+              child: const Text('Third-party licenses'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Third-party licenses'));
+    await tester.pumpAndSettle();
+
+    final licensesTitle = find.text('Licenses');
+    expect(licensesTitle, findsOneWidget);
+    expect(
+      Localizations.localeOf(tester.element(licensesTitle)),
+      const Locale('en'),
+    );
   });
 
   testWidgets('invalid preference types fall back without blocking audit', (

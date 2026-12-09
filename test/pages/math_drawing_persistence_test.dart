@@ -634,7 +634,7 @@ void main() {
       await tester.enterText(find.widgetWithText(TextField, '名称'), 'Saved');
       await tester.tap(find.text('继续'));
       await _pumpWorkspace(tester);
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(controller.formulas.single.rawExpression, 'x+10');
       expect(storage.documents, isEmpty);
 
@@ -678,7 +678,7 @@ void main() {
       await _pumpWorkspace(tester);
       storage.saveResult.completeError(StateError('write failed'));
       await _pumpWorkspace(tester);
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(controller.formulas.single.rawExpression, 'x+10');
       expect(storage.loadStarted.isCompleted, isFalse);
     });
@@ -767,7 +767,7 @@ void main() {
       await tester.tapAt(const Offset(1, 1));
       await _pumpWorkspace(tester);
 
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(find.byType(MathDrawingPage), findsOneWidget);
     });
 
@@ -2754,6 +2754,8 @@ void main() {
   testWidgets('shows storage errors when saving and listing fail', (
     tester,
   ) async {
+    final errors = <String>[];
+    final controller = MathDrawingController()..onError = errors.add;
     final storage = _MemoryDrawingStorage()
       ..saveFailure = Exception('disk unavailable')
       ..listFailure = Exception('storage unavailable');
@@ -2763,6 +2765,7 @@ void main() {
           initialMathematicalMode: false,
           initialShowWebView: false,
           documentStorage: storage,
+          controller: controller,
           options: const MathWorkspaceOptions(
             show3D: false,
             showFormulaEditor: false,
@@ -2777,12 +2780,16 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Unavailable');
     await tester.tap(find.text('继续'));
     await _pumpWorkspace(tester);
-    expect(find.textContaining('无法保存绘图'), findsOneWidget);
+    expect(find.text('无法保存绘图。'), findsOneWidget);
+    expect(find.textContaining('disk unavailable'), findsNothing);
+    expect(errors.last, '无法保存绘图。');
 
     await tester.pump(const Duration(milliseconds: 2100));
     await tester.tap(find.byTooltip('打开绘图'));
     await _pumpWorkspace(tester);
-    expect(find.textContaining('无法读取绘图列表'), findsOneWidget);
+    expect(find.text('无法读取绘图列表。'), findsOneWidget);
+    expect(find.textContaining('storage unavailable'), findsNothing);
+    expect(errors.last, '无法读取绘图列表。');
     expect(tester.takeException(), isNull);
   });
 }

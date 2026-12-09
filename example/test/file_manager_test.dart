@@ -10,6 +10,7 @@ class MemoryDrawings extends MathDrawingStorage
     implements MathDrawingFileManagement {
   final items = <String, MathDrawingDocument>{};
   bool failSaving = false;
+  Object saveError = StateError('Storage unavailable');
 
   @override
   Future<List<String>> listNames() async => items.keys.toList();
@@ -22,7 +23,7 @@ class MemoryDrawings extends MathDrawingStorage
     MathDrawingDocument document, {
     bool overwrite = false,
   }) async {
-    if (failSaving) throw StateError('Storage unavailable');
+    if (failSaving) throw saveError;
     if (!overwrite && items.containsKey(document.name)) {
       throw DuplicateDrawingException(document.name);
     }
@@ -223,6 +224,7 @@ void main() {
   for (final labels in [
     (
       language: 'en',
+      files: 'Files',
       settings: 'Settings',
       examples: 'Developer examples',
       search: 'Search drawings',
@@ -233,6 +235,7 @@ void main() {
     ),
     (
       language: 'zh',
+      files: '文件',
       settings: '设置',
       examples: '开发者示例',
       search: '搜索绘图',
@@ -264,7 +267,7 @@ void main() {
       await tester.ensureVisible(find.text(labels.examples));
       await tester.tap(find.text(labels.examples));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Files'));
+      await tester.tap(find.text(labels.files));
       await tester.pumpAndSettle();
 
       expect(
@@ -315,6 +318,8 @@ void main() {
     MathDrawingController controller() => tester
         .widget<MathDrawingPage>(find.byType(MathDrawingPage))
         .controller!;
+    final errors = <String>[];
+    controller().onError = errors.add;
     controller().setFormulas(const [FormulaEntry(rawExpression: 'x^2')]);
     await tester.pumpAndSettle();
     Future<void> save() async {
@@ -332,11 +337,11 @@ void main() {
     }
 
     storage.failSaving = true;
+    storage.saveError = StateError('存储不可用');
     await save();
-    expect(
-      find.text('Could not save the drawing: Bad state: Storage unavailable'),
-      findsOneWidget,
-    );
+    expect(find.text('Could not save the drawing.'), findsOneWidget);
+    expect(find.textContaining('存储不可用'), findsNothing);
+    expect(errors.last, 'Could not save the drawing.');
     storage.failSaving = false;
     await save();
     expect(
@@ -401,6 +406,7 @@ void main() {
     final dialog = find.byType(AlertDialog);
     await tester.tap(deleteSelected);
     await tester.pumpAndSettle();
+    expect(find.text('Delete 3 drawings?'), findsOneWidget);
     for (final name in ['Alpha', 'Beta', 'Gamma']) {
       expect(
         find.descendant(of: dialog, matching: find.text(name)),
@@ -420,7 +426,7 @@ void main() {
     storage.unavailable = false;
     await tester.tap(deleteSelected);
     await tester.pumpAndSettle();
-    expect(find.text('Delete 1 drawings?'), findsOneWidget);
+    expect(find.text('Delete 1 drawing?'), findsOneWidget);
     expect(
       find.descendant(of: dialog, matching: find.text('Beta')),
       findsOneWidget,

@@ -39,6 +39,267 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('MathCanvas3D - initial state', () {
+    testWidgets('construction instruction uses the host label resolver', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                labelResolver: (source) => source == '选择底面第一个顶点'
+                    ? 'Select the first base vertex'
+                    : source,
+              ),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(
+        key.currentState!.constructionInstruction,
+        'Select the first base vertex',
+      );
+    });
+
+    testWidgets(
+      'known construction prompts use their specific English fallback',
+      (tester) async {
+        final key = GlobalKey<MathCanvas3DState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  labelResolver: (source) => source,
+                  constructionFallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        key.currentState!.setTool(ConstructionTool.pyramid);
+
+        expect(
+          key.currentState!.constructionInstruction,
+          'Select the first base vertex',
+        );
+      },
+    );
+
+    testWidgets('unmapped construction prompts use a generic fallback', (
+      tester,
+    ) async {
+      final originalWorkflow =
+          ConstructionWorkflow.workflows[ConstructionTool.pyramid]!;
+      ConstructionWorkflow.workflows[ConstructionTool.pyramid] =
+          const ConstructionWorkflow(
+            tool: ConstructionTool.pyramid,
+            steps: [
+              ConstructionStep(
+                instruction: '选择一个未映射的构造步骤',
+                instructionEn: 'Continue construction',
+              ),
+            ],
+          );
+      addTearDown(() {
+        ConstructionWorkflow.workflows[ConstructionTool.pyramid] =
+            originalWorkflow;
+      });
+
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                labelResolver: (source) => source,
+                constructionFallbackToEnglish: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(
+        key.currentState!.constructionInstruction,
+        'Select the next point for this construction.',
+      );
+    });
+
+    testWidgets(
+      'untranslated validation errors keep their specific English guidance',
+      (tester) async {
+        final key = GlobalKey<MathCanvas3DState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  currentTool: ConstructionTool.segment,
+                  labelResolver: (source) => source,
+                  constructionFallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        final construction = key.currentState!.constructionState!;
+        construction.addPoint(const Point3D(0, 0, 0));
+        construction.addPoint(const Point3D(0, 0, 0));
+
+        expect(construction.validationMessage, '两点不能重合，请重新选择第二个点');
+        expect(
+          key.currentState!.constructionInstruction,
+          'The two points cannot coincide. Select the second point again.',
+        );
+      },
+    );
+
+    testWidgets('identity resolver preserves Chinese construction prompts', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(key: key, labelResolver: (source) => source),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(key.currentState!.constructionInstruction, '选择底面第一个顶点');
+    });
+
+    testWidgets(
+      'construction instructions update when the host language changes',
+      (tester) async {
+        var english = true;
+        var currentTool = ConstructionTool.move;
+        String resolve(String source) => source == '选择底面第一个顶点' && english
+            ? 'Select the first base vertex'
+            : source;
+        final key = GlobalKey<MathCanvas3DState>();
+        late StateSetter update;
+        Widget app() => MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return SizedBox(
+                  width: 400,
+                  height: 400,
+                  child: MathCanvas3D(
+                    key: key,
+                    currentTool: currentTool,
+                    labelResolver: resolve,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(app());
+        currentTool = ConstructionTool.pyramid;
+        update(() {});
+        await tester.pumpAndSettle();
+        expect(
+          key.currentState!.constructionInstruction,
+          'Select the first base vertex',
+        );
+
+        english = false;
+        update(() {});
+        await tester.pump();
+        expect(key.currentState!.constructionInstruction, '选择底面第一个顶点');
+      },
+    );
+
+    testWidgets('generated object labels follow host language changes', (
+      tester,
+    ) async {
+      var english = true;
+      String resolve(String source) =>
+          source == '直线1' && english ? 'Line1' : source;
+      final generatedLine = Object3D.line(
+        const Point3D(-1, 0, 0),
+        const Point3D(1, 0, 0),
+        label: 'Line1',
+      ).copyWith(generatedLabelSource: '直线1');
+      final key = GlobalKey<MathCanvas3DState>();
+      late StateSetter update;
+      Widget app() => MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  initialObjects: [generatedLine],
+                  labelResolver: resolve,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      MathCanvas3DPainter canvasPainter() =>
+          tester
+                  .widget<CustomPaint>(
+                    find.byWidgetPredicate(
+                      (widget) =>
+                          widget is CustomPaint &&
+                          widget.painter is MathCanvas3DPainter,
+                    ),
+                  )
+                  .painter!
+              as MathCanvas3DPainter;
+
+      await tester.pumpWidget(app());
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('solid-style-controls')),
+        findsOneWidget,
+      );
+      expect(find.text('Line1'), findsOneWidget);
+      final englishPainter = canvasPainter();
+      expect(englishPainter.resolvedGeneratedLabels, ['Line1']);
+
+      english = false;
+      update(() {});
+      await tester.pump();
+      expect(find.text('直线1'), findsOneWidget);
+      expect(key.currentState!.objects.single.label, 'Line1');
+      final chinesePainter = canvasPainter();
+      expect(chinesePainter.resolvedGeneratedLabels, ['直线1']);
+      expect(chinesePainter.shouldRepaint(englishPainter), isTrue);
+    });
+
     testWidgets('canvas is ready callback fires', (tester) async {
       bool ready = false;
       await tester.pumpWidget(
@@ -302,6 +563,7 @@ void main() {
               child: MathCanvas3D(
                 key: key,
                 currentTool: ConstructionTool.line,
+                labelResolver: (source) => source == '直线' ? 'Line' : source,
                 onSceneUpdated: (objects) => sceneUpdate = objects,
               ),
             ),
@@ -317,6 +579,39 @@ void main() {
 
       expect(sceneUpdate, hasLength(1));
       expect(sceneUpdate!.single.type, Object3DType.line);
+      expect(sceneUpdate!.single.label, 'Line1');
+    });
+
+    testWidgets('measurement labels use the host translation', (tester) async {
+      final key = GlobalKey<MathCanvas3DState>();
+      List<Object3D>? sceneUpdate;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                currentTool: ConstructionTool.distance,
+                labelResolver: (source) => source.startsWith('长度 ')
+                    ? 'Length ${source.substring('长度 '.length)}'
+                    : source,
+                onSceneUpdated: (objects) => sceneUpdate = objects,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tapAt(const Offset(150, 200));
+      await tester.pump();
+      await tester.tapAt(const Offset(250, 200));
+      await tester.pump();
+
+      expect(sceneUpdate, hasLength(1));
+      expect(sceneUpdate!.single.label, startsWith('Length '));
     });
 
     testWidgets('onSceneUpdated returns immutable object geometry', (

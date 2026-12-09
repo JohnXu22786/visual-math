@@ -171,7 +171,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => const HostOwnedCompositionPage(),
+                    builder: (_) =>
+                        HostOwnedCompositionPage(isEnglish: isEnglish),
                   ),
                 ),
               ),

@@ -153,6 +153,142 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('formula action menu resolves labels in English', (
+      tester,
+    ) async {
+      const translated = {
+        '公式操作': 'Formula actions',
+        '打开数学键盘': 'Open math keyboard',
+        '切换到 LaTeX 输入': 'Switch to LaTeX input',
+        '设置定义域': 'Set domain',
+      };
+      await tester.pumpWidget(
+        _buildTestApp(
+          options: MathWorkspaceOptions(
+            showKeyboard: true,
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => translated[source] ?? source,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final menu = find.byTooltip('Formula actions');
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('Open math keyboard'), findsOneWidget);
+      expect(find.text('Set domain'), findsOneWidget);
+    });
+
+    testWidgets(
+      'active construction instruction follows host language changes',
+      (tester) async {
+        var english = true;
+        late StateSetter update;
+        String translate(String source) => english && source == '选择底面第一个顶点'
+            ? 'Select the first base vertex'
+            : source;
+        Widget app() => MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return MathDrawingPage(
+                initialMathematicalMode: false,
+                initialShowWebView: false,
+                options: MathWorkspaceOptions(
+                  presentation: MathWorkspacePresentation(
+                    labels: MathWorkspaceLabels(translate: translate),
+                  ),
+                ),
+              );
+            },
+          ),
+          localizationsDelegates: const [
+            DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+          ],
+        );
+
+        await tester.pumpWidget(app());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3D').last);
+        await tester.pumpAndSettle();
+        final pyramid = find.widgetWithText(TextButton, '棱锥');
+        await tester.ensureVisible(pyramid);
+        await tester.tap(pyramid);
+        await tester.pumpAndSettle();
+        expect(
+          tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
+          ConstructionTool.pyramid,
+        );
+        expect(
+          find.textContaining('Select the first base vertex'),
+          findsOneWidget,
+        );
+
+        english = false;
+        update(() {});
+        await tester.pumpAndSettle();
+        expect(find.textContaining('选择底面第一个顶点'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'object-action instruction uses English fallback without validation error',
+      (tester) async {
+        await tester.pumpWidget(
+          _buildTestApp(
+            options: MathWorkspaceOptions(
+              presentation: MathWorkspacePresentation(
+                labels: MathWorkspaceLabels(
+                  translate: (source) => source,
+                  fallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3D').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('其它'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('其它'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('复制样式'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('复制样式'));
+        await tester.pumpAndSettle();
+
+        final canvasWidget = tester.widget<MathCanvas3D>(
+          find.byType(MathCanvas3D),
+        );
+        expect(
+          tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
+          ConstructionTool.copyStyle,
+        );
+        expect(
+          tester
+              .state<MathCanvas3DState>(find.byType(MathCanvas3D))
+              .constructionState,
+          isNull,
+        );
+        canvasWidget.onToolInstruction?.call('再点击目标对象');
+        await tester.pumpAndSettle();
+
+        final toolbar = tester.widget<Math3DToolbar>(
+          find.byType(Math3DToolbar),
+        );
+        expect(toolbar.instruction, 'Tap the target object');
+        expect(find.textContaining('Tap the target object'), findsOneWidget);
+        expect(find.textContaining('再点击目标对象'), findsNothing);
+      },
+    );
   });
 
   group('MathDrawingPage - adjustable parameters', () {
@@ -1686,6 +1822,69 @@ void main() {
   });
 
   group('MathDrawingPage - error handling', () {
+    testWidgets('English clipboard errors omit untranslated detail', (
+      tester,
+    ) async {
+      final (_, editor) = await _pushNativeWorkspace(
+        tester,
+        clipboardReader: () async => throw StateError('读取剪贴板失败'),
+        presentation: MathWorkspacePresentation(
+          labels: MathWorkspaceLabels(
+            translate: (source) => source == '剪贴板操作失败：{error}'
+                ? 'Clipboard operation failed: {error}'
+                : source,
+            fallbackToEnglish: true,
+          ),
+        ),
+      );
+      editor.emit({'type': 'focus', 'revision': 0});
+      await tester.pumpAndSettle();
+      tester
+          .widget<MathKeyboard>(find.byType(MathKeyboard))
+          .onCommand('clipboard', 'paste');
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Clipboard operation failed: Clipboard details unavailable.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('读取剪贴板失败'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('3D expression error translates before inserting formula', (
+      tester,
+    ) async {
+      final errors = <String>[];
+      final controller = MathDrawingController()..onError = errors.add;
+      await tester.pumpWidget(
+        _buildTestApp(
+          controller: controller,
+          options: MathWorkspaceOptions(
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => source == '无法解析为3D表达式: {text}'
+                    ? 'Could not parse as a 3D expression: {text}'
+                    : source,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'x ^^ 2');
+      await tester.pump();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+
+      expect(errors, contains('Could not parse as a 3D expression: x ^^ 2'));
+      expect(errors, isNot(contains(matches(RegExp(r'[\u4e00-\u9fff]')))));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('shows error for invalid expression', (tester) async {
       await tester.pumpWidget(_buildTestApp());
       await tester.pump();
@@ -1701,6 +1900,40 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(find.textContaining('此公式暂不能绘图'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('English fallback keeps the parser error detail', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestApp(
+          options: MathWorkspaceOptions(
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => source == '此公式暂不能绘图，编辑内容已保留。{error}'
+                    ? 'This formula cannot be plotted yet; the edits were kept. {error}'
+                    : source,
+                fallbackToEnglish: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.enterText(find.byType(TextField), 'y=');
+      await tester.pump();
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开数学键盘'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('绘制'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.textContaining('Check the formula syntax.'), findsOneWidget);
+      expect(find.textContaining('表达式为空'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });
@@ -3114,7 +3347,7 @@ void editorInteractionTests() {
     storage.loadResult.completeError(StateError('Target unavailable'));
     await tester.pumpAndSettle();
     expect(find.text('有未保存的更改'), findsNothing);
-    expect(find.textContaining('Target unavailable'), findsOneWidget);
+    expect(find.text('无法打开绘图。'), findsOneWidget);
     expect(controller.formulas.single.rawExpression, 'x+200');
   });
 
@@ -5281,6 +5514,7 @@ _pushNativeWorkspace(
   MathWorkspaceRegionBuilder? formulaEditorBuilder,
   Future<String?> Function()? clipboardReader,
   Future<void> Function(String)? clipboardWriter,
+  MathWorkspacePresentation presentation = const MathWorkspacePresentation(),
 }) async {
   final previousPlatform = InAppWebViewPlatform.instance;
   final platform = _DelayedEditorPlatform();
@@ -5328,6 +5562,7 @@ _pushNativeWorkspace(
       formulaEditorBuilder: formulaEditorBuilder,
       clipboardReader: clipboardReader,
       clipboardWriter: clipboardWriter,
+      presentation: presentation,
     ),
   );
   final route = MaterialPageRoute<void>(

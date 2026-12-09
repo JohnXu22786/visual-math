@@ -87,6 +87,9 @@ class ConstructionState {
     return workflow.steps[_stepIndex].instruction;
   }
 
+  /// The current validation message, if a selection needs correction.
+  String? get validationMessage => _validationMessage;
+
   /// Whether the construction is complete.
   bool get isComplete => _result != null;
 

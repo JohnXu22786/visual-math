@@ -367,7 +367,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
               child: LayoutBuilder(
                 builder: (context, toolbarConstraints) {
                   return Semantics(
-                    label: '${widget.activeLabel} · ${widget.location}',
+                    label: '${widget.activeLabel} · ${_label(widget.location)}',
                     child: ScrollConfiguration(
                       behavior: ScrollConfiguration.of(context).copyWith(
                         dragDevices: {

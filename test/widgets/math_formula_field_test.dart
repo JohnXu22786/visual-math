@@ -265,6 +265,75 @@ void main() {
     },
   );
 
+  testWidgets('native bridge failure follows host language changes', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    const failure = '公式编辑器加载失败，可切换到源码继续编辑。';
+    var english = true;
+    late StateSetter update;
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    String resolve(String text) => text == failure && english
+        ? 'The formula editor failed to load. Switch to source mode to continue editing.'
+        : text;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return MathFormulaField(
+                key: key,
+                controller: source,
+                mathematical: true,
+                onModeChanged: (_) {},
+                onActivate: () {},
+                onChanged: () {},
+                onSubmitted: () {},
+                label: '公式 1',
+                labelResolver: resolve,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    final native = platform.editor!;
+    final controller = native.controllerFromPlatform<InAppWebViewController>(
+      native.controller,
+    );
+    native.params.onWebViewCreated!(controller);
+    native.params.onLoadStop!(controller, null);
+    await tester.pump();
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump();
+    expect(key.currentState!.failed, isTrue);
+    expect(
+      find.text(
+        'The formula editor failed to load. Switch to source mode to continue editing.',
+      ),
+      findsOneWidget,
+    );
+
+    english = false;
+    update(() {});
+    await tester.pump();
+    expect(key.currentState!.failed, isTrue);
+    expect(find.text(failure), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
   testWidgets(
     'initial MathLive synchronization timeout falls back to usable keyboard',
     (tester) async {
