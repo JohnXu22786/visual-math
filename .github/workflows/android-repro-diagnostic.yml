@@ -1,0 +1,55 @@
+name: Android editor reproduction diagnostic
+on:
+  push:
+    branches: ['chore/android-repro--diagnose-editor']
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Download released APK
+        run: |
+          curl -fsSL --retry 3 -o /tmp/visual-math.apk 'https://github.com/JohnXu22786/visual-math/releases/download/v0.2.1/visual-math-android-apk-release-v0.2.1.apk'
+          echo '10920b7c7962c7bf09d894de0fd62d035ab1c0355566ec0c542340b9dc8cf394  /tmp/visual-math.apk' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/android-evidence"
+      - name: Repeat launch on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            adb install -r /tmp/visual-math.apk
+            adb shell dumpsys webviewupdate > "$RUNNER_TEMP/android-evidence/webview-provider.txt" || true
+            for run in 1 2 3; do
+              adb shell am force-stop com.example.visual_math_example
+              adb shell pm clear com.example.visual_math_example
+              adb logcat -c
+              adb shell am start -n com.example.visual_math_example/.MainActivity
+              sleep 15
+              adb exec-out screencap -p > "$RUNNER_TEMP/android-evidence/run-${run}-15.png"
+              sleep 20
+              adb exec-out screencap -p > "$RUNNER_TEMP/android-evidence/run-${run}-35.png"
+              adb logcat -d -v threadtime > "$RUNNER_TEMP/android-evidence/run-${run}-logcat.txt"
+              adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+              adb shell cat /sdcard/window.xml > "$RUNNER_TEMP/android-evidence/run-${run}-ui.xml" || true
+            done
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-editor-evidence
+          path: ${{ runner.temp }}/android-evidence
