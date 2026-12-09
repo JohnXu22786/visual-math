@@ -101,6 +101,28 @@ jobs:
         name: Generate ${{ matrix.platform }} host scaffolding
         working-directory: example
         run: flutter create --platforms=${{ matrix.platform }} .
+      - if: matrix.platform == 'android'
+        name: Add Android release network permission
+        working-directory: example
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          text = manifest.read_text()
+          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          if permission not in text:
+              text, replacements = re.subn(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + permission,
+                  text,
+                  count=1,
+              )
+              if replacements != 1:
+                  raise SystemExit('Could not find the Android app manifest root element.')
+              manifest.write_text(text)
+          PYTHON
       - if: matrix.platform == 'linux'
         name: Configure the Linux window icon
         working-directory: example
