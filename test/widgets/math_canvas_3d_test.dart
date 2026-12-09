@@ -95,6 +95,38 @@ void main() {
       },
     );
 
+    testWidgets(
+      'untranslated validation errors keep their specific English guidance',
+      (tester) async {
+        final key = GlobalKey<MathCanvas3DState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  currentTool: ConstructionTool.segment,
+                  labelResolver: (source) => source,
+                  constructionFallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        final construction = key.currentState!.constructionState!;
+        construction.addPoint(const Point3D(0, 0, 0));
+        construction.addPoint(const Point3D(0, 0, 0));
+
+        expect(construction.validationMessage, '两点不能重合，请重新选择第二个点');
+        expect(
+          key.currentState!.constructionInstruction,
+          'The two points cannot coincide. Select the second point again.',
+        );
+      },
+    );
+
     testWidgets('identity resolver preserves Chinese construction prompts', (
       tester,
     ) async {

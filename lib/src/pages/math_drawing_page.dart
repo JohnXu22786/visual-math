@@ -759,13 +759,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final validationMessage =
         _canvas3DKey.currentState?.constructionState?.validationMessage;
     final remainsChinese =
-        validationMessage != null &&
-        labels.translate != null &&
-        resolved == source &&
-        RegExp(r'[\u4e00-\u9fff]').hasMatch(source);
-    return remainsChinese
-        ? 'The selected input was not accepted. Follow the current step and try another selection.'
-        : resolved;
+        resolved == source && RegExp(r'[\u4e00-\u9fff]').hasMatch(source);
+    if (!labels.fallbackToEnglish || !remainsChinese) return resolved;
+    if (validationMessage != null) {
+      final englishValidationMessage = ConstructionWorkflow.englishInstruction(
+        validationMessage,
+      );
+      return englishValidationMessage == validationMessage
+          ? 'The selected input was not accepted. Follow the current step and try another selection.'
+          : englishValidationMessage;
+    }
+    final workflowInstruction = ConstructionWorkflow.englishInstruction(source);
+    return workflowInstruction == source
+        ? 'Continue with the current tool action.'
+        : workflowInstruction;
   }
 
   String? _currentToolInstruction() {

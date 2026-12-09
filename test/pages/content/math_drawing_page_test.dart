@@ -236,6 +236,59 @@ void main() {
         expect(find.textContaining('选择底面第一个顶点'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'object-action instruction uses English fallback without validation error',
+      (tester) async {
+        await tester.pumpWidget(
+          _buildTestApp(
+            options: MathWorkspaceOptions(
+              presentation: MathWorkspacePresentation(
+                labels: MathWorkspaceLabels(
+                  translate: (source) => source,
+                  fallbackToEnglish: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3D').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('其它'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('其它'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('复制样式'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('复制样式'));
+        await tester.pumpAndSettle();
+
+        final canvasWidget = tester.widget<MathCanvas3D>(
+          find.byType(MathCanvas3D),
+        );
+        expect(
+          tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
+          ConstructionTool.copyStyle,
+        );
+        expect(
+          tester
+              .state<MathCanvas3DState>(find.byType(MathCanvas3D))
+              .constructionState,
+          isNull,
+        );
+        canvasWidget.onToolInstruction?.call('再点击目标对象');
+        await tester.pumpAndSettle();
+
+        final toolbar = tester.widget<Math3DToolbar>(
+          find.byType(Math3DToolbar),
+        );
+        expect(toolbar.instruction, 'Tap the target object');
+        expect(find.textContaining('Tap the target object'), findsOneWidget);
+        expect(find.textContaining('再点击目标对象'), findsNothing);
+      },
+    );
   });
 
   group('MathDrawingPage - adjustable parameters', () {

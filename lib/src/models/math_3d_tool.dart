@@ -827,6 +827,89 @@ class ConstructionWorkflow {
     '选择要测量体积的立体图形': 'Select the solid whose volume to measure',
     '选择样式来源对象': 'Select the source object for the style',
     '选择样式目标对象': 'Select the target object for the style',
+    '再点击目标对象': 'Tap the target object',
+    '两点不能重合，请重新选择法向量端点':
+        'The two points cannot coincide. Select the normal endpoint again.',
+    '两点不能重合，请重新选择第二个点':
+        'The two points cannot coincide. Select the second point again.',
+    '五个点必须共面且能确定圆锥曲线，请重新选择': 'The five points must be coplanar and define a conic. Select them again.',
+    '共轭轴不能与实轴重合，请重新选择一点': 'The conjugate axis cannot overlap the real axis. Select another point.',
+    '准线不能经过焦点，请重新选择准线点': 'The directrix cannot pass through the focus. Select another directrix point.',
+    '准线两点不能重合，请重新选择第二点':
+        'The directrix points cannot coincide. Select the second point again.',
+    '前四个点必须共面并能确定平面，请重新选择第四个点': 'The first four points must be coplanar and define a plane. Select the fourth point again.',
+    '半径必须大于 0，请重新选择半径点':
+        'The radius must be greater than zero. Select the radius point again.',
+    '半径或轴线过大，无法表示圆，请重新选择点': 'The radius or axis is too large to represent the circle. Select another point.',
+    '半径方向不能与法向量平行，请重新选择圆周点': 'The radius direction cannot be parallel to the normal. Select another point on the circumference.',
+    '半径过大，无法表示圆或圆弧，请重新选择点': 'The radius is too large to represent the circle or arc. Select another point.',
+    '半径过大，无法表示圆或球，请重新选择半径点': 'The radius is too large to represent the circle or sphere. Select another radius point.',
+    '半径过大，无法表示圆，请重新选择点': 'The radius is too large to represent the circle. Select another point.',
+    '参考平面的三个点不能共线，请重新选择第三个点': 'The three reference-plane points cannot be collinear. Select the third point again.',
+    '参考平面的两点不能重合，请重新选择':
+        'The two reference-plane points cannot coincide. Select them again.',
+    '双曲线轴长超出可表示范围，请重新选择共轭轴点': 'The hyperbola axis length is out of range. Select the conjugate-axis point again.',
+    '向量长度过大，无法表示，请重新选择终点':
+        'The vector is too long to represent. Select its endpoint again.',
+    '圆周点不能位于轴线上，请重新选择':
+        'The circumference point cannot lie on the axis. Select another point.',
+    '圆周点必须位于与法向量垂直的平面内，请重新选择': 'The circumference point must lie in a plane perpendicular to the normal. Select another point.',
+    '圆弧半径必须大于 0，请重新选择起点': 'The arc radius must be greater than zero. Select its start point again.',
+    '圆弧终点不能与圆心重合，请重新选择终点': 'The arc endpoint cannot coincide with the center. Select the endpoint again.',
+    '圆弧终点不能与起点重合，请重新选择终点':
+        'The arc endpoints cannot coincide. Select the endpoint again.',
+    '圆的轴线或法向量两点不能重合，请重新选择':
+        'The circle axis or normal points cannot coincide. Select them again.',
+    '圆锥曲线的五个点不能重合，请重新选择':
+        'The five conic points cannot coincide. Select them again.',
+    '多边形要求所有顶点共面，请重新选择所有顶点':
+        'Polygon vertices must be coplanar. Select all vertices again.',
+    '多边形边界不能自交，请重新选择所有顶点': 'The polygon boundary cannot self-intersect. Select all vertices again.',
+    '实轴长度必须大于 0，请重新选择实轴端点': 'The real-axis length must be greater than zero. Select its endpoint again.',
+    '对称点或平面坐标过大，无法表示结果，请重新选择': 'The symmetry result is too large to represent. Select the points again.',
+    '对称轴两点不能重合，请重新选择第二点': 'The symmetry-axis points cannot coincide. Select the second point again.',
+    '底面三个点不能共线，请重新选择第三个点': 'The three base points cannot be collinear. Select the third point again.',
+    '底面半径必须大于 0，请重新选择半径点':
+        'The base radius must be greater than zero. Select its point again.',
+    '底面顶点不能重合，请重新选择': 'Base vertices cannot coincide. Select them again.',
+    '抛物线几何无法表示，请重新选择准线终点': 'The parabola geometry cannot be represented. Select the directrix endpoint again.',
+    '方向点不能与平面经过点重合，请重新选择': 'The direction point cannot coincide with the point on the plane. Select another point.',
+    '方向点不能与起点重合，请重新选择方向点': 'The direction point cannot coincide with the start point. Select another direction point.',
+    '方向点不能位于参考平面的法线上，请重新选择': 'The direction point cannot lie on the reference-plane normal. Select another point.',
+    '方向线上的两点不能重合，请重新选择方向点': 'The two direction-line points cannot coincide. Select another direction point.',
+    '方向过大，无法表示直线，请重新选择终点': 'The direction is too large to represent the line. Select its endpoint again.',
+    '旋转轴两点不能重合，请重新选择第二点': 'The rotation-axis points cannot coincide. Select the second point again.',
+    '旋转轴长度必须大于 0，请重新选择轴线第二点': 'The rotation axis must have positive length. Select its second point again.',
+    '无法放置无效坐标，请重新选择位置': 'The position is invalid. Select another location.',
+    '无法表示圆的轴线或法向量，请重新选择点': 'The circle axis or normal cannot be represented. Select the points again.',
+    '无法表示平面坐标，请重新选择点':
+        'The plane coordinates cannot be represented. Select the points again.',
+    '椭圆半轴过大或过小，无法表示圆锥方程，请重新选择':
+        'The ellipse axes are out of range. Select the ellipse points again.',
+    '母线不能完全位于旋转轴上，请重新选择终点': 'The generatrix cannot lie entirely on the rotation axis. Select its endpoint again.',
+    '母线长度必须大于 0，请重新选择母线终点':
+        'The generatrix must have positive length. Select its endpoint again.',
+    '焦点不能位于准线上，请重新选择准线点': 'The focus cannot lie on the directrix. Select another directrix point.',
+    '短轴长度不能超过长轴，请重新选择短轴端点': 'The minor axis cannot exceed the major axis. Select its endpoint again.',
+    '短轴长度必须大于 0，请重新选择短轴端点':
+        'The minor axis must have positive length. Select its endpoint again.',
+    '线段长度必须大于 0，请重新选择长度点': 'The segment length must be greater than zero. Select the length point again.',
+    '至少选择三个不同的顶点后才能点击首点闭合': 'Select at least three distinct vertices before closing at the first point.',
+    '角度点不能位于旋转轴上，请重新选择角度点': 'The angle point cannot lie on the rotation axis. Select another angle point.',
+    '角的两边长度必须大于 0，请重新选择':
+        'Both angle sides must have positive length. Select the points again.',
+    '距离过大，无法表示，请重新选择终点':
+        'The distance is too large to represent. Select the endpoint again.',
+    '边长过大，无法表示构造结果，请重新选择端点': 'The edge is too long to represent the construction. Select its endpoint again.',
+    '长轴长度必须大于 0，请重新选择长轴端点':
+        'The major axis must have positive length. Select its endpoint again.',
+    '面积测量要求所有顶点共面，请重新选择所有顶点': 'Area measurement requires coplanar vertices. Select all vertices again.',
+    '面积测量要求边界不自交，请重新选择所有顶点': 'Area measurement requires a non-self-intersecting boundary. Select all vertices again.',
+    '顶点不能共线，请继续选择顶点':
+        'The vertices cannot be collinear. Select another vertex.',
+    '高度必须大于 0 且半径方向不能与高度方向平行，请重新选择顶部位置': 'The height must be positive, and the radius and height directions cannot be parallel. Select another top point.',
+    '高度必须离开底面，请重新选择顶点':
+        'The apex must be above the base plane. Select the vertex again.',
     '选择要确定极线的点': 'Select a point to define the polar',
     '选择点（极线）或直线（共轭径线）':
         'Select a point for a polar, or a line for its conjugate diameter',

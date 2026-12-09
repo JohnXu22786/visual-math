@@ -1187,9 +1187,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     if (widget.constructionFallbackToEnglish &&
         resolved == instruction &&
         RegExp(r'[\u4e00-\u9fff]').hasMatch(instruction)) {
-      return _construction!.validationMessage == null
+      final validationMessage = _construction!.validationMessage;
+      if (validationMessage != null) {
+        final englishValidationMessage =
+            ConstructionWorkflow.englishInstruction(validationMessage);
+        if (englishValidationMessage != validationMessage) {
+          return englishValidationMessage;
+        }
+        return 'That selection is invalid. Try a different point.';
+      }
+      final englishInstruction = ConstructionWorkflow.englishInstruction(
+        instruction,
+      );
+      return englishInstruction == instruction
           ? 'Select the next point for this construction.'
-          : 'That selection is invalid. Try a different point.';
+          : englishInstruction;
     }
     return resolved;
   }
