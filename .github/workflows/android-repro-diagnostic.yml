@@ -11,13 +11,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Download watchdog-fix Android CI artifact
+      - name: Download final startup-fix Android CI artifact
         uses: actions/download-artifact@v4
         with:
-          name: visual-math-android-apk-release-c93785d208b112175eccfa1e720fda57f049f9e3
+          name: visual-math-android-apk-release-b49704ee7a1d4b6d7f06476a4e150d71968ffd3b
           path: /tmp/watchdog-fixed
           github-token: ${{ github.token }}
-          run-id: 48293554808
+          run-id: 48298352856
       - name: Prepare final no-permission control APK
         run: |
           apk=$(find /tmp/watchdog-fixed -name '*.apk' -print -quit)
