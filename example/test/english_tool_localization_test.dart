@@ -85,12 +85,155 @@ void main() {
     );
   });
 
-  test('English formula editor labels are translated', () {
+  test('English customized workspace translates the editor load error', () {
     expect(
-      englishWorkspaceLabel('暂不支持此语法，请切换源码'),
-      'This syntax is not supported yet. Switch to source mode.',
+      englishWorkspaceLabel('公式编辑器加载失败，可切换到源码继续编辑。'),
+      'The formula editor failed to load. Switch to source mode to continue editing.',
     );
-    expect(englishWorkspaceLabel('撤销修改'), 'Undo changes');
+  });
+
+  test('English translations cover formula and keyboard tooltip sources', () {
+    const tooltipSources = [
+      '切换到 LaTeX 源码输入',
+      '切换到数学键盘（内置公式预览）',
+      '切换到系统键盘 / LaTeX 源码',
+      '切换到数学键盘',
+      '光标左移',
+      '光标右移',
+      '行首',
+      '行尾',
+      '退出当前结构',
+      'Shift：小写，切换大写',
+      'Shift：大写已开启，切换小写',
+      '小数点',
+      '平方根',
+      '绝对值',
+      '乘方',
+      '分数',
+      '加法',
+      '幂：进入指数',
+      '减法',
+      '乘法',
+      '等于',
+      '除法',
+      '乘法（点号）',
+      '平方：选区或左侧完整项',
+      '百分比：左侧表达式除以 100',
+      '余数 / 取模',
+      '自然常数 e',
+      '指数函数 exp（底数 e）',
+      '自然对数 ln',
+      '常用对数（底数 10）',
+      '二进制对数（底数 2）',
+      '指定底数的对数：先填底数',
+      '幂：选区或左侧完整项作为底数',
+      '2 的幂',
+      '10 的幂',
+      '对数 log（默认自然底数 e）',
+      'sin（角度用弧度）',
+      'cos（角度用弧度）',
+      'tan（角度用弧度）',
+      'cot（角度用弧度）',
+      'sec（角度用弧度）',
+      'csc（角度用弧度）',
+      'asin（角度用弧度）',
+      'acos（角度用弧度）',
+      'atan（角度用弧度）',
+      'acot（公式排版）',
+      'asec（公式排版）',
+      'acsc（公式排版）',
+      'asinh（公式排版）',
+      'acosh（公式排版）',
+      'atanh（公式排版）',
+      '分数：选区放入分子',
+      '导数撇号：选区或左侧完整项',
+      '圆括号矩阵（2×2）',
+      '方括号矩阵（2×2）',
+      '无括号矩阵（2×2）',
+      '行列式（2×2）',
+      '双竖线矩阵（2×2）',
+      '分段式：每行填表达式和条件',
+      '在矩阵当前行后加行',
+      '在矩阵当前列后加列',
+      '删除矩阵当前行',
+      '删除矩阵当前列',
+      '右箭头：选区作为上方标注，再填下方标注',
+      '左箭头：选区作为上方标注，再填下方标注',
+      '闭区间 [a,b]',
+      '开区间 (a,b)',
+      '左闭右开区间 [a,b)',
+      '左开右闭区间 (a,b]',
+      '上方标注：选区作为主体',
+      '下方标注：选区作为主体',
+    ];
+    for (final source in tooltipSources) {
+      final resolved = englishWorkspaceLabel(source);
+      expect(
+        resolved,
+        isNot(source),
+        reason: 'Missing English tooltip translation for $source.',
+      );
+      expect(resolved, isNot(matches(RegExp(r'[\u4e00-\u9fff]'))));
+    }
+  });
+
+  testWidgets('formula editor mode-switch tooltips render in English', (
+    tester,
+  ) async {
+    final controller = TextEditingController(text: 'x');
+    addTearDown(controller.dispose);
+    Widget editor(bool mathematical) => MaterialApp(
+      home: Scaffold(
+        body: MathFormulaField(
+          controller: controller,
+          mathematical: mathematical,
+          showWebView: false,
+          label: 'Formula',
+          labelResolver: englishWorkspaceLabel,
+          onModeChanged: (_) {},
+          onActivate: () {},
+          onChanged: () {},
+          onSubmitted: () {},
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(editor(true));
+    expect(find.byTooltip('Switch to LaTeX source input'), findsOneWidget);
+    await tester.pumpWidget(editor(false));
+    expect(
+      find.byTooltip(
+        'Switch to the math keyboard with built-in formula preview',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('English keyboard key tooltips resolve their descriptions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 420,
+            child: MathKeyboard(
+              activeLabel: 'Formula',
+              enabled: true,
+              persistenceEnabled: false,
+              onDismiss: () {},
+              onCancel: () {},
+              onPlot: () {},
+              onCommand: (_, _) async {},
+              labelResolver: englishWorkspaceLabel,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Addition'), findsOneWidget);
+    expect(find.byTooltip('Power: edit the exponent'), findsOneWidget);
   });
 
   test('English translations cover every 3D tool name and tooltip', () {

@@ -849,6 +849,7 @@ String englishWorkspaceLabel(String source) =>
       '暂不支持此语法，请切换源码':
           'This syntax is not supported yet. Switch to source mode.',
       '撤销修改': 'Undo changes',
+      '公式编辑器加载失败，可切换到源码继续编辑。': 'The formula editor failed to load. Switch to source mode to continue editing.',
       '常用': 'Common',
       '字母': 'Letters',
       '指数/对数': 'Exponents/logarithms',
@@ -943,6 +944,11 @@ String englishWorkspaceLabel(String source) =>
       '请输入绘图名称后继续。': 'Enter a drawing name to continue.',
       '使用增减操作切换符号页':
           'Use the increment and decrement controls to change symbol pages',
+      '切换到 LaTeX 源码输入': 'Switch to LaTeX source input',
+      '切换到数学键盘（内置公式预览）':
+          'Switch to the math keyboard with built-in formula preview',
+      '切换到系统键盘 / LaTeX 源码': 'Switch to the system keyboard / LaTeX source',
+      '切换到数学键盘': 'Switch to the math keyboard',
       '使用数学键盘': 'Use the math keyboard',
       '滑块从最小值按步长递增；最大值不在步长刻度上时，最大值仍可作为最后一个较短步长到达。数值可直接输入。': 'The slider increases from the minimum by the step. If the maximum is off-step, it remains reachable as a shorter final step. Values can also be entered directly.',
       '设置参数': 'Configure parameter',
@@ -1010,6 +1016,61 @@ String englishWorkspaceLabel(String source) =>
       '恢复默认': 'Restore defaults',
       '丢弃未提交更改': 'Discard unsubmitted changes',
       '绘图': 'Plot',
+      '光标左移': 'Move cursor left',
+      '光标右移': 'Move cursor right',
+      '行首': 'Start of line',
+      '行尾': 'End of line',
+      '退出当前结构': 'Exit current structure',
+      'Shift：小写，切换大写': 'Shift: lowercase; switch to uppercase',
+      'Shift：大写已开启，切换小写': 'Shift: uppercase enabled; switch to lowercase',
+      '小数点': 'Decimal point',
+      '平方根': 'Square root',
+      '绝对值': 'Absolute value',
+      '乘方': 'Power',
+      '分数': 'Fraction',
+      '加法': 'Addition',
+      '幂：进入指数': 'Power: edit the exponent',
+      '减法': 'Subtraction',
+      '乘法': 'Multiplication',
+      '等于': 'Equals',
+      '除法': 'Division',
+      '乘法（点号）': 'Multiplication (dot)',
+      '平方：选区或左侧完整项': 'Square the selection or preceding term',
+      '百分比：左侧表达式除以 100': 'Percentage: divide the preceding expression by 100',
+      '余数 / 取模': 'Remainder / modulo',
+      '自然常数 e': 'Euler’s number e',
+      '指数函数 exp（底数 e）': 'Exponential function exp (base e)',
+      '自然对数 ln': 'Natural logarithm ln',
+      '常用对数（底数 10）': 'Common logarithm (base 10)',
+      '二进制对数（底数 2）': 'Binary logarithm (base 2)',
+      '指定底数的对数：先填底数': 'Logarithm with specified base: enter the base first',
+      '幂：选区或左侧完整项作为底数':
+          'Power: use the selection or preceding term as the base',
+      '2 的幂': 'Power of 2',
+      '10 的幂': 'Power of 10',
+      '对数 log（默认自然底数 e）': 'Logarithm log (natural base e by default)',
+      '分数：选区放入分子': 'Fraction: place the selection in the numerator',
+      '导数撇号：选区或左侧完整项':
+          'Derivative prime: apply to the selection or preceding term',
+      '圆括号矩阵（2×2）': 'Parenthesized matrix (2×2)',
+      '方括号矩阵（2×2）': 'Bracketed matrix (2×2)',
+      '无括号矩阵（2×2）': 'Unbracketed matrix (2×2)',
+      '行列式（2×2）': 'Determinant (2×2)',
+      '双竖线矩阵（2×2）': 'Double-bar matrix (2×2)',
+      '分段式：每行填表达式和条件':
+          'Piecewise function: enter an expression and condition on each row',
+      '在矩阵当前行后加行': 'Add a row after the current matrix row',
+      '在矩阵当前列后加列': 'Add a column after the current matrix column',
+      '删除矩阵当前行': 'Delete the current matrix row',
+      '删除矩阵当前列': 'Delete the current matrix column',
+      '右箭头：选区作为上方标注，再填下方标注': 'Right arrow: use the selection as the upper annotation, then enter the lower annotation',
+      '左箭头：选区作为上方标注，再填下方标注': 'Left arrow: use the selection as the upper annotation, then enter the lower annotation',
+      '闭区间 [a,b]': 'Closed interval [a,b]',
+      '开区间 (a,b)': 'Open interval (a,b)',
+      '左闭右开区间 [a,b)': 'Left-closed, right-open interval [a,b)',
+      '左开右闭区间 (a,b]': 'Left-open, right-closed interval (a,b]',
+      '上方标注：选区作为主体': 'Upper annotation: use the selection as the base',
+      '下方标注：选区作为主体': 'Lower annotation: use the selection as the base',
       '收起数学键盘': 'Collapse math keyboard',
       '全选、复制、剪切与粘贴': 'Select all, copy, cut, and paste',
       '全选': 'Select all',
@@ -1085,6 +1146,7 @@ String englishWorkspaceLabel(String source) =>
       '拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图':
           'Drag points to move objects; drag empty space to orbit',
     }[source] ??
+    _englishKeyboardTooltip(source) ??
     _englishModelInstruction(source) ??
     _englishToolLabel(source) ??
     _englishDynamicLabel(source);
@@ -1092,6 +1154,19 @@ String englishWorkspaceLabel(String source) =>
 String? _englishModelInstruction(String source) {
   final translated = ConstructionWorkflow.englishInstruction(source);
   return translated == source ? null : translated;
+}
+
+String? _englishKeyboardTooltip(String source) {
+  const suffixes = <String, String>{
+    '（角度用弧度）': ' (angles are in radians)',
+    '（公式排版）': ' (formatted notation)',
+  };
+  for (final entry in suffixes.entries) {
+    if (source.endsWith(entry.key)) {
+      return '${source.substring(0, source.length - entry.key.length)}${entry.value}';
+    }
+  }
+  return null;
 }
 
 String? _englishToolLabel(String source) {
