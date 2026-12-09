@@ -86,7 +86,7 @@ class MathWorkspaceLabels {
 
   /// Replaces a numbered `{index}` placeholder in a workspace label.
   String withIndex(String pattern, int index) =>
-      resolve(pattern.replaceAll('{index}', '$index'));
+      resolve(pattern).replaceAll('{index}', '$index');
 
   /// Translates a package default label when a host translation callback exists.
   String resolve(String sourceText) =>

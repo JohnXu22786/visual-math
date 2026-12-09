@@ -70,6 +70,22 @@ void main() {
     expect(find.text('偏好设置'), findsNothing);
   });
 
+  testWidgets('saved English preference prevents Chinese first-frame labels', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        startupAudit: (_) => Completer<MathDrawingStoreAudit>().future,
+      ),
+    );
+
+    expect(find.text('偏好设置'), findsNothing);
+    await tester.pump();
+    expect(find.text('Preferences'), findsOneWidget);
+    expect(find.text('偏好设置'), findsNothing);
+  });
+
   testWidgets('third-party licenses follow app language, not device locale', (
     tester,
   ) async {

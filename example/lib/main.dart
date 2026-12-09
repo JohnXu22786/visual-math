@@ -37,6 +37,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
 
   ThemeMode _themeMode = ThemeMode.system;
   bool _isEnglish = false;
+  bool _preferencesLoaded = false;
   bool _mathematicalMode = true;
   late final StartupSequenceController _startup;
 
@@ -74,6 +75,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       _themeMode = _readThemeMode(preferences);
       _isEnglish = _readLanguage(preferences);
       _mathematicalMode = _readMathematicalMode(preferences);
+      _preferencesLoaded = true;
     });
   }
 
@@ -131,93 +133,100 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Visual Math',
-    locale: _isEnglish ? const Locale('en') : const Locale('zh'),
-    supportedLocales: const [Locale('en'), Locale('zh')],
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    themeMode: _themeMode,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-      useMaterial3: true,
-    ),
-    darkTheme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: Colors.teal,
-        brightness: Brightness.dark,
+  Widget build(BuildContext context) {
+    if (!_preferencesLoaded) return const SizedBox.expand();
+    return MaterialApp(
+      title: 'Visual Math',
+      locale: _isEnglish ? const Locale('en') : const Locale('zh'),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      themeMode: _themeMode,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        useMaterial3: true,
       ),
-      useMaterial3: true,
-    ),
-    home: AnimatedSwitcher(
-      duration: const Duration(milliseconds: 240),
-      reverseDuration: const Duration(milliseconds: 240),
-      child: _startup.state.canEnterShell
-          ? _VisualMathShell(
-              key: const ValueKey('workspace-shell'),
-              documentStorage: widget.documentStorage,
-              isEnglish: _isEnglish,
-              themeMode: _themeMode,
-              mathematicalMode: _mathematicalMode,
-              onThemeModeChanged: _setThemeMode,
-              onLanguageChanged: _setLanguage,
-              onMathematicalModeChanged: _setMathematicalMode,
-              warningSummary: _warningSummary(_startup.state.audit, _isEnglish),
-            )
-          : VisualMathStartupPage(
-              key: const ValueKey('startup-page'),
-              progress:
-                  (_startup.state.phase == StartupSequencePhase.audit ||
-                          _startup.state.phase ==
-                              StartupSequencePhase.completionPending) &&
-                      _startup.state.totalDocuments > 0
-                  ? _startup.state.completedDocuments /
-                        _startup.state.totalDocuments
-                  : null,
-              isEnglish: _isEnglish,
-              appIcon: const AssetImage(
-                'assets/brand/visual-math-app-icon.png',
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        reverseDuration: const Duration(milliseconds: 240),
+        child: _startup.state.canEnterShell
+            ? _VisualMathShell(
+                key: const ValueKey('workspace-shell'),
+                documentStorage: widget.documentStorage,
+                isEnglish: _isEnglish,
+                themeMode: _themeMode,
+                mathematicalMode: _mathematicalMode,
+                onThemeModeChanged: _setThemeMode,
+                onLanguageChanged: _setLanguage,
+                onMathematicalModeChanged: _setMathematicalMode,
+                warningSummary: _warningSummary(
+                  _startup.state.audit,
+                  _isEnglish,
+                ),
+              )
+            : VisualMathStartupPage(
+                key: const ValueKey('startup-page'),
+                progress:
+                    (_startup.state.phase == StartupSequencePhase.audit ||
+                            _startup.state.phase ==
+                                StartupSequencePhase.completionPending) &&
+                        _startup.state.totalDocuments > 0
+                    ? _startup.state.completedDocuments /
+                          _startup.state.totalDocuments
+                    : null,
+                isEnglish: _isEnglish,
+                appIcon: const AssetImage(
+                  'assets/brand/visual-math-app-icon.png',
+                ),
+                status: _startupStatus(_startup.state, _isEnglish),
+                message: _startupMessage(_startup.state, _isEnglish),
+                checks: [
+                  StartupCheckItem(
+                    label: _isEnglish ? 'Preferences' : '偏好设置',
+                    status:
+                        _startup.state.phase == StartupSequencePhase.preferences
+                        ? StartupCheckStatus.running
+                        : _startup.state.phase == StartupSequencePhase.idle
+                        ? StartupCheckStatus.waiting
+                        : StartupCheckStatus.complete,
+                  ),
+                  StartupCheckItem(
+                    label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
+                    status: _startup.state.phase == StartupSequencePhase.audit
+                        ? StartupCheckStatus.running
+                        : _startup.state.phase == StartupSequencePhase.blocked
+                        ? StartupCheckStatus.failed
+                        : _startup.state.phase ==
+                                  StartupSequencePhase.completionPending ||
+                              _startup.state.canEnterShell
+                        ? StartupCheckStatus.complete
+                        : StartupCheckStatus.waiting,
+                    detail:
+                        (_startup.state.phase == StartupSequencePhase.audit ||
+                                _startup.state.phase ==
+                                    StartupSequencePhase.completionPending) &&
+                            _startup.state.totalDocuments > 0
+                        ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
+                        : null,
+                  ),
+                ],
+                actionLabel:
+                    _startup.state.phase == StartupSequencePhase.blocked
+                    ? (_isEnglish ? 'Retry check' : '重试检查')
+                    : null,
+                onAction: _startup.state.phase == StartupSequencePhase.blocked
+                    ? _startup.run
+                    : null,
               ),
-              status: _startupStatus(_startup.state, _isEnglish),
-              message: _startupMessage(_startup.state, _isEnglish),
-              checks: [
-                StartupCheckItem(
-                  label: _isEnglish ? 'Preferences' : '偏好设置',
-                  status:
-                      _startup.state.phase == StartupSequencePhase.preferences
-                      ? StartupCheckStatus.running
-                      : _startup.state.phase == StartupSequencePhase.idle
-                      ? StartupCheckStatus.waiting
-                      : StartupCheckStatus.complete,
-                ),
-                StartupCheckItem(
-                  label: _isEnglish ? 'Drawing store safety' : '绘图数据安全检查',
-                  status: _startup.state.phase == StartupSequencePhase.audit
-                      ? StartupCheckStatus.running
-                      : _startup.state.phase == StartupSequencePhase.blocked
-                      ? StartupCheckStatus.failed
-                      : _startup.state.phase ==
-                                StartupSequencePhase.completionPending ||
-                            _startup.state.canEnterShell
-                      ? StartupCheckStatus.complete
-                      : StartupCheckStatus.waiting,
-                  detail:
-                      (_startup.state.phase == StartupSequencePhase.audit ||
-                              _startup.state.phase ==
-                                  StartupSequencePhase.completionPending) &&
-                          _startup.state.totalDocuments > 0
-                      ? '${_startup.state.completedDocuments}/${_startup.state.totalDocuments}'
-                      : null,
-                ),
-              ],
-              actionLabel: _startup.state.phase == StartupSequencePhase.blocked
-                  ? (_isEnglish ? 'Retry check' : '重试检查')
-                  : null,
-              onAction: _startup.state.phase == StartupSequencePhase.blocked
-                  ? _startup.run
-                  : null,
-            ),
-    ),
-  );
+      ),
+    );
+  }
 }
 
 String _startupStatus(StartupSequenceState state, bool en) =>
@@ -1080,6 +1089,7 @@ String englishWorkspaceLabel(String source) =>
       '复制 LaTeX': 'Copy LaTeX',
       '剪切': 'Cut',
       '粘贴公式': 'Paste formula',
+      '数学键盘（仅数值）': 'Numeric keyboard',
       '全部符号分类': 'All symbol categories',
       '上一页': 'Previous page',
       '下一页': 'Next page',
@@ -1254,6 +1264,8 @@ String? _englishToolLabel(String source) {
 }
 
 String _englishDynamicLabel(String source) {
+  final domainLabel = RegExp(r'^公式 (\d+) 定义域$').firstMatch(source);
+  if (domainLabel != null) return 'Domain of formula ${domainLabel[1]}';
   for (final (prefix, english) in [
     ('角度 ', 'Angle '),
     ('长度 ', 'Length '),
