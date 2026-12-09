@@ -22,8 +22,10 @@ jobs:
         run: |
           apk=$(find /tmp/watchdog-fixed -name '*.apk' -print -quit)
           test -n "$apk"
-          cp "$apk" /tmp/control.apk
           buildtools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort -V | tail -1)
+          "$ANDROID_HOME/build-tools/$buildtools/zipalign" -f -p 4 "$apk" /tmp/online-aligned.apk
+          keytool -genkeypair -keystore /tmp/online.keystore -storepass android -keypass android -alias diagnostic -dname 'CN=Diagnostic' -keyalg RSA -validity 1 > /dev/null 2>&1
+          "$ANDROID_HOME/build-tools/$buildtools/apksigner" sign --ks /tmp/online.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/control.apk /tmp/online-aligned.apk
           "$ANDROID_HOME/build-tools/$buildtools/aapt" dump permissions /tmp/control.apk | tee /tmp/control-permissions.txt
           grep -q "name='android.permission.INTERNET'" /tmp/control-permissions.txt
       - name: Enable emulator acceleration
