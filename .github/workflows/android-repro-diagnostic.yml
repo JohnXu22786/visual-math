@@ -1,4 +1,4 @@
-name: Android combined editor validation
+name: Android final editor validation
 on:
   push:
     branches: ['chore/android-repro--diagnose-editor']
@@ -11,22 +11,30 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Download permission-fix Android CI artifact
+      - name: Download watchdog-fix Android CI artifact
         uses: actions/download-artifact@v4
         with:
-          name: visual-math-android-apk-release-0ca9c61f83cbb7508e9e0538fd5803e78f5a0293
-          path: /tmp/permission-fixed
+          name: visual-math-android-apk-release-c93785d208b112175eccfa1e720fda57f049f9e3
+          path: /tmp/watchdog-fixed
           github-token: ${{ github.token }}
-          run-id: 48288541507
-      - name: Prepare combined control APK
+          run-id: 48293554808
+      - name: Prepare final no-permission control APK
         run: |
-          apk=$(find /tmp/permission-fixed -name '*.apk' -print -quit)
+          apk=$(find /tmp/watchdog-fixed -name '*.apk' -print -quit)
           test -n "$apk"
-          mkdir -p /tmp/patch/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive
-          cp assets/vendor/mathlive/editor.js /tmp/patch/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js
-          cp "$apk" /tmp/control-unsigned.apk
-          zip -d /tmp/control-unsigned.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/MANIFEST.MF' || true
-          (cd /tmp/patch && zip -q -u /tmp/control-unsigned.apk assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js)
+          sha256sum "$apk"
+          curl -fsSL --retry 3 -o /tmp/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+          java -jar /tmp/apktool.jar d -f -s "$apk" -o /tmp/vm-decoded
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+          p=Path('/tmp/vm-decoded/AndroidManifest.xml');s=p.read_text()
+          s,n=re.subn(r'<uses-permission\s+android:name="android.permission.INTERNET"\s*/>', '', s)
+          assert n == 1, f'expected one INTERNET permission, found {n}'
+          p.write_text(s)
+          PYTHON
+          cp assets/vendor/mathlive/editor.js /tmp/vm-decoded/assets/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.js
+          java -jar /tmp/apktool.jar b /tmp/vm-decoded -o /tmp/control-unsigned.apk
           buildtools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort -V | tail -1)
           "$ANDROID_HOME/build-tools/$buildtools/zipalign" -f -p 4 /tmp/control-unsigned.apk /tmp/control-aligned.apk
           keytool -genkeypair -keystore /tmp/control.keystore -storepass android -keypass android -alias diagnostic -dname 'CN=Diagnostic' -keyalg RSA -validity 1 > /dev/null 2>&1
@@ -42,7 +50,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
           mkdir -p "$RUNNER_TEMP/android-evidence"
-      - name: Exercise combined candidate offline
+      - name: Exercise final candidate offline
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -54,5 +62,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-combined-evidence
+          name: android-final-evidence
           path: ${{ runner.temp }}/android-evidence
