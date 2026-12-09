@@ -68,7 +68,7 @@ void main() {
     });
 
     testWidgets(
-      'untranslated construction prompts use an actionable fallback',
+      'known construction prompts use their specific English fallback',
       (tester) async {
         final key = GlobalKey<MathCanvas3DState>();
         await tester.pumpWidget(
@@ -90,10 +90,54 @@ void main() {
 
         expect(
           key.currentState!.constructionInstruction,
-          'Select the next point for this construction.',
+          'Select the first base vertex',
         );
       },
     );
+
+    testWidgets('unmapped construction prompts use a generic fallback', (
+      tester,
+    ) async {
+      final originalWorkflow =
+          ConstructionWorkflow.workflows[ConstructionTool.pyramid]!;
+      ConstructionWorkflow.workflows[ConstructionTool.pyramid] =
+          const ConstructionWorkflow(
+            tool: ConstructionTool.pyramid,
+            steps: [
+              ConstructionStep(
+                instruction: '选择一个未映射的构造步骤',
+                instructionEn: 'Continue construction',
+              ),
+            ],
+          );
+      addTearDown(() {
+        ConstructionWorkflow.workflows[ConstructionTool.pyramid] =
+            originalWorkflow;
+      });
+
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                labelResolver: (source) => source,
+                constructionFallbackToEnglish: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      key.currentState!.setTool(ConstructionTool.pyramid);
+
+      expect(
+        key.currentState!.constructionInstruction,
+        'Select the next point for this construction.',
+      );
+    });
 
     testWidgets(
       'untranslated validation errors keep their specific English guidance',
