@@ -754,4 +754,4 @@ String _englishFileWorkspaceLabel(String source) =>
       '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。': 'This drawing uses unsupported features. Open it with a compatible version or choose another .vm file.',
       '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。': 'The drawing format is invalid or damaged. Select another file or restore a backup.',
     }[source] ??
-    _englishWorkspaceLabel(source);
+    englishWorkspaceLabel(source);

@@ -775,7 +775,7 @@ class _CustomizedWorkspaceExampleState
                 zoomOut: 'Zoom out',
                 formulaLabel: 'Equation {index}',
                 formulaColorLabel: 'Equation color {index}',
-                translate: _englishWorkspaceLabel,
+                translate: englishWorkspaceLabel,
                 fallbackToEnglish: true,
               )
             : const MathWorkspaceLabels(
@@ -806,7 +806,7 @@ class _CustomizedWorkspaceExampleState
 
 MathWorkspaceLabels _englishAppWorkspaceLabels({
   String pageTitle = 'Graphs',
-  String Function(String) translate = _englishWorkspaceLabel,
+  String Function(String) translate = englishWorkspaceLabel,
 }) => MathWorkspaceLabels(
   pageTitle: pageTitle,
   addFormula: 'Add formula',
@@ -832,7 +832,7 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
 
 // Translate additional package-owned canvas and toolbar strings as needed.
 // Unmapped text intentionally remains the package's source-language label.
-String _englishWorkspaceLabel(String source) =>
+String englishWorkspaceLabel(String source) =>
     const {
       '3D 视图设置': '3D view settings',
       '视图设置': 'View settings',
@@ -1160,7 +1160,7 @@ String _englishDynamicLabel(String source) {
     }
   }
   if (source.startsWith('命令：')) {
-    return 'Command: ${_englishWorkspaceLabel(source.substring('命令：'.length))}';
+    return 'Command: ${englishWorkspaceLabel(source.substring('命令：'.length))}';
   }
   if (source.startsWith('无法解析为3D表达式: '))
     return 'Could not parse as a 3D expression: ${source.substring('无法解析为3D表达式: '.length)}';
@@ -1186,7 +1186,7 @@ String _englishDynamicLabel(String source) {
 }
 
 String _exampleLabel(bool isEnglish, String source) =>
-    isEnglish ? _englishWorkspaceLabel(source) : source;
+    isEnglish ? englishWorkspaceLabel(source) : source;
 
 class _CapabilitiesCard extends StatelessWidget {
   const _CapabilitiesCard({required this.isEnglish});

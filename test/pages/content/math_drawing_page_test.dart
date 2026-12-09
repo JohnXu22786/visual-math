@@ -1816,10 +1816,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(
-        find.textContaining('Check the formula syntax. (Parser detail: 表达式为空)'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Check the formula syntax.'), findsOneWidget);
+      expect(find.textContaining('表达式为空'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });
