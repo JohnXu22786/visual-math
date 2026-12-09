@@ -3347,7 +3347,7 @@ void editorInteractionTests() {
     storage.loadResult.completeError(StateError('Target unavailable'));
     await tester.pumpAndSettle();
     expect(find.text('有未保存的更改'), findsNothing);
-    expect(find.textContaining('Target unavailable'), findsOneWidget);
+    expect(find.text('无法打开绘图。'), findsOneWidget);
     expect(controller.formulas.single.rawExpression, 'x+200');
   });
 

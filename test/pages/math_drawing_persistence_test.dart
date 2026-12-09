@@ -634,7 +634,7 @@ void main() {
       await tester.enterText(find.widgetWithText(TextField, '名称'), 'Saved');
       await tester.tap(find.text('继续'));
       await _pumpWorkspace(tester);
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(controller.formulas.single.rawExpression, 'x+10');
       expect(storage.documents, isEmpty);
 
@@ -678,7 +678,7 @@ void main() {
       await _pumpWorkspace(tester);
       storage.saveResult.completeError(StateError('write failed'));
       await _pumpWorkspace(tester);
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(controller.formulas.single.rawExpression, 'x+10');
       expect(storage.loadStarted.isCompleted, isFalse);
     });
@@ -767,7 +767,7 @@ void main() {
       await tester.tapAt(const Offset(1, 1));
       await _pumpWorkspace(tester);
 
-      expect(find.textContaining('write failed'), findsOneWidget);
+      expect(find.text('无法保存绘图。'), findsOneWidget);
       expect(find.byType(MathDrawingPage), findsOneWidget);
     });
 
