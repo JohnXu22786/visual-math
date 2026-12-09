@@ -1786,6 +1786,42 @@ void main() {
       expect(find.textContaining('此公式暂不能绘图'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('English fallback keeps the parser error detail', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestApp(
+          options: MathWorkspaceOptions(
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                translate: (source) => source == '此公式暂不能绘图，编辑内容已保留。{error}'
+                    ? 'This formula cannot be plotted yet; the edits were kept. {error}'
+                    : source,
+                fallbackToEnglish: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.enterText(find.byType(TextField), 'y=');
+      await tester.pump();
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开数学键盘'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('绘制'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(
+        find.textContaining('Check the formula syntax. (Parser detail: 表达式为空)'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('MathDrawingPage - UI spacing', () {

@@ -2994,7 +2994,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             unresolvedDetailFallback != null &&
             presentation.labels.fallbackToEnglish &&
             RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
-        ? unresolvedDetailFallback
+        ? '$unresolvedDetailFallback (Parser detail: $detail)'
         : localizedDetail;
     final message = detail == null
         ? localized

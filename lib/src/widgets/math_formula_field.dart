@@ -309,7 +309,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
 
   void _reportNativeBridgeFailure(int generation) {
     if (!mounted || generation != _webGeneration || _usesFallback) return;
-    setState(() => _failure = _label('公式编辑器加载失败，可切换到源码继续编辑。'));
+    setState(() => _failure = '公式编辑器加载失败，可切换到源码继续编辑。');
     widget.onReadyChanged?.call();
   }
 
@@ -1454,32 +1454,50 @@ class MathFormulaFieldState extends State<MathFormulaField>
                         ? GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: activate,
-                            child: ScrollConfiguration(
-                              behavior: ScrollConfiguration.of(context)
-                                  .copyWith(
-                                    dragDevices: {
-                                      PointerDeviceKind.touch,
-                                      PointerDeviceKind.mouse,
-                                      PointerDeviceKind.trackpad,
-                                    },
-                                  ),
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(8),
-                                  child: Math.tex(
-                                    widget.controller.text.isEmpty
-                                        ? r'\square'
-                                        : widget.controller.text,
-                                    textStyle: TextStyle(
-                                      fontSize: 18,
-                                      color: cs.onSurface,
+                            child: _failure == null
+                                ? ScrollConfiguration(
+                                    behavior: ScrollConfiguration.of(context)
+                                        .copyWith(
+                                          dragDevices: {
+                                            PointerDeviceKind.touch,
+                                            PointerDeviceKind.mouse,
+                                            PointerDeviceKind.trackpad,
+                                          },
+                                        ),
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Math.tex(
+                                          widget.controller.text.isEmpty
+                                              ? r'\square'
+                                              : widget.controller.text,
+                                          textStyle: TextStyle(
+                                            fontSize: 18,
+                                            color: cs.onSurface,
+                                          ),
+                                          onErrorFallback: (_) =>
+                                              Text(widget.label),
+                                        ),
+                                      ),
                                     ),
-                                    onErrorFallback: (_) => Text(widget.label),
+                                  )
+                                : Center(
+                                    child:
+                                        widget.errorBuilder?.call(
+                                          context,
+                                          _label(_failure!),
+                                        ) ??
+                                        Text(
+                                          _label(_failure!),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: cs.error,
+                                          ),
+                                        ),
                                   ),
-                                ),
-                              ),
-                            ),
                           )
                         : Stack(
                             children: [
@@ -1599,10 +1617,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                           child:
                                               widget.errorBuilder?.call(
                                                 context,
-                                                _failure!,
+                                                _label(_failure!),
                                               ) ??
                                               Text(
-                                                _failure!,
+                                                _label(_failure!),
                                                 style: TextStyle(
                                                   fontSize: 12,
                                                   color: cs.error,
