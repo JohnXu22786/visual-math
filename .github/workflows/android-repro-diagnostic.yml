@@ -11,23 +11,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Download final startup-fix Android CI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: visual-math-android-apk-release-b49704ee7a1d4b6d7f06476a4e150d71968ffd3b
-          path: /tmp/watchdog-fixed
-          github-token: ${{ github.token }}
-          run-id: 48298352856
-      - name: Verify the app retains network permission
+      - name: Verify exact test APK
         run: |
-          apk=$(find /tmp/watchdog-fixed -name '*.apk' -print -quit)
-          test -n "$apk"
-          buildtools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort -V | tail -1)
-          "$ANDROID_HOME/build-tools/$buildtools/zipalign" -f -p 4 "$apk" /tmp/online-aligned.apk
-          keytool -genkeypair -keystore /tmp/online.keystore -storepass android -keypass android -alias diagnostic -dname 'CN=Diagnostic' -keyalg RSA -validity 1 > /dev/null 2>&1
-          "$ANDROID_HOME/build-tools/$buildtools/apksigner" sign --ks /tmp/online.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/control.apk /tmp/online-aligned.apk
-          "$ANDROID_HOME/build-tools/$buildtools/aapt" dump permissions /tmp/control.apk | tee /tmp/control-permissions.txt
-          grep -q "name='android.permission.INTERNET'" /tmp/control-permissions.txt
+          sha256sum pr402-test.apk
+          test "$(sha256sum pr402-test.apk | cut -d' ' -f1)" = 6dd7c5ad8c6dbd8d269b015ae3c72b2c154ab0257769388b8ec3700262a90977
+          cp pr402-test.apk /tmp/control.apk
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
