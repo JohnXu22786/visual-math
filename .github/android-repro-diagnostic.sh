@@ -15,3 +15,4 @@ for i in 1 2 3; do
  adb logcat -d -v threadtime > "$RUNNER_TEMP/android-evidence/log-$i.txt"
  grep -iE 'permission denied|callHandler is not a function|chromium.*error' "$RUNNER_TEMP/android-evidence/log-$i.txt" | tail -20 || true
 done
+for f in "$RUNNER_TEMP"/android-evidence/*.png; do printf "SCREEN_%s=" "$(basename "$f")"; base64 -w0 "$f"; printf "\n"; done
