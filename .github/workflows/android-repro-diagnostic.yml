@@ -11,11 +11,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Verify exact test APK
+      - name: Prepare controlled APK pair
         run: |
-          sha256sum main-test.apk
-          test "$(sha256sum main-test.apk | cut -d' ' -f1)" = d41028f5689430b771fc4115cbc8f487eba99389ecd17fabb23455786f57f842
-          cp main-test.apk /tmp/control.apk
+          echo "6dd7c5ad8c6dbd8d269b015ae3c72b2c154ab0257769388b8ec3700262a90977  pr402-test.apk" | sha256sum -c -
+          echo "5a5fa53cf4f8960d999bf4276e7957518f6ec48b923b205804e1cbceba3da4be  bridge-only-test.apk" | sha256sum -c -
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          keytool -genkeypair -keystore /tmp/experiment.keystore -storepass android -keypass android -alias test -dname 'CN=Experiment' -keyalg RSA -validity 2 >/dev/null 2>&1
+          for kind in pr402 bridge-only; do
+            "$bt/zipalign" -f -p 4 "${kind}-test.apk" "/tmp/${kind}-aligned.apk"
+            "$bt/apksigner" sign --ks /tmp/experiment.keystore --ks-pass pass:android --key-pass pass:android --out "/tmp/${kind}.apk" "/tmp/${kind}-aligned.apk"
+            "$bt/apksigner" verify "/tmp/${kind}.apk"
+            "$bt/aapt" dump permissions "/tmp/${kind}.apk" | grep 'android.permission.INTERNET'
+          done
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
