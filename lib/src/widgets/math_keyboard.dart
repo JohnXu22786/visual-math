@@ -55,7 +55,7 @@ class MathKeyboard extends StatefulWidget {
 
 /// Gives built-in math keyboards one viewport-based host height across pages.
 double mathKeyboardHeightForViewport(double viewportHeight) =>
-    (viewportHeight * 0.42).clamp(0.0, 420.0).toDouble();
+    (viewportHeight * 0.32).clamp(0.0, 420.0).toDouble();
 
 class _MathKeyboardState extends State<MathKeyboard> {
   double _keyHeight = 44;
