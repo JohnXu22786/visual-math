@@ -6,6 +6,12 @@
 - Add initial 3D scene and camera inputs plus scene update callbacks for external hosts.
 - Preserve canvas `GlobalKey` controls; use `MathDrawingController` for complete workspace commands and snapshots.
 
+## 0.2.2
+
+- Improve editor startup and native bridge readiness, including offline Android WebView creation.
+- Fix common 2D input shorthand and implicit coordinate-function product parsing.
+- Improve math keyboard navigation and sizing.
+
 ## 0.2.1
 
 - Add the responsive Files manager for app-local `.vm` drawings.
