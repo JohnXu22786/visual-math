@@ -692,6 +692,30 @@ void main() {
   });
 
   group('MathDrawingPage - formula input', () {
+    testWidgets('built-in keyboard uses the shared viewport height', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        _buildTestApp(options: const MathWorkspaceOptions(showKeyboard: true)),
+      );
+      await tester.pumpAndSettle();
+      await _chooseFormulaAction(tester, 0, '打开数学键盘');
+
+      final keyboard = tester.getSize(find.byType(MathKeyboard));
+      final viewportHeight = MediaQuery.sizeOf(
+        tester.element(find.byType(MathKeyboard)),
+      ).height;
+      expect(
+        keyboard.height,
+        closeTo(mathKeyboardHeightForViewport(viewportHeight), 1),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('math mode switch is present only while its keyboard is open', (
       tester,
     ) async {

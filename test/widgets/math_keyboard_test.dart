@@ -213,6 +213,152 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('pager remains visible and bounded on one-page categories', (
+    tester,
+  ) async {
+    await _pumpKeyboard(tester, []);
+    final firstPagePrevious = tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byTooltip('上一页'),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(firstPagePrevious.onPressed, isNull);
+    await _selectCategory(tester, '字母');
+
+    expect(find.text('1/1'), findsOneWidget);
+    IconButton pagerButton(String label) => tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byTooltip(label),
+        matching: find.byType(IconButton),
+      ),
+    );
+    final previous = pagerButton('上一页');
+    final next = pagerButton('下一页');
+    expect(previous.onPressed, isNotNull);
+    expect(next.onPressed, isNotNull);
+
+    await tester.tap(find.byTooltip('下一页'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('q'), findsNothing);
+    await tester.tap(find.byTooltip('上一页'));
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    expect(find.byTooltip('q'), findsOneWidget);
+    await _selectCategory(tester, '样式');
+    while (pagerButton('下一页').onPressed != null) {
+      await tester.tap(find.byTooltip('下一页'));
+      await tester.pumpAndSettle();
+    }
+    expect(pagerButton('下一页').onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('pager crosses categories with an animated horizontal swipe', (
+    tester,
+  ) async {
+    await _pumpKeyboard(tester, []);
+    await _selectCategory(tester, '字母');
+
+    await tester.drag(find.byTooltip('q'), const Offset(100, 0));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 60));
+    FractionalTranslation transitionFor(String key) => tester
+        .widgetList<FractionalTranslation>(find.byType(FractionalTranslation))
+        .singleWhere(
+          (transition) =>
+              transition.child is KeyedSubtree &&
+              (transition.child as KeyedSubtree).key == ValueKey(key),
+        );
+    final incoming = transitionFor('常用-1');
+    final outgoing = transitionFor('字母-0');
+    expect(incoming.translation.dx, lessThan(0));
+    expect(outgoing.translation.dx, greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('乘法（点号）'), findsOneWidget);
+    final previous = tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byTooltip('上一页'),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(previous.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('forward page changes animate outgoing and incoming apart', (
+    tester,
+  ) async {
+    await _pumpKeyboard(tester, []);
+    await tester.tap(find.byTooltip('下一页'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+
+    FractionalTranslation transitionFor(String key) => tester
+        .widgetList<FractionalTranslation>(find.byType(FractionalTranslation))
+        .singleWhere(
+          (transition) =>
+              transition.child is KeyedSubtree &&
+              (transition.child as KeyedSubtree).key == ValueKey(key),
+        );
+    final incoming = transitionFor('常用-1');
+    final outgoing = transitionFor('常用-0');
+    expect(incoming.translation.dx, greaterThan(0));
+    expect(outgoing.translation.dx, lessThan(0));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'reselecting a multi-page category animates backward to page one',
+    (tester) async {
+      await _pumpKeyboard(tester, []);
+      await _selectCategory(tester, '希腊字母');
+      await tester.tap(find.byTooltip('下一页'));
+      await tester.pumpAndSettle();
+      expect(find.text('2/2'), findsOneWidget);
+
+      final activeCategory = find.ancestor(
+        of: find.text('希腊字母'),
+        matching: find.byType(ChoiceChip),
+      );
+      await tester.tap(activeCategory);
+      await tester.pump(const Duration(milliseconds: 60));
+
+      expect(find.text('1/2'), findsOneWidget);
+      final incoming = tester
+          .widgetList<FractionalTranslation>(find.byType(FractionalTranslation))
+          .singleWhere(
+            (transition) =>
+                transition.child is KeyedSubtree &&
+                (transition.child as KeyedSubtree).key ==
+                    const ValueKey('希腊字母-0'),
+          );
+      expect(incoming.translation.dx, lessThan(0));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'keyboard host height stays fixed while pages and categories change',
+    (tester) async {
+      await _pumpKeyboard(tester, [], height: 360);
+      final keyboard = find.byType(MathKeyboard);
+      final initialHeight = tester.getSize(keyboard).height;
+
+      await tester.tap(find.byTooltip('下一页'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(keyboard).height, initialHeight);
+      await _selectCategory(tester, '希腊字母');
+      await tester.tap(find.byTooltip('下一页'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(keyboard).height, initialHeight);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('category order is merged, draggable, selected, and persisted', (
     tester,
   ) async {
@@ -900,6 +1046,8 @@ void main() {
         ),
       );
       expect(tester.takeException(), isNull);
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.byTooltip('下一页').hitTestable(), findsOneWidget);
       final right = find.byTooltip('光标右移');
       await tester.scrollUntilVisible(
         find.byTooltip('7'),
@@ -911,6 +1059,7 @@ void main() {
         ),
       );
       await tester.tap(find.byTooltip('7'));
+      expect(find.byTooltip('下一页').hitTestable(), findsOneWidget);
       await tester.ensureVisible(right);
       await tester.tap(right);
       expect(tester.getRect(right), isNotNull);
