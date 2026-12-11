@@ -11,18 +11,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare controlled APK pair
+      - name: Prepare bridge-only APK without internet permission
         run: |
-          echo "6dd7c5ad8c6dbd8d269b015ae3c72b2c154ab0257769388b8ec3700262a90977  pr402-test.apk" | sha256sum -c -
-          echo "5a5fa53cf4f8960d999bf4276e7957518f6ec48b923b205804e1cbceba3da4be  bridge-only-test.apk" | sha256sum -c -
+          echo "9f3dc8a01d3cf222306fa25d36da181dcaff48b40b02b8ca6c88d0e0e3bbdb29  no-internet-test.apk" | sha256sum -c -
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           keytool -genkeypair -keystore /tmp/experiment.keystore -storepass android -keypass android -alias test -dname 'CN=Experiment' -keyalg RSA -validity 2 >/dev/null 2>&1
-          for kind in pr402 bridge-only; do
-            "$bt/zipalign" -f -p 4 "${kind}-test.apk" "/tmp/${kind}-aligned.apk"
-            "$bt/apksigner" sign --ks /tmp/experiment.keystore --ks-pass pass:android --key-pass pass:android --out "/tmp/${kind}.apk" "/tmp/${kind}-aligned.apk"
-            "$bt/apksigner" verify "/tmp/${kind}.apk"
-            "$bt/aapt" dump permissions "/tmp/${kind}.apk" | grep 'android.permission.INTERNET'
-          done
+          "$bt/zipalign" -f -p 4 no-internet-test.apk /tmp/test-aligned.apk
+          "$bt/apksigner" sign --ks /tmp/experiment.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/control.apk /tmp/test-aligned.apk
+          "$bt/apksigner" verify /tmp/control.apk
+          "$bt/aapt" dump permissions /tmp/control.apk | tee /tmp/permissions.txt
+          if grep -q "name='android.permission.INTERNET'" /tmp/permissions.txt; then exit 1; fi
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
