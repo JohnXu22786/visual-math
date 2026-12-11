@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
@@ -272,6 +274,99 @@ void main() {
       }
     },
   );
+
+  test('coordinate factors multiply adjacent parenthesized functions', () {
+    for (final source in [
+      'xcos(u)',
+      'x cos(u)',
+      'x*cos(u)',
+      r'x\cos(u)',
+      r'x\operatorname{cos}(u)',
+    ]) {
+      final formula = MathExpression.fromInput(
+        source,
+        parameterValues: {'u': 0.4},
+      );
+      expect(formula.isValid, isTrue, reason: '$source: ${formula.parseError}');
+      expect(formula.parameters, {'u'}, reason: source);
+      expect(formula.evaluator(3), closeTo(3 * math.cos(0.4), 1e-10));
+    }
+
+    final implicit = MathExpression.fromInput(
+      'xycos(u)+ysin(u)=0',
+      parameterValues: {'u': 0.0},
+    );
+    expect(implicit.isValid, isTrue, reason: implicit.parseError);
+    expect(implicit.parameters, {'u'});
+    expect(implicit.implicitEvaluator!(2, 3), 6);
+    expect(
+      implicit.withParameters({'u': 3.141592653589793 / 2}).implicitEvaluator!(
+        2,
+        3,
+      ),
+      closeTo(3, 1e-10),
+    );
+
+    final inverse = MathExpression.fromInput('xasin(u)+yacos(u)=0');
+    expect(inverse.isValid, isTrue, reason: inverse.parseError);
+    expect(inverse.parameters, {'u'});
+    expect(inverse.implicitEvaluator!(2, 3), closeTo(3.141592653589793, 1e-10));
+
+    final postfix = MathExpression.fromInput(
+      'xcos(u)!',
+      parameterValues: {'u': 0},
+    );
+    expect(postfix.isValid, isTrue, reason: postfix.parseError);
+    expect(postfix.evaluator(2), closeTo(2, 1e-10));
+
+    final namedLookalike = MathExpression.fromInput(
+      'xcos*x',
+      parameterValues: {'xcos': 2},
+    );
+    expect(namedLookalike.isValid, isTrue);
+    expect(namedLookalike.parameters, {'xcos'});
+    expect(namedLookalike.evaluator(3), 6);
+    final standaloneLookalike = MathExpression.fromInput(
+      'xcos',
+      parameterValues: {'xcos': 2},
+    );
+    expect(standaloneLookalike.parameters, {'xcos'});
+    expect(standaloneLookalike.evaluator(3), 2);
+
+    final scientific = MathExpression.fromInput('1e-3xcos(u)');
+    expect(scientific.isValid, isTrue, reason: scientific.parseError);
+    expect(scientific.evaluator(1), closeTo(0.001 * math.cos(1), 1e-12));
+
+    final signedCoefficient = MathExpression.fromInput('-2xcos(u)');
+    expect(
+      signedCoefficient.isValid,
+      isTrue,
+      reason: signedCoefficient.parseError,
+    );
+    expect(signedCoefficient.evaluator(3), closeTo(-6 * math.cos(1), 1e-10));
+
+    final unknown = MathExpression.fromInput('xunknown(u)');
+    expect(unknown.isValid, isFalse);
+    expect(unknown.parseError, contains('插入 *'));
+
+    for (final source in ['x(2)', 'x(x+1)']) {
+      final coordinateProduct = MathExpression.fromInput(source);
+      expect(
+        coordinateProduct.isValid,
+        isTrue,
+        reason: '$source: ${coordinateProduct.parseError}',
+      );
+      expect(coordinateProduct.evaluator(3), source == 'x(2)' ? 6 : 12);
+    }
+
+    final signedTerm = MathExpression.fromInput(
+      'x-2xcos(u)',
+      parameterValues: {'u': 0},
+    );
+    expect(signedTerm.isValid, isTrue, reason: signedTerm.parseError);
+    expect(signedTerm.evaluator(3), -3);
+  });
+
   test('MathLive delimiters, fractions and roots preserve graph meaning', () {
     for (final entry in <String, double>{
       r'f\left(x\right)=\frac{x^{2}+1}{2}': 5,

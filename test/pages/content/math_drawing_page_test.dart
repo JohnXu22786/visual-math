@@ -331,6 +331,37 @@ void main() {
       },
     );
 
+    testWidgets('implicit omitted products plot and follow the u slider', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        _buildTestApp(
+          initialExpression: 'xycos(u)+ysin(u)=0',
+          controller: controller,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+
+      expect(controller.formulas.single.rawExpression, 'xycos(u)+ysin(u)=0');
+      expect(controls(tester).parameters.keys, ['u']);
+      final original = canvas(tester).curvePoints;
+      expect(original, isNotEmpty);
+
+      controls(tester).onChanged(
+        'u',
+        controls(tester).parameters['u']!.withValue(1.5707963267948966),
+      );
+      await tester.pump();
+      final updated = canvas(tester).curvePoints;
+      expect(updated, isNotEmpty);
+      expect(updated, isNot(equals(original)));
+      expect(controls(tester).parameters.keys, ['u']);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       '3D plots use and follow shared parameters without plotting drafts',
       (tester) async {
