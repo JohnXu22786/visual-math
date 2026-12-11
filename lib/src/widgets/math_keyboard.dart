@@ -53,6 +53,10 @@ class MathKeyboard extends StatefulWidget {
   State<MathKeyboard> createState() => _MathKeyboardState();
 }
 
+/// Gives built-in math keyboards one viewport-based host height across pages.
+double mathKeyboardHeightForViewport(double viewportHeight) =>
+    (viewportHeight * 0.42).clamp(0.0, 420.0).toDouble();
+
 class _MathKeyboardState extends State<MathKeyboard> {
   double _keyHeight = 44;
   String _category = '常用';
@@ -62,6 +66,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
   bool _categoryOrderReloading = false;
   StateSetter? _setCategoryOrderDialogState;
   int _page = 0;
+  int _transitionDirection = 1;
   bool _shifted = false;
   final _categoryScrollController = ScrollController();
   final _keyScrollController = ScrollController();
@@ -106,6 +111,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
   }
 
   void _selectCategory(String category) {
+    final currentIndex = _navigationIndex;
+    final firstPageIndex = _navigationPositions.indexOf((
+      category: category,
+      page: 0,
+    ));
+    _transitionDirection = firstPageIndex >= currentIndex ? 1 : -1;
     setState(() {
       _category = category;
       _page = 0;
@@ -272,33 +283,66 @@ class _MathKeyboardState extends State<MathKeyboard> {
     _setCategoryOrderDialogState = null;
   }
 
-  void _changePage(int pageCount, int direction) {
-    if (pageCount < 2) return;
-    setState(() => _page = (_page + direction + pageCount) % pageCount);
+  int _pageCountFor(String category) =>
+      category == '字母' ? 1 : (_groups[category]!.length / 12).ceil();
+
+  List<({String category, int page})> get _navigationPositions => [
+    for (final category in _categoryOrder)
+      for (var page = 0; page < _pageCountFor(category); page++)
+        (category: category, page: page),
+  ];
+
+  int get _navigationIndex =>
+      _navigationPositions.indexOf((category: _category, page: _page));
+
+  bool _canNavigate(int direction) {
+    final index = _navigationIndex;
+    return index + direction >= 0 &&
+        index + direction < _navigationPositions.length;
+  }
+
+  String _nextPositionLabel(int direction) {
+    final next = _navigationPositions[_navigationIndex + direction];
+    return '${_label(next.category)} ${next.page + 1}/${_pageCountFor(next.category)}';
+  }
+
+  void _changePosition(int direction) {
+    final index = _navigationIndex;
+    final positions = _navigationPositions;
+    final nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= positions.length) return;
+    final next = positions[nextIndex];
+    final categoryChanged = next.category != _category;
+    _transitionDirection = direction;
+    setState(() {
+      _category = next.category;
+      _page = next.page;
+    });
     if (_keyScrollController.hasClients) {
       _keyScrollController.jumpTo(0);
     }
+    if (categoryChanged) _ensureCategoryVisible(next.category);
   }
 
   void _updateKeyGridDrag(DragUpdateDetails details) {
     _keyGridDragDistance += details.primaryDelta ?? 0;
   }
 
-  void _endKeyGridDrag(int pageCount) {
+  void _endKeyGridDrag() {
     final distance = _keyGridDragDistance;
     _keyGridDragDistance = 0;
     if (distance.abs() < 40) return;
-    _changePage(pageCount, distance < 0 ? 1 : -1);
+    _changePosition(distance < 0 ? 1 : -1);
   }
 
-  KeyEventResult _handleKeyGridKeyEvent(int pageCount, KeyEvent event) {
+  KeyEventResult _handleKeyGridKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-      _changePage(pageCount, -1);
+      _changePosition(-1);
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-      _changePage(pageCount, 1);
+      _changePosition(1);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -349,11 +393,10 @@ class _MathKeyboardState extends State<MathKeyboard> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isAlphabetCategory = _category == '字母';
     final keys = _category == '希腊字母' && _shifted
         ? _greekUpperKeys
         : _groups[_category]!;
-    final pageCount = isAlphabetCategory ? 1 : (keys.length / 12).ceil();
+    final pageCount = _pageCountFor(_category);
     final keysPerPage = (keys.length / pageCount).ceil();
     return Material(
       color: cs.surfaceContainer,
@@ -551,11 +594,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
                         children: [
                           toolbar,
                           categoryHeading,
-                          _keyArea(keys, pageCount, keysPerPage),
+                          _keyArea(keys, keysPerPage),
                         ],
                       ),
                     ),
                   ),
+                  _pageNavigation(),
                 ],
               );
             }
@@ -568,11 +612,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
                   Flexible(
                     child: SingleChildScrollView(
                       controller: _keyScrollController,
-                      child: _keyArea(keys, pageCount, keysPerPage),
+                      child: _keyArea(keys, keysPerPage),
                     ),
                   )
                 else
-                  _keyArea(keys, pageCount, keysPerPage),
+                  _keyArea(keys, keysPerPage),
+                _pageNavigation(),
               ],
             );
           },
@@ -609,8 +654,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
     return height;
   }
 
-  Widget _keyArea(List<_MathKey> keys, int pageCount, int keysPerPage) {
-    final canSwipePages = pageCount > 1 && _category != '字母';
+  Widget _keyArea(List<_MathKey> keys, int keysPerPage) {
     final keyGrid = Padding(
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
       child: _category == '字母'
@@ -651,40 +695,10 @@ class _MathKeyboardState extends State<MathKeyboard> {
               ],
             ),
     );
-    final isAlphabetCategory = _category == '字母';
-    final currentPage = isAlphabetCategory ? 1 : _page + 1;
-    final pageIndicator = pageCount > 1 || isAlphabetCategory
-        ? IgnorePointer(
-            child: Semantics(
-              label: _label('第 $currentPage 页，共 $pageCount 页'),
-              child: Text('$currentPage/$pageCount'),
-            ),
-          )
-        : null;
-    final pageNavigation = canSwipePages
-        ? Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: _label('上一页'),
-                onPressed: () => _changePage(pageCount, -1),
-                icon: const Icon(Icons.chevron_left),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
-                padding: EdgeInsets.zero,
-              ),
-              pageIndicator!,
-              IconButton(
-                tooltip: _label('下一页'),
-                onPressed: () => _changePage(pageCount, 1),
-                icon: const Icon(Icons.chevron_right),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
-                padding: EdgeInsets.zero,
-              ),
-            ],
-          )
-        : null;
+    final pageCount = _pageCountFor(_category);
+    final currentPage = _category == '字母' ? 1 : _page + 1;
+    final canPrevious = _canNavigate(-1);
+    final canNext = _canNavigate(1);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -692,77 +706,108 @@ class _MathKeyboardState extends State<MathKeyboard> {
           container: true,
           explicitChildNodes: true,
           label: _label('符号键盘'),
-          value: canSwipePages ? '${_page + 1}/$pageCount' : null,
-          increasedValue: canSwipePages
-              ? '${(_page + 1) % pageCount + 1}/$pageCount'
-              : null,
-          decreasedValue: canSwipePages
-              ? '${(_page - 1 + pageCount) % pageCount + 1}/$pageCount'
-              : null,
-          hint: canSwipePages ? _label('使用增减操作切换符号页') : null,
-          onIncrease: canSwipePages ? () => _changePage(pageCount, 1) : null,
-          onDecrease: canSwipePages ? () => _changePage(pageCount, -1) : null,
+          value: '$currentPage/$pageCount',
+          increasedValue: canNext ? _nextPositionLabel(1) : null,
+          decreasedValue: canPrevious ? _nextPositionLabel(-1) : null,
+          hint: _label('使用增减操作切换符号页'),
+          onIncrease: canNext ? () => _changePosition(1) : null,
+          onDecrease: canPrevious ? () => _changePosition(-1) : null,
           child: Focus(
             canRequestFocus: false,
-            onKeyEvent: canSwipePages
-                ? (_, event) => _handleKeyGridKeyEvent(pageCount, event)
-                : null,
+            onKeyEvent: (_, event) => _handleKeyGridKeyEvent(event),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onHorizontalDragStart: canSwipePages
-                  ? (_) => _keyGridDragDistance = 0
-                  : null,
-              onHorizontalDragUpdate: canSwipePages ? _updateKeyGridDrag : null,
-              onHorizontalDragEnd: canSwipePages
-                  ? (_) => _endKeyGridDrag(pageCount)
-                  : null,
-              onHorizontalDragCancel: canSwipePages
-                  ? () => _keyGridDragDistance = 0
-                  : null,
-              child: keyGrid,
+              excludeFromSemantics: true,
+              onHorizontalDragStart: (_) => _keyGridDragDistance = 0,
+              onHorizontalDragUpdate: _updateKeyGridDrag,
+              onHorizontalDragEnd: (_) => _endKeyGridDrag(),
+              onHorizontalDragCancel: () => _keyGridDragDistance = 0,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                transitionBuilder: (child, animation) {
+                  final childKey = child.key;
+                  return AnimatedBuilder(
+                    animation: animation,
+                    child: child,
+                    builder: (context, transitioningChild) {
+                      final isCurrentChild =
+                          childKey == ValueKey('$_category-$_page');
+                      final enteringFrom = isCurrentChild
+                          ? _transitionDirection
+                          : -_transitionDirection;
+                      return FractionalTranslation(
+                        translation: Offset(
+                          (1 - animation.value) * enteringFrom,
+                          0,
+                        ),
+                        child: transitioningChild,
+                      );
+                    },
+                  );
+                },
+                child: KeyedSubtree(
+                  key: ValueKey('$_category-$_page'),
+                  child: keyGrid,
+                ),
+              ),
             ),
           ),
         ),
-        LayoutBuilder(
-          builder: (context, constraints) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_category == '希腊字母')
-                SizedBox(
-                  width: constraints.maxWidth,
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: OverflowBar(
-                      alignment: MainAxisAlignment.start,
-                      spacing: 4,
-                      overflowAlignment: OverflowBarAlignment.start,
-                      overflowDirection: VerticalDirection.down,
-                      children: [
-                        SizedBox(width: 44, child: _shiftKey()),
-                        Text(_label('大小写')),
-                      ],
-                    ),
-                  ),
-                ),
-              SizedBox(
-                width: constraints.maxWidth,
+        if (_category == '希腊字母')
+          LayoutBuilder(
+            builder: (context, constraints) => SizedBox(
+              width: constraints.maxWidth,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6),
                 child: OverflowBar(
-                  alignment: MainAxisAlignment.center,
-                  spacing: 8,
-                  overflowAlignment: OverflowBarAlignment.center,
+                  alignment: MainAxisAlignment.start,
+                  spacing: 4,
+                  overflowAlignment: OverflowBarAlignment.start,
                   overflowDirection: VerticalDirection.down,
                   children: [
-                    if (pageNavigation != null)
-                      pageNavigation
-                    else if (pageIndicator != null)
-                      pageIndicator,
+                    SizedBox(width: 44, child: _shiftKey()),
+                    Text(_label('大小写')),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-        ),
       ],
+    );
+  }
+
+  Widget _pageNavigation() {
+    final pageCount = _pageCountFor(_category);
+    final currentPage = _category == '字母' ? 1 : _page + 1;
+    return SizedBox(
+      height: 44,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(
+            tooltip: _label('上一页'),
+            onPressed: _canNavigate(-1) ? () => _changePosition(-1) : null,
+            icon: const Icon(Icons.chevron_left),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+            padding: EdgeInsets.zero,
+          ),
+          IgnorePointer(
+            child: Semantics(
+              label: _label('第 $currentPage 页，共 $pageCount 页'),
+              child: Text('$currentPage/$pageCount'),
+            ),
+          ),
+          IconButton(
+            tooltip: _label('下一页'),
+            onPressed: _canNavigate(1) ? () => _changePosition(1) : null,
+            icon: const Icon(Icons.chevron_right),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+            padding: EdgeInsets.zero,
+          ),
+        ],
+      ),
     );
   }
 

@@ -3099,15 +3099,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                       ? 0.22
                       : 0.25)
                 : (compact ? 0.32 : 0.4));
-        final keyboardBaseHeight = _keyboardVisible
-            ? availableHeight *
-                  (shortScreen
-                      ? 0.36
-                      : compact
-                      ? 0.48
-                      : 0.52)
+        final keyboardMaxHeight = _keyboardVisible
+            ? mathKeyboardHeightForViewport(MediaQuery.sizeOf(context).height)
             : 0.0;
-        final keyboardMaxHeight = keyboardBaseHeight;
 
         return Column(
           children: [
@@ -3136,11 +3130,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 _activeFormula != null)
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: keyboardMaxHeight),
-                child: _workspaceRegion(
-                  widget.options.keyboardBuilder,
-                  widget.options.showKeyboard
-                      ? _buildKeyboard()
-                      : const SizedBox.shrink(),
+                child: SizedBox(
+                  height: keyboardMaxHeight,
+                  child: _workspaceRegion(
+                    widget.options.keyboardBuilder,
+                    widget.options.showKeyboard
+                        ? _buildKeyboard()
+                        : const SizedBox.shrink(),
+                  ),
                 ),
               ),
             if (_keyboardVisible && _activeFormula != null)
@@ -4632,7 +4629,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
   @override
   Widget build(BuildContext context) {
     final viewportHeight = MediaQuery.sizeOf(context).height;
-    final keyboardHeight = (viewportHeight - 250).clamp(220.0, 420.0);
+    final keyboardHeight = mathKeyboardHeightForViewport(viewportHeight);
     return Dialog(
       child: SizedBox(
         width: 560,
