@@ -1920,6 +1920,10 @@ class MathExpression {
 
     // Layout-only commands must not silently turn into parameter curves.
     result = result.replaceAll(RegExp(r'\\[,;:! ]'), '');
+    // An omitted product can join coordinate factors to a function token in
+    // editor output (for example, `xy\cos(u)`). Restore the token boundary
+    // before postfix parsing so `xy\cos(u)!` binds the factorial to cos(u).
+    result = _separateCoordinateFunctionTokens(result);
     // Percent is postfix division by 100; bare % remains binary remainder.
     result = _replacePostfix(result);
     if (result.contains(r'\') || result.contains('|')) {
@@ -1927,6 +1931,31 @@ class MathExpression {
     }
 
     return result;
+  }
+
+  /// Split a run of coordinate names from a built-in function immediately
+  /// followed by its argument group, as in `xcos(u)` or `xyasin(u)`.
+  ///
+  /// The function must be a complete known name. This leaves standalone
+  /// identifiers such as `xcos`, longer parameter names, and scientific
+  /// notation untouched, and gives full function names such as `asin`
+  /// priority over any shorter suffix.
+  static String _separateCoordinateFunctionTokens(String source) {
+    final functions = _knownFunctions.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final alternatives = functions.map(RegExp.escape).join('|');
+    final pattern = RegExp('(?<![a-zA-Z_])([xy]+)($alternatives)(?=\\s*\\()');
+    return source.replaceAllMapped(pattern, (match) {
+      if (match.start > 0 &&
+          RegExp(r'[0-9]').hasMatch(source[match.start - 1]) &&
+          !RegExp(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
+              .hasMatch(source.substring(0, match.start))) {
+        return match[0]!;
+      }
+      final coordinates = match[1]!;
+      final function = match[2]!;
+      return '${coordinates.split('').join('*')}*$function';
+    });
   }
 
   /// Convert postfix operations on a whole atom, including grouped powers.
@@ -2009,6 +2038,14 @@ class MathExpression {
     bool number(String token) => double.tryParse(token) != null;
     for (var i = 0; i < tokens.length; i++) {
       final token = tokens[i];
+      if (identifier(token) &&
+          i + 1 < tokens.length &&
+          tokens[i + 1] == '(' &&
+          !_knownFunctions.contains(token) &&
+          token.length > 1 &&
+          RegExp(r'^[xy]').hasMatch(token)) {
+        throw FormatException('无法识别函数 $token；如果原意是乘法，请在坐标与函数或参数之间插入 *');
+      }
       if (i > 0) {
         final previous = tokens[i - 1];
         if (_knownFunctions.contains(previous) && token != '(') {
