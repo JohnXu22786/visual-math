@@ -218,6 +218,145 @@ void main() {
   );
 
   test(
+    'copied Unicode operators and pi preserve numeric and plotted values',
+    () {
+      const pasted = '2×x − 1·x + 6÷3 + π';
+      const supported = '2*x - 1*x + 6/3 + pi';
+      final shorthand = MathExpression.fromInput(pasted);
+      final explicit = MathExpression.fromInput(supported);
+
+      expect(shorthand.isValid, isTrue, reason: shorthand.parseError);
+      expect(explicit.isValid, isTrue, reason: explicit.parseError);
+      for (final x in [-3.0, 0.0, 2.5]) {
+        expect(shorthand.evaluator(x), closeTo(explicit.evaluator(x), 1e-10));
+      }
+      final shorthandPlot = shorthand.samplePoints(
+        xMin: -2,
+        xMax: 2,
+        numPoints: 9,
+      );
+      final explicitPlot = explicit.samplePoints(
+        xMin: -2,
+        xMax: 2,
+        numPoints: 9,
+      );
+      expect(shorthandPlot.length, explicitPlot.length);
+      for (var index = 0; index < shorthandPlot.length; index++) {
+        expect(
+          shorthandPlot[index]['x'],
+          closeTo(explicitPlot[index]['x']!, 1e-10),
+        );
+        expect(
+          shorthandPlot[index]['y'],
+          closeTo(explicitPlot[index]['y']!, 1e-10),
+        );
+      }
+    },
+  );
+
+  test('Unicode grouped roots and paired bars match supported functions', () {
+    for (final entry in <String, String>{
+      '√(x)+|x|': 'sqrt(x)+abs(x)',
+      '√(x+1)+|x−2|': 'sqrt(x+1)+abs(x-2)',
+    }.entries) {
+      final shorthand = MathExpression.fromInput(entry.key);
+      final explicit = MathExpression.fromInput(entry.value);
+      expect(shorthand.isValid, isTrue, reason: shorthand.parseError);
+      expect(explicit.isValid, isTrue, reason: explicit.parseError);
+      for (final x in [0.0, 1.0, 3.0]) {
+        expect(
+          shorthand.evaluator(x),
+          closeTo(explicit.evaluator(x), 1e-10),
+          reason: entry.key,
+        );
+      }
+      final shorthandPlot = shorthand.samplePoints(
+        xMin: 0,
+        xMax: 4,
+        numPoints: 9,
+      );
+      final explicitPlot = explicit.samplePoints(
+        xMin: 0,
+        xMax: 4,
+        numPoints: 9,
+      );
+      expect(shorthandPlot.length, explicitPlot.length, reason: entry.key);
+      for (var index = 0; index < shorthandPlot.length; index++) {
+        expect(
+          shorthandPlot[index]['y'],
+          closeTo(explicitPlot[index]['y']!, 1e-10),
+          reason: entry.key,
+        );
+      }
+    }
+  });
+
+  test(
+    'bounded trig shorthand matches explicit parentheses and editor LaTeX',
+    () {
+      const pairs = <(String, String)>{
+        ('sin x', 'sin(x)'),
+        ('sin^2(x)', 'sin(x)^2'),
+        (r'\sin x', 'sin(x)'),
+        (r'\sin^2\left(x\right)', 'sin(x)^2'),
+        (r'\sin^{2}\left(x\right)', 'sin(x)^2'),
+      };
+      for (final (source, equivalent) in pairs) {
+        final shorthand = MathExpression.fromInput(source);
+        final explicit = MathExpression.fromInput(equivalent);
+        expect(
+          shorthand.isValid,
+          isTrue,
+          reason: '$source: ${shorthand.parseError}',
+        );
+        expect(explicit.isValid, isTrue, reason: equivalent);
+        for (final x in [-2.0, 0.0, 1.25]) {
+          expect(
+            shorthand.evaluator(x),
+            closeTo(explicit.evaluator(x), 1e-10),
+            reason: source,
+          );
+        }
+        final shorthandPlot = shorthand.samplePoints(
+          xMin: -2,
+          xMax: 2,
+          numPoints: 9,
+        );
+        final explicitPlot = explicit.samplePoints(
+          xMin: -2,
+          xMax: 2,
+          numPoints: 9,
+        );
+        expect(shorthandPlot.length, explicitPlot.length, reason: source);
+        for (var index = 0; index < shorthandPlot.length; index++) {
+          expect(
+            shorthandPlot[index]['y'],
+            closeTo(explicitPlot[index]['y']!, 1e-10),
+            reason: source,
+          );
+        }
+      }
+    },
+  );
+
+  test('ambiguous trig shorthand and unfinished delimiters stay unplotted', () {
+    for (final source in [
+      'sin 2x',
+      'sin x^2',
+      '√(x',
+      '|x',
+      'sin',
+      'sin(x',
+      r'\left|x',
+    ]) {
+      final expression = MathExpression.fromInput(source);
+      expect(expression.isValid, isFalse, reason: source);
+      expect(expression.parseError, contains('括号'), reason: source);
+      expect(expression.samplePoints(), isEmpty, reason: source);
+    }
+  });
+
+  test(
     'Greek and subscript parameters work in explicit and implicit formulas',
     () {
       final explicit = MathExpression.fromInput(

@@ -1626,6 +1626,8 @@ class MathExpression {
     // Step 2: Remaining braces → parentheses (for ^{...} superscript, etc.)
     result = result.replaceAll('{', '(').replaceAll('}', ')');
 
+    result = _normalizeCommonInputShorthand(result);
+
     // Preserve token boundaries: "\\alpha x" is alpha*x, not alphax.
     result = _addImplicitMultiplication(result);
     // Reject unsupported punctuation rather than silently dropping it.
@@ -1790,7 +1792,14 @@ class MathExpression {
     if (RegExp(r'\\(?:pm|mp)\b|!!|!=').hasMatch(expr)) {
       throw const FormatException('此符号未定义单条曲线，请分别输入完整表达式');
     }
-    var result = expr.replaceAllMapped(
+    var result = expr
+        .replaceAll('−', '-')
+        .replaceAll('×', '*')
+        .replaceAll('·', '*')
+        .replaceAll('÷', '/')
+        .replaceAll('π', ' pi ');
+    result = _normalizeUnicodeRadicalsAndBars(result);
+    result = result.replaceAllMapped(
       RegExp(r'\\mathrm\{([a-zA-Z](?:\w|\\_)*)\}_\{(\w+)\}'),
       (match) => ' ${match[1]!.replaceAll(r'\_', '_')}_${match[2]} ',
     );
@@ -1827,9 +1836,13 @@ class MathExpression {
     // Paired bars are an absolute-value structure, rather than variable names.
     while (result.contains(r'\left|')) {
       final end = result.indexOf(r'\right|');
-      if (end < 0) throw const FormatException('绝对值未完成');
+      if (end < 0) {
+        throw const FormatException(r'绝对值括号未完成；请补成 \left|x\right| 或 abs(x)');
+      }
       final start = result.lastIndexOf(r'\left|', end);
-      if (start < 0) throw const FormatException('绝对值未完成');
+      if (start < 0) {
+        throw const FormatException(r'绝对值括号未配对；请补成 \left|x\right| 或 abs(x)');
+      }
       final content = result.substring(start + 6, end);
       result = result.replaceRange(start, end + 7, 'abs($content)');
     }
@@ -1931,6 +1944,148 @@ class MathExpression {
     }
 
     return result;
+  }
+
+  /// Normalize familiar plain-text shorthand after LaTeX has become plain
+  /// function notation, while refusing forms whose argument boundary is unclear.
+  static String _normalizeCommonInputShorthand(String source) {
+    var result = source;
+
+    // Handle powered trig notation only with a grouped argument: sin^2(x)
+    // becomes (sin(x))^2. Powers on trig calls preserve the existing parser
+    // precedence and are limited to positive integers.
+    const trigFunctions = [
+      'sin',
+      'cos',
+      'tan',
+      'cot',
+      'sec',
+      'csc',
+      'sinh',
+      'cosh',
+      'tanh',
+      'coth',
+      'sech',
+      'csch',
+    ];
+    final trigAlternation = trigFunctions.join('|');
+    final powered = RegExp(
+      '\\b($trigAlternation)\\s*\\^\\s*(?:\\(\\s*(\\d+)\\s*\\)|(\\d+))\\s*\\(',
+    );
+    while (true) {
+      final match = powered.firstMatch(result);
+      if (match == null) break;
+      final power = int.tryParse(match[2] ?? match[3]!);
+      if (power == null || power < 1) {
+        throw const FormatException('三角函数的幂请用正整数，例如 sin^2(x)');
+      }
+      final open = result.indexOf('(', match.start + match[0]!.length - 1);
+      final close = _matchingParen(result, open);
+      if (close == null) {
+        throw const FormatException('函数参数未完成；请补全括号，例如 sin^2(x)');
+      }
+      final argument = result.substring(open + 1, close);
+      final function = match[1]!;
+      result = result.replaceRange(
+        match.start,
+        close + 1,
+        '($function($argument))^$power',
+      );
+    }
+
+    // An unparenthesized trig argument is clear only when it is a single atom.
+    // `sin 2x` and `sin x^2` deliberately require the user to choose grouping.
+    final shorthand = RegExp(
+      r'\b(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|coth|sech|csch)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+|[a-zA-Z_]\w*))(?=$|[+\-*/%=,)])',
+    );
+    result = result.replaceAllMapped(
+      shorthand,
+      (match) => '${match[1]}(${match[2]})',
+    );
+    final ambiguous = RegExp(
+      r'\b(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|coth|sech|csch)\s+(?!\()',
+    );
+    if (ambiguous.hasMatch(result)) {
+      throw const FormatException('函数参数边界不明确；请加括号，例如 sin(2*x) 或 sin(x^2)');
+    }
+    final unfinishedFunction = RegExp(
+      r'\b(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|coth|sech|csch)\s*$',
+    );
+    if (unfinishedFunction.hasMatch(result)) {
+      throw const FormatException('函数参数未完成；请加括号，例如 sin(x)');
+    }
+    var parenthesisDepth = 0;
+    for (final char in result.split('')) {
+      if (char == '(') parenthesisDepth++;
+      if (char == ')') parenthesisDepth--;
+      if (parenthesisDepth < 0) {
+        throw const FormatException('括号未配对；请补全括号，例如 sin(x)');
+      }
+    }
+    if (parenthesisDepth != 0) {
+      throw const FormatException('括号未完成；请补全括号，例如 sin(x)');
+    }
+    return result;
+  }
+
+  static String _normalizeUnicodeRadicalsAndBars(String source) {
+    var result = source;
+    var rootStart = result.indexOf('√');
+    while (rootStart >= 0) {
+      final afterRoot = rootStart + 1;
+      var groupStart = afterRoot;
+      while (groupStart < result.length && result[groupStart] == ' ') {
+        groupStart++;
+      }
+      if (groupStart >= result.length || result[groupStart] != '(') {
+        throw const FormatException('根式请写完整括号，例如 √(x+1)');
+      }
+      if (_matchingParen(result, groupStart) == null) {
+        throw const FormatException('根式括号未完成；例如 √(x+1)');
+      }
+      result = result.replaceRange(rootStart, afterRoot, 'sqrt');
+      rootStart = result.indexOf('√', rootStart + 4);
+    }
+
+    while (true) {
+      final start = _nextPlainAbsoluteBar(result, 0);
+      if (start == null) break;
+      final end = _nextPlainAbsoluteBar(result, start + 1);
+      if (end == null) {
+        throw const FormatException('绝对值括号未完成；请补成 |x| 或 abs(x)');
+      }
+      final content = result.substring(start + 1, end);
+      if (content.trim().isEmpty) {
+        throw const FormatException('绝对值请成对输入，例如 |x|');
+      }
+      result = result.replaceRange(start, end + 1, 'abs($content)');
+    }
+    return result;
+  }
+
+  static int? _nextPlainAbsoluteBar(String source, int from) {
+    for (var index = from; index < source.length; index++) {
+      if (source[index] != '|') continue;
+      if (index >= r'\left'.length &&
+          source.substring(index - r'\left'.length, index) == r'\left') {
+        continue;
+      }
+      if (index >= r'\right'.length &&
+          source.substring(index - r'\right'.length, index) == r'\right') {
+        continue;
+      }
+      return index;
+    }
+    return null;
+  }
+
+  static int? _matchingParen(String source, int open) {
+    var depth = 0;
+    for (var index = open; index < source.length; index++) {
+      if (source[index] == '(') depth++;
+      if (source[index] == ')' && --depth == 0) return index;
+    }
+    return null;
   }
 
   /// Split a run of coordinate names from a built-in function immediately
