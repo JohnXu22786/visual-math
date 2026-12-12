@@ -7,6 +7,7 @@ import 'package:visual_math/visual_math.dart';
 
 import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
+import 'update_dialog.dart';
 
 part 'drawing_file_manager.dart';
 part 'drawing_bar.dart';
@@ -19,6 +20,7 @@ class VisualMathExampleApp extends StatefulWidget {
     super.key,
     this.documentStorage = const MathDrawingStorage(),
     this.startupAudit,
+    this.releaseFetcher,
   });
 
   final MathDrawingStorage documentStorage;
@@ -26,6 +28,7 @@ class VisualMathExampleApp extends StatefulWidget {
     void Function(MathDrawingStoreAuditProgress progress) onProgress,
   )?
   startupAudit;
+  final Future<GithubReleaseInfo> Function()? releaseFetcher;
 
   @override
   State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
@@ -170,6 +173,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
                   _startup.state.audit,
                   _isEnglish,
                 ),
+                releaseFetcher: widget.releaseFetcher,
               )
             : VisualMathStartupPage(
                 key: const ValueKey('startup-page'),
@@ -268,6 +272,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    this.releaseFetcher,
     this.warningSummary,
   });
 
@@ -278,6 +283,7 @@ class _VisualMathShell extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<bool> onLanguageChanged;
   final ValueChanged<bool> onMathematicalModeChanged;
+  final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final String? warningSummary;
 
   @override
@@ -420,6 +426,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onThemeModeChanged: widget.onThemeModeChanged,
         onLanguageChanged: widget.onLanguageChanged,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        releaseFetcher: widget.releaseFetcher,
       ),
     ];
     final content = IndexedStack(index: _selectedIndex, children: pages);

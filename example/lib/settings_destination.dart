@@ -10,6 +10,7 @@ class _SettingsDestination extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    this.releaseFetcher,
   });
 
   final MathDrawingStorage documentStorage;
@@ -20,6 +21,7 @@ class _SettingsDestination extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<bool> onLanguageChanged;
   final ValueChanged<bool> onMathematicalModeChanged;
+  final Future<GithubReleaseInfo> Function()? releaseFetcher;
 
   @override
   State<_SettingsDestination> createState() => _SettingsDestinationState();
@@ -34,6 +36,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   void initState() {
     super.initState();
     _refreshMathematicalMode();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkForUpdates(silent: true);
+    });
   }
 
   @override
@@ -365,22 +370,27 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     ),
   );
 
-  Future<void> _checkForUpdates() async {
+  Future<void> _checkForUpdates({bool silent = false}) async {
+    if (_checkingForUpdates) return;
     setState(() => _checkingForUpdates = true);
     try {
-      final release = await fetchLatestRelease();
+      final release = await (widget.releaseFetcher ?? fetchLatestRelease)();
       if (!mounted) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
-        await _showUpdateDialog(release);
-      } else {
+        final skipped = silent && await _isVersionSkipped(release.version);
+        if (!mounted) return;
+        if (!skipped) {
+          await _showUpdateDialog(release);
+        }
+      } else if (!silent) {
         _showMessage(
           widget.isEnglish ? 'You are using the latest version.' : '当前已是最新版本。',
         );
       }
     } catch (error) {
       debugPrint('Visual Math update check failed: $error');
-      if (mounted) {
+      if (mounted && !silent) {
         _showMessage(
           widget.isEnglish
               ? 'Could not check for updates. Please try again later.'
@@ -392,49 +402,22 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     }
   }
 
+  Future<bool> _isVersionSkipped(String version) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      return preferences.getString('visual_math_skipped_update_version') ==
+          version;
+    } on Object catch (error) {
+      debugPrint('Visual Math skipped-version preference unavailable: $error');
+      return false;
+    }
+  }
+
   Future<void> _showUpdateDialog(GithubReleaseInfo release) async {
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(widget.isEnglish ? 'Update available' : '发现新版本'),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                widget.isEnglish
-                    ? 'Visual Math v${release.version} is available.'
-                    : 'Visual Math v${release.version} 已发布。',
-              ),
-              if (release.notes.trim().isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(release.notes.trim()),
-              ],
-              const SizedBox(height: 12),
-              Text(
-                widget.isEnglish
-                    ? 'Open the release page to review the package update.'
-                    : '请前往发布页面查看并更新 Visual Math 软件包。',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(widget.isEnglish ? 'Later' : '稍后'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              _openUrl(release.url);
-            },
-            icon: const Icon(Icons.open_in_new),
-            label: Text(widget.isEnglish ? 'View release' : '查看发布'),
-          ),
-        ],
-      ),
+      builder: (_) =>
+          UpdateDialog(release: release, isEnglish: widget.isEnglish),
     );
   }
 
