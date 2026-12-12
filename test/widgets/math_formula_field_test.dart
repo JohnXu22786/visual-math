@@ -118,6 +118,48 @@ void main() {
     },
   );
 
+  testWidgets('fallback formula is vertically centered in its input row', (
+    tester,
+  ) async {
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: MathFormulaField(
+              key: key,
+              controller: source,
+              showWebView: false,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: '公式 1',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final fieldCenter = tester.getCenter(find.byKey(key));
+    final formulaCenter = tester.getCenter(find.byType(Math));
+    expect(formulaCenter.dy, closeTo(fieldCenter.dy, 1));
+    expect(
+      formulaCenter.dx,
+      closeTo(tester.getCenter(find.byType(SingleChildScrollView)).dx, 1),
+    );
+
+    source.text = List.filled(30, r'\frac{x}{2}').join('+');
+    await tester.pump();
+    final scrollable = tester.state<ScrollableState>(find.byType(Scrollable));
+    expect(scrollable.position.maxScrollExtent, greaterThan(0));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
   testWidgets('missing native creation times out and ignores a late callback', (
     tester,
   ) async {

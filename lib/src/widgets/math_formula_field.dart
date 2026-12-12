@@ -1474,32 +1474,51 @@ class MathFormulaFieldState extends State<MathFormulaField>
                             behavior: HitTestBehavior.opaque,
                             onTap: activate,
                             child: _failure == null
-                                ? ScrollConfiguration(
-                                    behavior: ScrollConfiguration.of(context)
-                                        .copyWith(
-                                          dragDevices: {
-                                            PointerDeviceKind.touch,
-                                            PointerDeviceKind.mouse,
-                                            PointerDeviceKind.trackpad,
-                                          },
-                                        ),
-                                    child: SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(8),
-                                        child: Math.tex(
-                                          widget.controller.text.isEmpty
-                                              ? r'\square'
-                                              : widget.controller.text,
-                                          textStyle: TextStyle(
-                                            fontSize: 18,
-                                            color: cs.onSurface,
+                                ? LayoutBuilder(
+                                    builder: (context, constraints) =>
+                                        ScrollConfiguration(
+                                          behavior:
+                                              ScrollConfiguration.of(
+                                                context,
+                                              ).copyWith(
+                                                dragDevices: {
+                                                  PointerDeviceKind.touch,
+                                                  PointerDeviceKind.mouse,
+                                                  PointerDeviceKind.trackpad,
+                                                },
+                                              ),
+                                          child: SingleChildScrollView(
+                                            scrollDirection: Axis.horizontal,
+                                            child: ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                minWidth: constraints.maxWidth,
+                                              ),
+                                              child: Center(
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(
+                                                    8,
+                                                  ),
+                                                  child: Math.tex(
+                                                    widget
+                                                            .controller
+                                                            .text
+                                                            .isEmpty
+                                                        ? r'\square'
+                                                        : widget
+                                                              .controller
+                                                              .text,
+                                                    textStyle: TextStyle(
+                                                      fontSize: 18,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                    onErrorFallback: (_) =>
+                                                        Text(widget.label),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ),
-                                          onErrorFallback: (_) =>
-                                              Text(widget.label),
                                         ),
-                                      ),
-                                    ),
                                   )
                                 : Center(
                                     child:
