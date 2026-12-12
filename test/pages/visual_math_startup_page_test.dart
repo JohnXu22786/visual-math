@@ -6,6 +6,7 @@ void main() {
   for (final size in const [
     Size(430, 932),
     Size(932, 430),
+    Size(470, 400),
     Size(800, 1280),
     Size(1280, 800),
   ]) {
@@ -45,6 +46,10 @@ void main() {
       );
       if (size.width > size.height) {
         expect(artwork.center.dx, lessThan(panel.center.dx));
+        expect(
+          tester.getBottomLeft(find.byType(LinearProgressIndicator)).dy,
+          lessThanOrEqualTo(size.height),
+        );
       } else {
         expect(artwork.bottom, lessThanOrEqualTo(panel.top));
       }
