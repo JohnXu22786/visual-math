@@ -879,3 +879,42 @@ test('legacy functions and constants retain their structures after editing', asy
     }
   } finally { dom.window.close(); }
 });
+
+test('programmatic focus does not reactivate a stale row', async () => {
+  const messages = [];
+  const {w, dom, field, bridge} = await editor({
+    initialBridge: {callHandler: (_, message) => messages.push(message.type)},
+  });
+  try {
+    bridge.setSource('xy', 1);
+    field.position = 1;
+    field.focus = () => field.dispatchEvent(new w.FocusEvent('focus'));
+    bridge.activate();
+    assert.equal(messages.includes('focus'), false);
+    bridge.blur();
+    assert.equal(field.position, 1);
+    bridge.command('insert', '+');
+    assert.equal(messages.includes('focus'), false);
+    bridge.blur();
+    field.focus();
+    assert.equal(messages.includes('focus'), true);
+  } finally { dom.window.close(); }
+});
+
+test('dismissal during deferred MathLive focus blurs the keyboard sink', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('xy', 1);
+    let pending = true;
+    field.hasFocus = () => pending;
+    field.focus = () => {};
+    let sinkReady = false;
+    field.blur = () => { if (sinkReady) pending = false; };
+    bridge.activate();
+    bridge.blur();
+    sinkReady = true;
+    field.dispatchEvent(new w.FocusEvent('focus'));
+    await Promise.resolve();
+    assert.equal(pending, false);
+  } finally { dom.window.close(); }
+});

@@ -134,6 +134,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeView, ViewMode.mode3D);
   });
+  testWidgets('returning to a formula blurs the newest retained editor', (
+    tester,
+  ) async {
+    final platform = await _delayedEditors(tester, rows: 3);
+    final first = platform.activeEditors.first.controller;
+    final newest = platform.activeEditors.last.controller;
+    final blurred = <String>[];
+    first.beforeBlurSnapshot = (_) => blurred.add('first');
+    newest.beforeBlurSnapshot = (_) => blurred.add('newest');
+    newest.emit({'type': 'focus', 'revision': 0});
+    await tester.pump();
+    first.emit({'type': 'tap', 'revision': 0});
+    first.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(blurred, ['newest']);
+    // A rapid switch back can arrive before the queued blur runs.
+    newest.emit({'type': 'tap', 'revision': 0});
+    first.emit({'type': 'tap', 'revision': 0});
+    await tester.pumpAndSettle();
+    expect(blurred, ['newest', 'newest']);
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    tester
+        .state<MathDrawingPageState>(find.byType(MathDrawingPage))
+        .dismissKeyboard();
+    await tester.pumpAndSettle();
+    expect(blurred, ['newest', 'newest', 'first']);
+    expect(find.byType(MathKeyboard), findsNothing);
+  });
+
+  testWidgets('a tap supersedes an added row before layout', (tester) async {
+    final platform = await _delayedEditors(tester, rows: 1);
+    tester
+        .state<MathDrawingPageState>(find.byType(MathDrawingPage))
+        .addAndFocusFormula();
+    platform.activeEditors.first.controller.emit({
+      'type': 'tap',
+      'revision': 0,
+    });
+    await tester.pump();
+    await tester.pump();
+    final row = platform.editors.last;
+    final bridge = row.controllerFromPlatform<InAppWebViewController>(
+      row.controller,
+    );
+    row.params.onWebViewCreated!(bridge);
+    _completeEditorLoad(row, bridge);
+    await tester.pumpAndSettle();
+    expect(row.controller.activationCount, 0);
+    expect(find.byType(MathKeyboard), findsOneWidget);
+  });
+
   testWidgets('leaving before layout cancels pending formula activation', (
     tester,
   ) async {
@@ -3591,6 +3642,103 @@ void editorInteractionTests() {
     );
   }
 
+  testWidgets('a delayed cut loses its target across row and mode changes', (
+    tester,
+  ) async {
+    final clipboard = Completer<void>();
+    late MathWorkspaceRegionActions actions;
+    final copies = <String>[];
+    final (_, first) = await _pushNativeWorkspace(
+      tester,
+      clipboardWriter: (text) {
+        copies.add(text);
+        return clipboard.future;
+      },
+      formulaEditorBuilder: (_, content, regionActions) {
+        actions = regionActions;
+        return content;
+      },
+      formulas: const [
+        FormulaEntry(rawExpression: 'x^2'),
+        FormulaEntry(rawExpression: 'x'),
+      ],
+    );
+    first.cutSelectionCapture = '{"latex":"x","selection":"[[0,1]]"}';
+    first.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    tester
+        .widget<MathKeyboard>(find.byType(MathKeyboard))
+        .onCommand('clipboard', 'cut');
+    await tester.pumpAndSettle();
+    expect(copies, ['x']);
+    actions.activateFormula(1);
+    await tester.pumpAndSettle();
+    actions.dismissKeyboard();
+    await tester.pumpAndSettle();
+    await _switchToSourceMode(tester);
+    clipboard.complete();
+    await tester.pumpAndSettle();
+    expect(first.cutDispatchCount, 0);
+  });
+
+  testWidgets('a command during source switch cannot leave a second caret', (
+    tester,
+  ) async {
+    final (_, first) = await _pushNativeWorkspace(
+      tester,
+      formulas: const [
+        FormulaEntry(rawExpression: 'x^2'),
+        FormulaEntry(rawExpression: 'x'),
+      ],
+    );
+    first.emit({'type': 'focus', 'revision': 0});
+    await tester.pumpAndSettle();
+    final blur = Completer<Map<String, Object>>();
+    first.nextBlur = blur.future;
+    await _switchToSourceMode(tester);
+    tester
+        .widget<MathKeyboard>(find.byType(MathKeyboard))
+        .onCommand('insert', 'x');
+    await tester.pump();
+    blur.complete({'revision': 0, 'edited': false});
+    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 1, '打开数学键盘');
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    expect(first.commandFocused, isFalse);
+  });
+
+  for (final sourceMode in [false, true]) {
+    testWidgets(
+      'a late paste cannot refocus a closed keypad (source mode: $sourceMode)',
+      (tester) async {
+        final clipboard = Completer<String?>();
+        final (_, editor) = await _pushNativeWorkspace(
+          tester,
+          clipboardReader: () => clipboard.future,
+        );
+        editor.emit({'type': 'focus', 'revision': 0});
+        await tester.pumpAndSettle();
+        tester
+            .widget<MathKeyboard>(find.byType(MathKeyboard))
+            .onCommand('clipboard', 'paste');
+        await tester.pumpAndSettle();
+        if (sourceMode) {
+          await _switchToSourceMode(tester);
+        } else {
+          tester
+              .state<MathDrawingPageState>(find.byType(MathDrawingPage))
+              .dismissKeyboard();
+        }
+        await tester.pumpAndSettle();
+        clipboard.complete('+123');
+        await tester.pumpAndSettle();
+        expect(editor.nativeSnapshot?['latex'], isNot('x^2+123'));
+        expect(find.byType(MathKeyboard), findsNothing);
+      },
+    );
+  }
+
   for (final clipboardFirst in [false, true]) {
     testWidgets('Open drops a pending keypad paste targeting an inactive row '
         '(clipboard resolved first: $clipboardFirst)', (tester) async {
@@ -5800,6 +5948,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
   int resumeFailures = 0;
   bool resumeReturnsNull = false;
   int snapshotCount = 0;
+  bool commandFocused = false;
   int activationCount = 0;
   int sourceImportCount = 0;
   String? lastSourceImport;
@@ -5871,6 +6020,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
     }
     if (source.contains('stroomMath.hasOpenPause(')) return inputPaused;
     if (source.contains('stroomMath.blur(')) {
+      commandFocused = false;
       beforeBlurSnapshot?.call(
         source.contains('stroomMath.blur(true)') ? 'open-blur' : 'blur',
       );
@@ -5914,6 +6064,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
       return nativeSnapshot ?? {'revision': 0, 'edited': false};
     }
     if (source.contains('stroomMath.command(')) {
+      commandFocused = true;
       final result = nextCommand;
       nextCommand = null;
       return result;

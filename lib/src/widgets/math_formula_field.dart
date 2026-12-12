@@ -228,6 +228,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   @override
   void didUpdateWidget(MathFormulaField oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.mathematical && widget.mathematical) _sourceFocus.unfocus();
     if (oldWidget.showWebView != widget.showWebView) {
       _webGeneration++;
       _initializing = false;
@@ -1383,8 +1384,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
     });
   }
 
-  Future<void> dismiss() => _enqueue(() async {
-    if (_ready)
+  Future<void> dismiss({bool Function()? isCurrent}) => _enqueue(() async {
+    if (_ready && isCurrent?.call() != false)
       await _evaluateQueuedJavascript(source: 'window.stroomMath.blur()');
   });
 
@@ -1400,12 +1401,18 @@ class MathFormulaFieldState extends State<MathFormulaField>
       await activate();
       return;
     }
-    final blurred = await blurAndFlush();
+    final blur = blurAndFlush();
+    final throughBlur = _lastQueuedOperation;
+    final blurred = await blur;
     if (!isCurrentEditor()) return;
+    // A keypad command queued while waiting for the snapshot can refocus
+    // MathLive. Put a final blur behind it before hiding this editor.
+    if (_lastQueuedOperation != throughBlur) unawaited(dismiss());
     widget.onModeChanged(false);
     if (blurred) widget.onNativeBlur?.call();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (isCurrentEditor()) _sourceFocus.requestFocus();
+      if (isCurrentEditor() && !widget.mathematical)
+        _sourceFocus.requestFocus();
     });
   }
 
