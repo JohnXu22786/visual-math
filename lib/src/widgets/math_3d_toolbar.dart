@@ -242,8 +242,9 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
             ),
           ),
           if (widget.activeTool == ConstructionTool.regularPolygon)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(label('边数：')),
                 DropdownButton<int>(

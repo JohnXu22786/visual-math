@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Viewport;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
@@ -10,13 +13,19 @@ class MemoryDrawings extends MathDrawingStorage
     implements MathDrawingFileManagement {
   final items = <String, MathDrawingDocument>{};
   bool failSaving = false;
+  Completer<void>? renameGate;
+  Completer<void>? loadGate;
+  Completer<void>? deleteGate;
   Object saveError = StateError('Storage unavailable');
 
   @override
   Future<List<String>> listNames() async => items.keys.toList();
 
   @override
-  Future<MathDrawingDocument?> load(String name) async => items[name];
+  Future<MathDrawingDocument?> load(String name) async {
+    await loadGate?.future;
+    return items[name];
+  }
 
   @override
   Future<void> save(
@@ -32,6 +41,7 @@ class MemoryDrawings extends MathDrawingStorage
 
   @override
   Future<void> delete(String name) async {
+    await deleteGate?.future;
     items.remove(name);
   }
 
@@ -50,6 +60,7 @@ class MemoryDrawings extends MathDrawingStorage
 
   @override
   Future<bool> rename(String name, String newName) async {
+    await renameGate?.future;
     if (!await copy(name, newName)) return false;
     items.remove(name);
     return true;
@@ -93,6 +104,506 @@ void setScreen(WidgetTester tester, Size size) {
 }
 
 void main() {
+  testWidgets(
+    'startup warning leaves room for view switching and source focus',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': 'en',
+        'math_drawing_mathematical_input': false,
+      });
+      setScreen(tester, const Size(240, 360));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(
+        VisualMathExampleApp(
+          documentStorage: MemoryDrawings(),
+          startupAudit: (_) async => const MathDrawingStoreAudit(
+            documents: [DrawingDocumentAudit(name: 'Broken', isValid: false)],
+            findings: [],
+          ),
+        ),
+      );
+      await pumpStartupToWorkspace(tester);
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MathCanvas3D).hitTestable(), findsOneWidget);
+      expect(find.byIcon(Icons.warning_amber_outlined), findsOneWidget);
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.padding = const FakeViewPadding(top: 24);
+      addTearDown(tester.view.resetPadding);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add formula'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 262);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText).last.hitTestable(), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+  for (final bottom in [0.0, 16.0]) {
+    testWidgets('short narrow 3D canvas with bottom inset $bottom', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'math_drawing_mathematical_input': false,
+      });
+      setScreen(tester, const Size(240, 240));
+      tester.view.padding = FakeViewPadding(top: 24, bottom: bottom);
+      addTearDown(tester.view.resetPadding);
+      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await pumpStartupToWorkspace(tester);
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('3D'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      final canvas = find.byType(MathCanvas3D);
+      expect(tester.getSize(canvas).height, greaterThan(40));
+      expect(canvas.hitTestable(), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  }
+  testWidgets(
+    'landscape source input remains visible with a tall system keyboard',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'math_drawing_mathematical_input': false,
+      });
+      setScreen(tester, const Size(844, 390));
+      tester.view.padding = const FakeViewPadding(top: 24);
+      addTearDown(tester.view.resetPadding);
+      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await pumpStartupToWorkspace(tester);
+      await tester.tap(find.byTooltip('添加公式'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 262);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      final field = find.byType(EditableText).last;
+      expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+      expect(field.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(390 - 262));
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+  testWidgets('narrow landscape polygon sides stay beside the canvas', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(320, 240));
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await pumpStartupToWorkspace(tester);
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    controller.setActiveTool(ConstructionTool.regularPolygon);
+    await tester.pumpAndSettle();
+    final selector = find.byType(DropdownButton<int>);
+    await tester.ensureVisible(selector);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopRight(selector).dx,
+      lessThanOrEqualTo(tester.getTopLeft(find.byType(MathCanvas3D)).dx),
+    );
+    expect(selector.hitTestable(), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('short 3D canvas supports a drag after keyboard dismissal', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': true,
+    });
+    setScreen(tester, const Size(480, 240));
+    tester.view.padding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.resetPadding);
+    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await pumpStartupToWorkspace(tester);
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final canvas = find.byType(MathCanvas3D);
+    expect(tester.getSize(canvas).height, greaterThanOrEqualTo(48));
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    final before = controller.snapshot!.camera3D.theta;
+    await tester.drag(canvas, const Offset(64, 0));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot!.camera3D.theta, isNot(before));
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('pending open blocks file commands on the previous drawing', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()
+      ..items['A'] = document('A')
+      ..loadGate = Completer<void>();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Files'));
+    await tap(find.text('A'));
+    await tap(find.byTooltip('More'));
+    expect(find.text('Save as'), findsNothing);
+    await tap(find.byTooltip('Save drawing'));
+    expect(find.byType(AlertDialog), findsNothing);
+    storage.loadGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('A'), findsOneWidget);
+    await tap(find.byTooltip('More'));
+    expect(find.text('Save as'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('Back waits for current drawing deletion before allowing exit', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()
+      ..items['A'] = document('A')
+      ..deleteGate = Completer<void>();
+    var exits = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemNavigator.pop') exits++;
+        return null;
+      },
+    );
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Files'));
+    await tap(find.text('A'));
+    await tap(find.text('Files'));
+    await tap(find.byTooltip('File actions'));
+    await tap(find.text('Delete'));
+    await tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(exits, 0);
+    storage.deleteGate!.complete();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved changes'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('dirty marker follows viewport edits and reversals', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await pumpStartupToWorkspace(tester);
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    final original = controller.snapshot!.viewport2D;
+    final marker = find.bySemanticsLabel('有未保存的更改');
+    expect(marker, findsNothing);
+    controller.setViewport2D(
+      const Viewport(xMin: -2, yMin: -2, xMax: 2, yMax: 2),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(marker, findsOneWidget);
+    controller.setViewport2D(original);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(marker, findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('compact landscape bounds the math keyboard', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': true,
+    });
+    setScreen(tester, const Size(390, 844));
+    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await pumpStartupToWorkspace(tester);
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(480, 240);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(find.byType(MathKeyboard)).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byType(NavigationBar)).dy),
+    );
+    void expectActiveRowVisible() {
+      final field = find.byType(MathFormulaField).last;
+      final list = find.ancestor(of: field, matching: find.byType(ListView));
+      expect(
+        tester.getTopLeft(field).dy,
+        greaterThanOrEqualTo(tester.getTopLeft(list).dy),
+      );
+      expect(
+        tester.getBottomLeft(field).dy,
+        lessThanOrEqualTo(tester.getBottomLeft(list).dy),
+      );
+    }
+
+    expectActiveRowVisible();
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pumpAndSettle();
+    expectActiveRowVisible();
+    final key = find.byTooltip('x');
+    await tester.ensureVisible(key);
+    await tester.pumpAndSettle();
+    await tester.tap(key);
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    expect(controller.snapshot!.formulas.last.rawExpression, 'x');
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('Back in Files guards drafts after leaving the math keyboard', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'math_drawing_mathematical_input': true,
+    });
+    setScreen(tester, const Size(390, 844));
+    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await pumpStartupToWorkspace(tester);
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('文件'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的更改'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('delayed toolbar rename blocks overlapping file commands', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()
+      ..items['A'] = document('A')
+      ..renameGate = Completer<void>();
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Files'));
+    await tap(find.text('A'));
+    await tap(find.byTooltip('More'));
+    await tap(find.text('Rename'));
+    await tester.enterText(find.byType(TextFormField), 'C');
+    await tap(find.text('OK'));
+    await tap(find.byTooltip('More'));
+    expect(find.text('Save as'), findsNothing);
+    storage.renameGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('C'), findsOneWidget);
+    await tap(find.byTooltip('More'));
+    expect(find.text('Save as'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets(
+    'wide drawing bar keeps Save as and rename targets across Settings',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': 'en',
+        'math_drawing_mathematical_input': true,
+      });
+      setScreen(tester, const Size(1080, 720));
+      final storage = MemoryDrawings()..items['A'] = document('A');
+      await tester.pumpWidget(buildTestExampleApp(storage));
+      await pumpStartupToWorkspace(tester);
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('More'));
+      await tap(find.text('Open drawing'));
+      await tap(find.text('A'));
+      await tap(find.text('Add formula'));
+      expect(find.byType(MathKeyboard), findsOneWidget);
+      await tap(find.text('Settings'));
+      await tap(find.text('Draw'));
+      await tap(find.byTooltip('More'));
+      await tap(find.text('Save as'));
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'B',
+      );
+      await tap(find.text('Continue'));
+      expect(storage.items['A']!.drawing.formulas.length, 1);
+      expect(storage.items['B']!.drawing.formulas.length, 2);
+      await tap(find.byTooltip('More'));
+      await tap(find.text('Rename'));
+      await tester.enterText(find.byType(TextFormField), 'C');
+      await tap(find.text('OK'));
+      expect(find.text('C'), findsOneWidget);
+      expect(storage.items.keys, unorderedEquals(['A', 'C']));
+      await tap(find.text('Add formula'));
+      await tap(find.text('Save drawing'));
+      expect(storage.items['C']!.drawing.formulas.length, 3);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+  for (final en in [true, false]) {
+    testWidgets('compact editor appends and focuses a formula en=$en', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': en ? 'en' : 'zh',
+        'math_drawing_mathematical_input': false,
+      });
+      setScreen(tester, const Size(240, 700));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await pumpStartupToWorkspace(tester);
+      final add = find.byTooltip(en ? 'Add formula' : '添加公式');
+      expect(tester.getSize(add), const Size(48, 48));
+      for (var i = 0; i < 6; i++) {
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+      }
+      final field = find.byType(EditableText).hitTestable().last;
+      expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+      await tester.enterText(field, 'x+5');
+      await tester.pumpAndSettle();
+      final controller = tester
+          .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+          .controller!;
+      expect(controller.snapshot!.formulas.length, 7);
+      expect(controller.snapshot!.formulas.last.rawExpression, 'x+5');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3D'));
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(740, 320);
+      await tester.pumpAndSettle();
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot!.activeView, ViewMode.mode3D);
+      expect(controller.snapshot!.formulas.length, 8);
+      expect(tester.takeException(), isNull);
+    }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  }
+
+  testWidgets('current file follows rename and delete without losing edits', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()..items['A'] = document('A');
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Files'));
+    await tap(find.text('A'));
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    controller.setFormulas(const [FormulaEntry(rawExpression: 'x+7')]);
+    await tester.pumpAndSettle();
+    await tap(find.text('Files'));
+    await tap(find.byTooltip('File actions'));
+    await tap(find.text('Rename'));
+    await tester.enterText(find.byType(TextFormField), 'B');
+    await tap(find.text('OK'));
+    await tap(find.text('B'));
+    expect(controller.snapshot!.formulas.single.rawExpression, 'x+7');
+    await tap(find.byTooltip('Save drawing'));
+    expect(storage.items['B']!.drawing.formulas.single.rawExpression, 'x+7');
+    await tap(find.text('Files'));
+    await tap(find.byTooltip('File actions'));
+    await tap(find.text('Delete'));
+    await tap(find.widgetWithText(TextButton, 'Delete'));
+    await tap(find.text('Draw'));
+    expect(find.text('Untitled'), findsOneWidget);
+    expect(controller.snapshot!.formulas.single.rawExpression, 'x+7');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved changes'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('failed save and cancellation keep the original drawing on new', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()
+      ..items['A'] = document('A')
+      ..failSaving = true;
+    await tester.pumpWidget(buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Files'));
+    await tap(find.text('A'));
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    controller.setFormulas(const [FormulaEntry(rawExpression: 'x+7')]);
+    await tester.pumpAndSettle();
+    for (final choice in ['Cancel', 'Save', 'Discard']) {
+      await tap(find.byTooltip('More'));
+      await tap(find.text('New drawing'));
+      await tap(find.text(choice));
+      expect(
+        controller.snapshot!.formulas.single.rawExpression,
+        choice == 'Discard' ? '' : 'x+7',
+      );
+    }
+    expect(storage.items['A']!.drawing.formulas.single.rawExpression, 'x^2');
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   testWidgets('Files search and results scroll above a landscape keyboard', (
     tester,
   ) async {
@@ -348,7 +859,7 @@ void main() {
       storage.items['New graph']?.drawing.formulas.single.rawExpression,
       'x^2',
     );
-    await tester.tap(find.byType(BackButton));
+    await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('New graph'));
     await tester.pumpAndSettle();
@@ -356,7 +867,7 @@ void main() {
 
     controller().setFormulas(const [FormulaEntry(rawExpression: 'x+10')]);
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(BackButton));
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 180);
     await tester.pumpAndSettle();

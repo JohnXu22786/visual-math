@@ -106,6 +106,70 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('compact embedded canvas keeps the built-in view selector', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 100,
+            child: MathDrawingPage(
+              controller: controller,
+              initialShowWebView: false,
+              options: const MathWorkspaceOptions(
+                showScaffold: false,
+                show3DTools: false,
+                showFormulaEditor: false,
+                showParameterControls: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    expect(controller.activeView, ViewMode.mode3D);
+  });
+  testWidgets('leaving before layout cancels pending formula activation', (
+    tester,
+  ) async {
+    await _delayedEditors(tester, rows: 1);
+    final page = tester.state<MathDrawingPageState>(
+      find.byType(MathDrawingPage),
+    );
+    page.addAndFocusFormula();
+    page.dismissKeyboard();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(MathKeyboard), findsNothing);
+  });
+  for (final dismiss in [false, true]) {
+    testWidgets(
+      'added formula gets delayed native focus unless dismissed=$dismiss',
+      (tester) async {
+        final platform = await _delayedEditors(tester, rows: 1);
+        final page = tester.state<MathDrawingPageState>(
+          find.byType(MathDrawingPage),
+        );
+        page.addAndFocusFormula();
+        await tester.pump();
+        await tester.pump();
+        final row = platform.editors.last;
+        if (dismiss) page.dismissKeyboard();
+        final bridge = row.controllerFromPlatform<InAppWebViewController>(
+          row.controller,
+        );
+        row.params.onWebViewCreated!(bridge);
+        _completeEditorLoad(row, bridge);
+        await tester.pumpAndSettle();
+        expect(row.controller.activationCount, dismiss ? 0 : 1);
+      },
+    );
+  }
   TestWidgetsFlutterBinding.ensureInitialized();
   editorInteractionTests();
 
@@ -5736,6 +5800,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
   int resumeFailures = 0;
   bool resumeReturnsNull = false;
   int snapshotCount = 0;
+  int activationCount = 0;
   int sourceImportCount = 0;
   String? lastSourceImport;
   bool inputPaused = false;
@@ -5764,6 +5829,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
     required String source,
     ContentWorld? contentWorld,
   }) async {
+    if (source.contains("stroomMath.activate()")) activationCount++;
     if (source.contains('stroomMath.setSource(')) {
       sourceImportCount++;
       lastSourceImport = source;

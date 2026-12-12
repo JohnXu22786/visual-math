@@ -118,6 +118,13 @@ class MathWorkspacePresentation {
   final MathWorkspaceLabels labels;
   final MathWorkspaceDensity density;
 
+  /// Prioritize a visible formula row over the default view selector
+  /// when a keyboard leaves very little height.
+  final bool reserveFormulaRow;
+
+  /// Place the tool region beside the 3D canvas in short workspaces.
+  final bool sideBySide3DTools;
+
   /// Optional inset applied to both canvases. Omission preserves each view's
   /// historical spacing.
   final EdgeInsets? canvasInset;
@@ -131,6 +138,8 @@ class MathWorkspacePresentation {
   const MathWorkspacePresentation({
     this.labels = const MathWorkspaceLabels(),
     this.density = MathWorkspaceDensity.comfortable,
+    this.reserveFormulaRow = false,
+    this.sideBySide3DTools = false,
     this.canvasInset,
     this.controlInset = const EdgeInsets.fromLTRB(8, 0, 8, 8),
     this.responsiveBreakpoint = 0,
