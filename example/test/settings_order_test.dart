@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 
+import 'startup_test_utils.dart';
+
 void main() {
   for (final isEnglish in [false, true]) {
     testWidgets(
@@ -13,24 +15,18 @@ void main() {
           if (isEnglish) 'visual_math_app_language': 'en',
         });
         tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(1000, 1800);
+        tester.view.physicalSize = const Size(390, 2000);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SettingsDestination(
-                documentStorage: const MathDrawingStorage(),
-                isEnglish: isEnglish,
-                isActive: true,
-                themeMode: ThemeMode.system,
-                mathematicalMode: true,
-                onThemeModeChanged: (_) {},
-                onLanguageChanged: (_) {},
-                onMathematicalModeChanged: (_) {},
-              ),
-            ),
+          buildTestExampleApp(const MathDrawingStorage()),
+        );
+        await pumpStartupToWorkspace(tester);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text(isEnglish ? 'Settings' : '设置'),
           ),
         );
         await tester.pumpAndSettle();
@@ -92,6 +88,7 @@ void main() {
           findsOneWidget,
         );
       },
+      variant: const TargetPlatformVariant({TargetPlatform.linux}),
     );
   }
 }

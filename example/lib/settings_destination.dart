@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-class SettingsDestination extends StatefulWidget {
-  const SettingsDestination({
+class _SettingsDestination extends StatefulWidget {
+  const _SettingsDestination({
     required this.documentStorage,
     required this.isEnglish,
     required this.isActive,
@@ -22,10 +22,10 @@ class SettingsDestination extends StatefulWidget {
   final ValueChanged<bool> onMathematicalModeChanged;
 
   @override
-  State<SettingsDestination> createState() => _SettingsDestinationState();
+  State<_SettingsDestination> createState() => _SettingsDestinationState();
 }
 
-class _SettingsDestinationState extends State<SettingsDestination> {
+class _SettingsDestinationState extends State<_SettingsDestination> {
   static const _mathModeKey = 'math_drawing_mathematical_input';
   bool _checkingForUpdates = false;
   GithubReleaseInfo? _latestRelease;
@@ -37,7 +37,7 @@ class _SettingsDestinationState extends State<SettingsDestination> {
   }
 
   @override
-  void didUpdateWidget(SettingsDestination oldWidget) {
+  void didUpdateWidget(_SettingsDestination oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) _refreshMathematicalMode();
   }
