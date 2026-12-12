@@ -397,18 +397,19 @@ void main() {
 
       final keyboard = tester.getRect(find.byType(MathKeyboard));
       final lastKeyRow = tester.getRect(
-        find.ancestor(
-          of: find.byTooltip('⌫'),
-          matching: find.byType(Row),
-        ).first,
+        find
+            .ancestor(of: find.byTooltip('⌫'), matching: find.byType(Row))
+            .first,
       );
       final pagination = tester.getRect(
-        find.ancestor(
-          of: find.byTooltip('上一页'),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is SizedBox && widget.height == 44,
-          ),
-        ).first,
+        find
+            .ancestor(
+              of: find.byTooltip('上一页'),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is SizedBox && widget.height == 44,
+              ),
+            )
+            .first,
       );
       final gapAbovePagination = pagination.top - lastKeyRow.bottom;
       final gapBelowPagination = keyboard.bottom - pagination.bottom;

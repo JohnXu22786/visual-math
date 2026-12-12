@@ -589,10 +589,10 @@ class _MathKeyboardState extends State<MathKeyboard> {
                 ? constraints.maxHeight - 40 - 40 - 44 - keyAreaHeight
                 : 0.0;
             final mediaQuery = MediaQuery.of(context);
-            final bottomSafeInset = (mediaQuery.viewPadding.bottom -
-                    mediaQuery.viewInsets.bottom)
-                .clamp(0.0, mediaQuery.viewPadding.bottom)
-                .toDouble();
+            final bottomSafeInset =
+                (mediaQuery.viewPadding.bottom - mediaQuery.viewInsets.bottom)
+                    .clamp(0.0, mediaQuery.viewPadding.bottom)
+                    .toDouble();
             final balancedNavigationGap =
                 ((availableSlack - bottomSafeInset) / 2)
                     .clamp(0.0, double.infinity)
