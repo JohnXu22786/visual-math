@@ -1012,7 +1012,7 @@ void main() {
       expect(find.byType(TextField), findsNWidgets(2));
     });
 
-    testWidgets('formula menu keeps row controls without plot or delete', (
+    testWidgets('formula menu keeps row controls and adds delete at bottom', (
       tester,
     ) async {
       await tester.pumpWidget(_buildTestApp());
@@ -1020,10 +1020,59 @@ void main() {
 
       await tester.tap(find.byTooltip('公式操作').first);
       await tester.pumpAndSettle();
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -300));
+      await tester.pumpAndSettle();
       expect(find.text('设置定义域'), findsOneWidget);
       expect(find.text('隐藏公式'), findsOneWidget);
       expect(find.text('绘制'), findsNothing);
-      expect(find.text('删除公式'), findsNothing);
+      expect(find.text('删除公式'), findsOneWidget);
+      expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+    });
+
+    testWidgets('delete menu confirms and deleting the last row resets it', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_buildTestApp(initialExpression: 'x^2'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'y+1');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除公式').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.text('x^2'), findsOneWidget);
+      expect(find.text('y+1'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('公式操作').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除公式').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'x^2',
+      );
+
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除公式').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '',
+      );
     });
 
     testWidgets('add button only on first row', (tester) async {
