@@ -195,6 +195,303 @@ Future<NavigatorState> _pushWorkspace(
 }
 
 void main() {
+  Future<void> startNamed(
+    WidgetTester tester,
+    _MemoryDrawingStorage storage,
+  ) async {
+    await _pushWorkspace(
+      tester,
+      MathDrawingPage(
+        initialMathematicalMode: false,
+        initialShowWebView: false,
+        documentStorage: storage,
+      ),
+    );
+    await tester.enterText(find.byType(TextField).first, 'x+1');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.widgetWithText(TextField, '名称'), 'A');
+    await tester.tap(find.text('继续'));
+    await _pumpWorkspace(tester);
+  }
+
+  testWidgets('Save As switches the active file only after success', (
+    tester,
+  ) async {
+    final storage = _MemoryDrawingStorage();
+    await startNamed(tester, storage);
+    final original = storage.documents['A']!;
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(storage.documents['A'], same(original));
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    storage.documents['B'] = MathDrawingDocument(
+      name: 'B',
+      drawing: original.drawing,
+    );
+    Future<void> saveAs() async {
+      await tester.tap(find.byTooltip('另存为'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.widgetWithText(TextField, '名称'), 'B');
+      await tester.tap(find.text('继续'));
+      await _pumpWorkspace(tester);
+    }
+
+    await saveAs();
+    await tester.tap(find.text('取消'));
+    await _pumpWorkspace(tester);
+    storage.saveFailure = StateError('full');
+    await saveAs();
+    expect(find.text('无法保存绘图。'), findsOneWidget);
+    storage.saveFailure = null;
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+    expect(
+      storage.documents['B']!.drawing.formulas.single.rawExpression,
+      'x+1',
+    );
+    await saveAs();
+    await tester.tap(find.text('覆盖'));
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['B']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+    await tester.enterText(find.byType(TextField).first, 'x+3');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['B']!.drawing.formulas.single.rawExpression,
+      'x+3',
+    );
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+  });
+
+  testWidgets('Save refuses missing or replaced files and keeps edits dirty', (
+    tester,
+  ) async {
+    final storage = _MemoryDrawingStorage();
+    await startNamed(tester, storage);
+    final original = storage.documents.remove('A')!;
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(find.text('原绘图已被移除或更改，请另存为。'), findsOneWidget);
+    expect(storage.documents, isEmpty);
+    final replacement = MathDrawingDocument(
+      name: 'A',
+      drawing: original.drawing,
+      extensions: const {'revision': 2},
+    );
+    storage.documents['A'] = replacement;
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(storage.documents['A'], same(replacement));
+    await tester.tap(find.byType(BackButton));
+    await _pumpWorkspace(tester);
+    expect(find.text('有未保存的更改'), findsOneWidget);
+  });
+
+  testWidgets('reopening the pending save target waits for the write', (
+    tester,
+  ) async {
+    final storage = _DelayedSaveStorage()..delaySaves = false;
+    await startNamed(tester, storage);
+    storage.delaySaves = true;
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(storage.saveStarted.isCompleted, isTrue);
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('A'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('放弃'));
+    await _pumpWorkspace(tester);
+    storage.saveResult.complete();
+    await _pumpWorkspace(tester);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'x+2',
+    );
+    storage.delaySaves = false;
+    await tester.enterText(find.byType(TextField).first, 'x+3');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+3',
+    );
+  });
+
+  for (final updatedExternally in [false, true]) {
+    testWidgets(
+      updatedExternally
+          ? 'a delayed open respects an external update after an overlapping save'
+          : 'a delayed open retains its target save across another Save As',
+      (tester) async {
+        final storage = _QueuedLoadStorage();
+        await startNamed(tester, storage);
+        final original = storage.documents['A'];
+        await tester.tap(find.byTooltip('打开绘图'));
+        await _pumpWorkspace(tester);
+        await tester.tap(find.text('A'));
+        await _pumpWorkspace(tester);
+        await tester.enterText(find.byType(TextField).first, 'x+2');
+        await tester.tap(find.byTooltip('保存绘图'));
+        await _pumpWorkspace(tester);
+        storage.loads.last.complete(original);
+        await _pumpWorkspace(tester);
+        expect(
+          storage.documents['A']!.drawing.formulas.single.rawExpression,
+          'x+2',
+        );
+        await tester.tap(find.byTooltip('另存为'));
+        await _pumpWorkspace(tester);
+        await tester.enterText(find.widgetWithText(TextField, '名称'), 'B');
+        await tester.tap(find.text('继续'));
+        await _pumpWorkspace(tester);
+        if (updatedExternally) storage.documents['A'] = original!;
+        storage.loads.first.complete(original);
+        await _pumpWorkspace(tester);
+        expect(storage.loads, hasLength(3));
+        storage.loads.last.complete(storage.documents['A']);
+        await _pumpWorkspace(tester);
+        expect(
+          tester
+              .widget<TextField>(find.byType(TextField).first)
+              .controller!
+              .text,
+          updatedExternally ? 'x+1' : 'x+2',
+        );
+      },
+    );
+  }
+  testWidgets('Open protects a revert during an in-place save', (tester) async {
+    final storage = _DelayedSaveStorage()..delaySaves = false;
+    await startNamed(tester, storage);
+    storage.documents['B'] = MathDrawingDocument(
+      name: 'B',
+      drawing: storage.documents['A']!.drawing,
+    );
+    storage.delaySaves = true;
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField).first, 'x+1');
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('B'));
+    await _pumpWorkspace(tester);
+    storage.saveResult.complete();
+    await _pumpWorkspace(tester);
+    expect(find.text('有未保存的更改'), findsOneWidget);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+  });
+
+  testWidgets('reopening after Save respects a newer stored version', (
+    tester,
+  ) async {
+    final storage = _QueuedLoadStorage();
+    await startNamed(tester, storage);
+    final original = storage.documents['A'];
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('A'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('保存'));
+    await _pumpWorkspace(tester);
+    storage.loads.single.complete(original);
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+    // Another writer restores the original after the local write.
+    storage.documents['A'] = original!;
+    storage.loads.last.complete(original);
+    await _pumpWorkspace(tester);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'x+1',
+    );
+  });
+
+  testWidgets('returning through another file waits for an older save', (
+    tester,
+  ) async {
+    final storage = _DelayedSaveStorage()..delaySaves = false;
+    await startNamed(tester, storage);
+    storage.documents['B'] = MathDrawingDocument(
+      name: 'B',
+      drawing: storage.documents['A']!.drawing,
+    );
+    storage.delaySaves = true;
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    Future<void> open(String name) async {
+      await tester.tap(find.byTooltip('打开绘图'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text(name));
+      await _pumpWorkspace(tester);
+    }
+
+    await open('B');
+    await tester.tap(find.text('放弃'));
+    await _pumpWorkspace(tester);
+    await open('A');
+    storage.saveResult.complete();
+    await _pumpWorkspace(tester);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'x+2',
+    );
+    storage.delaySaves = false;
+    await tester.enterText(find.byType(TextField).first, 'x+3');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+3',
+    );
+  });
+
+  testWidgets('repeated Save taps share a write without clearing newer edits', (
+    tester,
+  ) async {
+    final storage = _DelayedSaveStorage()..delaySaves = false;
+    await startNamed(tester, storage);
+    storage.delaySaves = true;
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    expect(storage.saveStarted.isCompleted, isTrue);
+    await tester.enterText(find.byType(TextField).first, 'x+3');
+    storage.saveResult.complete();
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+    await tester.tap(find.byType(BackButton));
+    await _pumpWorkspace(tester);
+    expect(find.text('有未保存的更改'), findsOneWidget);
+  });
+
   testWidgets('local analysis toggles and restores on a narrow canvas', (
     tester,
   ) async {
@@ -661,11 +958,8 @@ void main() {
       storage.delaySaves = false;
       await tester.tap(find.text('保存'));
       await _pumpWorkspace(tester);
-      await tester.enterText(find.widgetWithText(TextField, '名称'), 'Updated');
-      await tester.tap(find.text('继续'));
-      await _pumpWorkspace(tester);
       expect(
-        storage.documents['Updated']!.drawing.formulas.single.rawExpression,
+        storage.documents['Saved']!.drawing.formulas.single.rawExpression,
         'x+20',
       );
       expect(find.text('Files'), findsOneWidget);
@@ -788,7 +1082,7 @@ void main() {
 
         storage.delaySaves = false;
         await tester.enterText(find.byType(TextField).first, 'x+20');
-        await tester.tap(find.byTooltip('保存绘图'));
+        await tester.tap(find.byTooltip('另存为'));
         await _pumpWorkspace(tester);
         expect(find.widgetWithText(TextField, '名称'), findsOneWidget);
         await tester.enterText(find.widgetWithText(TextField, '名称'), 'Newer');
@@ -1918,7 +2212,7 @@ void main() {
     await _pumpWorkspace(tester);
     expect(storage.documents['Older workspace'], same(saved));
     expect(controller.snapshot!.formulas, hasLength(1));
-    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('另存为'));
     await _pumpWorkspace(tester);
     expect(
       tester.widget<TextField>(find.byType(TextField)).decoration!.hintText,
@@ -1971,7 +2265,7 @@ void main() {
     await _pumpWorkspace(tester);
     expect(tester.takeException(), isNull);
 
-    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('另存为'));
     await _pumpWorkspace(tester);
     await tester.enterText(find.byType(TextField), 'Quadratic');
     await tester.tap(find.text('继续'));
@@ -1984,7 +2278,7 @@ void main() {
 
     await tester.tap(find.byTooltip('添加公式'));
     await _pumpWorkspace(tester);
-    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('另存为'));
     await _pumpWorkspace(tester);
     await tester.enterText(find.byType(TextField), 'Quadratic updated');
     await tester.tap(find.text('继续'));
@@ -2030,7 +2324,7 @@ void main() {
       canvas3D.setObjects([...canvas3D.objects, construction]);
 
       Future<void> saveAs(String name) async {
-        await tester.tap(find.byTooltip('保存绘图'));
+        await tester.tap(find.byTooltip('另存为'));
         await _pumpWorkspace(tester);
         await tester.enterText(find.byType(TextField).last, name);
         await tester.tap(find.text('继续'));
@@ -2280,7 +2574,7 @@ void main() {
       expectRestoredPlots(controller.snapshot!);
       await tester.tap(find.text('2D'));
       await _pumpWorkspace(tester);
-      await tester.tap(find.byTooltip('保存绘图'));
+      await tester.tap(find.byTooltip('另存为'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField), 'Archived round trip');
       await tester.tap(find.text('继续'));
@@ -2431,7 +2725,7 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.text('3D'));
       await _pumpWorkspace(tester);
-      await tester.tap(find.byTooltip('保存绘图'));
+      await tester.tap(find.byTooltip('另存为'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField), 'Legacy round trip');
       await tester.tap(find.text('继续'));
@@ -2508,6 +2802,35 @@ void main() {
     );
   }
 
+  testWidgets('saving when reopening the same file supersedes a stale load', (
+    tester,
+  ) async {
+    final storage = _QueuedLoadStorage();
+    await startNamed(tester, storage);
+    await tester.tap(find.byTooltip('打开绘图'));
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('A'));
+    await _pumpWorkspace(tester);
+    expect(storage.loads, hasLength(1));
+    await tester.enterText(find.byType(TextField).first, 'x+2');
+    storage.loads.single.complete(storage.documents['A']);
+    await _pumpWorkspace(tester);
+    await tester.tap(find.text('保存'));
+    await _pumpWorkspace(tester);
+    storage.loads.last.complete(storage.documents['A']);
+    await _pumpWorkspace(tester);
+    storage.loads.last.complete(storage.documents['A']);
+    await _pumpWorkspace(tester);
+    expect(
+      storage.documents['A']!.drawing.formulas.single.rawExpression,
+      'x+2',
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'x+2',
+    );
+  });
+
   testWidgets('does not prompt again after saving edits during load', (
     tester,
   ) async {
@@ -2543,7 +2866,7 @@ void main() {
 
     await tester.tap(find.byTooltip('添加公式'));
     await _pumpWorkspace(tester);
-    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('另存为'));
     await _pumpWorkspace(tester);
     await tester.enterText(find.byType(TextField), 'Saved during load');
     await tester.tap(find.text('继续'));
@@ -2656,9 +2979,6 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.text('保存'));
       await _pumpWorkspace(tester);
-      await tester.enterText(find.byType(TextField), 'Draft');
-      await tester.tap(find.text('继续'));
-      await _pumpWorkspace(tester);
       final persisted = await storage.saveStarted.future;
       expect(persisted.drawing.formulas, hasLength(2));
 
@@ -2672,7 +2992,7 @@ void main() {
       await tester.tap(find.text('取消'));
       await _pumpWorkspace(tester);
       expect(controller.snapshot!.formulas, hasLength(3));
-      expect(storage.documents['Draft']!.drawing.formulas, hasLength(2));
+      expect(storage.documents['Baseline']!.drawing.formulas, hasLength(2));
       expect(tester.takeException(), isNull);
     },
   );
@@ -2719,7 +3039,7 @@ void main() {
     expect(find.text('有未保存的更改'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await _pumpWorkspace(tester);
-    await tester.tap(find.byTooltip('保存绘图'));
+    await tester.tap(find.byTooltip('另存为'));
     await _pumpWorkspace(tester);
     await tester.enterText(find.byType(TextField), 'Preserved');
     await tester.tap(find.text('继续'));
@@ -2800,7 +3120,7 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.text('Original'));
       await _pumpWorkspace(tester);
-      await tester.tap(find.byTooltip('保存绘图'));
+      await tester.tap(find.byTooltip('另存为'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField), 'Saved');
       await tester.tap(find.text('继续'));

@@ -937,6 +937,9 @@ String englishWorkspaceLabel(String source) =>
       '切换到 LaTeX 输入': 'Switch to LaTeX input',
       '设置定义域': 'Set domain',
       '保存绘图': 'Save drawing',
+      '另存为': 'Save as',
+      '原绘图已被移除或更改，请另存为。':
+          'The original drawing was removed or changed. Use Save as.',
       '同名绘图已存在': 'A drawing with this name already exists',
       '名称': 'Name',
       '打开绘图': 'Open drawing',

@@ -384,19 +384,13 @@ void main() {
     final page = tester.widget<MathDrawingPage>(find.byType(MathDrawingPage));
     expect(page.controller!.snapshot!.formulas.single.rawExpression, 'x^2');
     expect(page.controller!.snapshot!.viewport2D.xMin, -4);
+    page.controller!.setFormulas(const [FormulaEntry(rawExpression: 'x+2')]);
+    await tester.pump();
     await tester.tap(find.byTooltip('保存绘图'));
-    await tester.pump();
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(TextField),
-      ),
-      'Saved graph',
-    );
-    await tester.tap(find.text('继续'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('覆盖'));
-    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(storage.document.name, 'Saved graph');
+    expect(storage.document.drawing.formulas.single.rawExpression, 'x+2');
     expect(storage.document.extensions, {
       'vendor': {'setting': 42},
     });
@@ -493,7 +487,7 @@ void main() {
       await tester.tap(find.text('3D'));
       await settle();
       expect(workspace().activeView, ViewMode.mode3D);
-      await tester.tap(find.byTooltip('保存绘图'));
+      await tester.tap(find.byTooltip('另存为'));
       await settle();
       await tester.enterText(
         find.descendant(

@@ -118,8 +118,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   String? _plotError;
   List<Object3D> _lastReportedScene = const [];
   MathDrawingSnapshot? _restoredSnapshot;
-  String? _currentDocumentName;
-  Map<String, dynamic> _currentDocumentExtensions = const {};
+  MathDrawingDocument? _currentDocument;
   String? _savedDrawingFingerprint;
   bool _restorePending = false;
   int _restoreRequest = 0;
@@ -133,6 +132,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   VoidCallback? _recheckOpenAfterInputSettles;
   int _drawingDocumentGeneration = 0;
   Future<String?>? _pendingDrawingSave;
+  String? _pendingSaveName;
+  final _writesByName = <String, Future<String?>>{};
+  ValueChanged<MathDrawingDocument>? _recordSaveDuringOpen;
   Completer<void>? _saveRouteChanged;
   final Set<ModalRoute<Object?>> _workspaceDialogs = {};
 
@@ -200,8 +202,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
     final document = widget.initialDocument;
     if (document != null) {
-      _currentDocumentName = document.name;
-      _currentDocumentExtensions = document.extensions;
+      _currentDocument = document;
       _restoreSnapshot(document.drawing, markSaved: true);
     } else {
       _savedDrawingFingerprint = _currentDrawingFingerprint();
@@ -1128,7 +1129,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Future<String?> _askDocumentName() async {
+  Future<String?> _askDocumentName({required bool saveAs}) async {
     final resolve = widget.options.presentation.labels.resolve;
     var value = '';
     var validationMessage = '';
@@ -1136,7 +1137,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => _drawingDecisionDialog(
           context,
-          title: Text(resolve('保存绘图')),
+          title: Text(resolve(saveAs ? '另存为' : '保存绘图')),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1151,7 +1152,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 },
                 decoration: InputDecoration(
                   labelText: resolve('名称'),
-                  hintText: _currentDocumentName,
+                  hintText: _currentDocument?.name,
                 ),
               ),
               if (validationMessage.isNotEmpty) ...[
@@ -1187,7 +1188,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Future<String?> _saveDrawing({int? openRequest}) async {
+  Future<String?> _saveDrawing({int? openRequest, bool saveAs = false}) async {
     if (_pendingDrawingSave case final pending?) {
       if (openRequest == null) return pending;
       final generation = _drawingDocumentGeneration;
@@ -1202,14 +1203,16 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       // A superseded request may no longer be allowed to offer overwrite.
       return _saveDrawing(openRequest: openRequest);
     }
-    final save = _writeDrawing(openRequest: openRequest);
+    final save = _writeDrawing(openRequest: openRequest, saveAs: saveAs);
     setState(() {
       _pendingDrawingSave = save;
     });
     try {
       return await save;
     } finally {
+      _writesByName.removeWhere((_, write) => identical(write, save));
       if (mounted && identical(_pendingDrawingSave, save)) {
+        _pendingSaveName = null;
         setState(() => _pendingDrawingSave = null);
       }
     }
@@ -1239,7 +1242,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  Future<String?> _writeDrawing({int? openRequest}) async {
+  Future<String?> _writeDrawing({
+    int? openRequest,
+    required bool saveAs,
+  }) async {
     final generation = _drawingDocumentGeneration;
     bool isCurrentDocument() =>
         mounted && generation == _drawingDocumentGeneration;
@@ -1276,9 +1282,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _showError('无法读取公式编辑器中的更改，请重试。');
       return null;
     }
-    final name = await _askDocumentName();
+    final current = _currentDocument;
+    final inPlace = !saveAs && current != null;
+    final name = inPlace
+        ? current.name
+        : await _askDocumentName(saveAs: saveAs);
     if (!canContinue() || name == null || name.isEmpty) return null;
-    if (savingForOpen) {
+    if (savingForOpen && !inPlace) {
       final unreadAfterNaming = await readForSave();
       if (!canContinue() || unreadAfterNaming == null) return null;
       if (unreadAfterNaming.isNotEmpty) {
@@ -1289,7 +1299,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final document = MathDrawingDocument(
       name: name,
       drawing: _makeSnapshot(),
-      extensions: _currentDocumentExtensions,
+      extensions: current?.extensions ?? const {},
     );
     final savedFingerprint = _drawingFingerprint(
       document.drawing,
@@ -1299,8 +1309,28 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _showError('绘图数据无效，无法保存。');
       return null;
     }
+    if (inPlace && savedFingerprint == _savedDrawingFingerprint) {
+      return savedFingerprint;
+    }
+    // Opening another file frees the toolbar, but cannot cancel an
+    // already-started write. Serialize subsequent access to its destination.
+    if (_writesByName[name] case final previous?) {
+      await previous;
+      await _waitForVisibleWorkspace(isCurrentSave);
+      if (!canContinue()) return null;
+    }
+    _pendingSaveName = name;
+    _writesByName[name] = _pendingDrawingSave!;
     try {
-      await widget.documentStorage.save(document);
+      if (inPlace) {
+        if (!await widget.documentStorage.saveIfCurrent(document, current)) {
+          await _waitForVisibleWorkspace(isCurrentSave);
+          if (canContinue()) _showError('原绘图已被移除或更改，请另存为。');
+          return null;
+        }
+      } else {
+        await widget.documentStorage.save(document);
+      }
     } on DuplicateDrawingException {
       await _waitForVisibleWorkspace(isCurrentSave);
       if (!canContinue()) return null;
@@ -1337,8 +1367,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
     // A write that already started can finish even if another drawing opens.
     if (!isCurrentDocument()) return null;
-    setState(() => _currentDocumentName = name);
+    setState(() => _currentDocument = document);
     _savedDrawingFingerprint = savedFingerprint;
+    _recordSaveDuringOpen?.call(document);
     return savedFingerprint;
   }
 
@@ -1483,6 +1514,22 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
     final currentFingerprint = _currentDrawingFingerprint();
     final canSave = currentFingerprint != null && !hasUnreadEdits;
+    // A revert to the old disk contents is still an edit if a pending
+    // overwrite is about to replace those contents.
+    if (canSave &&
+        currentFingerprint == _savedDrawingFingerprint &&
+        _pendingSaveName != null &&
+        _pendingSaveName == _currentDocument?.name) {
+      if (await _pendingDrawingSave == null || !isCurrent()) return false;
+      return _confirmUnsavedChanges(
+        request,
+        backActivation: backActivation,
+        loadAfterUnreadDiscard: loadAfterUnreadDiscard,
+        pausedEditors: pausedEditors,
+        approvedUnreadDrafts: approvedUnreadDrafts,
+        onApproved: onApproved,
+      );
+    }
     if (canSave &&
         (currentFingerprint == baselineFingerprint ||
             currentFingerprint == _savedDrawingFingerprint)) {
@@ -1863,7 +1910,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _activeOpenPauses = pausedEditors;
     final approvedUnreadDrafts = <_FormulaState, _DiscardedFormulaDraft>{};
     late _DrawingOpenApproval approval;
-    void recordApproval(_DrawingOpenApproval current) => approval = current;
+    String? discardedFingerprint;
+    void recordApproval(_DrawingOpenApproval current) {
+      approval = current;
+      // Only explicit discard approval survives a change of saved baseline.
+      discardedFingerprint = current.fingerprint == _savedDrawingFingerprint
+          ? null
+          : current.fingerprint;
+    }
+
     bool approvalMatches() {
       final current = _discardedDraftFingerprint(approvedUnreadDrafts);
       return current.fingerprint == approval.fingerprint &&
@@ -1871,9 +1926,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               _drawingRevision - current.coveredUpdates == approval.revision);
     }
 
+    var targetChanged = false;
+    void recordSave(MathDrawingDocument document) {
+      if (document.name == selected) targetChanged = true;
+    }
+
     Future<MathDrawingDocument?>? pendingLoad;
     Object? loadError;
     Future<MathDrawingDocument?> loadTarget() async {
+      if (_writesByName[selected] case final previous?
+          when !identical(previous, _pendingDrawingSave)) {
+        await previous;
+        if (!_isLiveDrawingRequest(request)) return null;
+      }
+      _recordSaveDuringOpen = recordSave;
       try {
         return await widget.documentStorage.load(selected);
       } catch (error) {
@@ -1897,12 +1963,13 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       }
       final loadedBeforeApproval = pendingLoad != null;
       if (!loadedBeforeApproval) _resumeOpenEditors(pausedEditors);
-      final document = await (pendingLoad ??= loadTarget());
+      final loaded = await (pendingLoad ??= loadTarget());
       final coveredAfterLoad = !_isWorkspaceRouteCurrent;
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
       if (!_isCurrentDrawingRequest(request)) return;
       if (loadError case final error?) throw error;
-      if (document == null) return;
+      if (loaded == null) return;
+      MathDrawingDocument document = loaded;
 
       final needsFinalConfirmation =
           !loadedBeforeApproval ||
@@ -1913,7 +1980,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       if (needsFinalConfirmation &&
           (!await _confirmUnsavedChanges(
                 request,
-                baselineFingerprint: approval.fingerprint,
+                baselineFingerprint: discardedFingerprint,
                 baselineRevision: approval.revision,
                 pausedEditors: pausedEditors,
                 approvedUnreadDrafts: approvedUnreadDrafts,
@@ -1922,10 +1989,31 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               !_isCurrentDrawingRequest(request))) {
         return;
       }
-      while (!_coversNativeEditors(pausedEditors) || !approvalMatches()) {
+      // Only a write to this target can make the loaded copy stale.
+      while (_pendingSaveName == selected ||
+          targetChanged ||
+          !_coversNativeEditors(pausedEditors) ||
+          !approvalMatches()) {
+        if (_pendingSaveName == selected) {
+          if (await _pendingDrawingSave == null) return;
+          await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+          if (!_isCurrentDrawingRequest(request)) return;
+          continue;
+        }
+        if (targetChanged) {
+          // A concurrent load may have read either side of the write.
+          // Read again to include any subsequent update by another writer.
+          targetChanged = false;
+          final refreshed = await loadTarget();
+          await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
+          if (!_isCurrentDrawingRequest(request)) return;
+          if (loadError case final error?) throw error;
+          if (refreshed == null) return;
+          document = refreshed;
+        }
         if (!await _confirmUnsavedChanges(
               request,
-              baselineFingerprint: approval.fingerprint,
+              baselineFingerprint: discardedFingerprint,
               baselineRevision: approval.revision,
               pausedEditors: pausedEditors,
               approvedUnreadDrafts: approvedUnreadDrafts,
@@ -1941,10 +2029,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       pausedEditors.clear();
       _drawingDocumentGeneration++;
       _pendingDrawingSave = null;
-      setState(() {
-        _currentDocumentName = document.name;
-        _currentDocumentExtensions = document.extensions;
-      });
+      _pendingSaveName = null;
+      setState(() => _currentDocument = document);
       _restoreSnapshot(document.drawing, markSaved: true);
     } catch (error) {
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
@@ -1966,6 +2052,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         _showStorageError('无法打开绘图。', error);
       }
     } finally {
+      if (identical(_recordSaveDuringOpen, recordSave)) {
+        _recordSaveDuringOpen = null;
+      }
       if (identical(_activeOpenPauses, pausedEditors)) _activeOpenPauses = null;
       _resumeOpenEditors(pausedEditors);
     }
@@ -3056,6 +3145,15 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               ? null
               : () {
                   if (!_handlingBack) unawaited(_saveDrawing());
+                },
+        ),
+        IconButton(
+          icon: const Icon(Icons.save_as_outlined),
+          tooltip: labels.resolve('另存为'),
+          onPressed: _pendingDrawingSave != null
+              ? null
+              : () {
+                  if (!_handlingBack) unawaited(_saveDrawing(saveAs: true));
                 },
         ),
         IconButton(

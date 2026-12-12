@@ -235,23 +235,28 @@ Future<MathDrawingDocument?> loadDocument(String name) async {
     final transaction = database.transaction(_storeName, idbModeReadOnly);
     final value = await transaction.objectStore(_storeName).getObject(name);
     await transaction.completed;
-    if (value is! String) return null;
-    final document = MathDrawingDocument.decode(value);
-    return document.name == name
-        ? document
-        : MathDrawingDocument(
-            name: name,
-            drawing: document.drawing,
-            extensions: document.extensions,
-          );
+    return _decodeDocument(name, value);
   } finally {
     database.close();
   }
 }
 
-Future<void> saveDocument(
+MathDrawingDocument? _decodeDocument(String name, Object? value) {
+  if (value is! String) return null;
+  final document = MathDrawingDocument.decode(value);
+  return document.name == name
+      ? document
+      : MathDrawingDocument(
+          name: name,
+          drawing: document.drawing,
+          extensions: document.extensions,
+        );
+}
+
+Future<bool> saveDocument(
   MathDrawingDocument document, {
   required bool overwrite,
+  String? expected,
 }) async {
   final source = document.encode();
   final database = await _open();
@@ -263,8 +268,14 @@ Future<void> saveDocument(
       transaction.abort();
       throw DuplicateDrawingException(document.name);
     }
+    if (expected != null &&
+        _decodeDocument(document.name, existing)?.encode() != expected) {
+      await transaction.completed;
+      return false;
+    }
     await store.put(source, document.name);
     await transaction.completed;
+    return true;
   } finally {
     database.close();
   }

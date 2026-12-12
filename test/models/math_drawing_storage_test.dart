@@ -751,6 +751,46 @@ void main() {
     }
   });
 
+  test('conditional saves never recreate or replace a stale target', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'visual-math-conditional-save-',
+    );
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => directory.path);
+    SharedPreferences.setMockInitialValues({});
+    addTearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+
+    const storage = MathDrawingStorage();
+    final drawing = MathDrawingSnapshot(
+      formulas: const [],
+      parameters: const {},
+      activeView: ViewMode.mode2D,
+      activeTool: ConstructionTool.move,
+      viewport2D: Viewport.defaultViewport(),
+      camera3D: const Camera3D(),
+      projection3D: ProjectionType.parallel,
+      scene3D: const [],
+    );
+    final original = MathDrawingDocument(name: 'A', drawing: drawing);
+    final edited = MathDrawingDocument(
+      name: 'A',
+      drawing: drawing,
+      extensions: const {'revision': 2},
+    );
+    await storage.save(original);
+    expect(await storage.saveIfCurrent(edited, original), isTrue);
+    expect(await storage.saveIfCurrent(original, original), isFalse);
+    expect((await storage.load('A'))!.extensions, edited.extensions);
+    await storage.delete('A');
+    expect(await storage.saveIfCurrent(original, edited), isFalse);
+    expect(await storage.load('A'), isNull);
+  });
+
   test('rejects blank document names before touching storage', () async {
     final directory = await Directory.systemTemp.createTemp(
       'visual-math-invalid-name-',

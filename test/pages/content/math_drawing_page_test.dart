@@ -3790,13 +3790,17 @@ void editorInteractionTests() {
     final (_, first) = await _pushNativeWorkspace(
       tester,
       documentStorage: storage,
-      formulas: const [
-        FormulaEntry(id: 'a', rawExpression: 'x^2'),
-        FormulaEntry(id: 'b', rawExpression: 'x^3'),
-      ],
     );
+    // A first save needs an untitled workspace, including the second row.
+    await tester.tap(find.byTooltip('添加公式'));
+    await tester.pump();
     final platform = InAppWebViewPlatform.instance! as _DelayedEditorPlatform;
-    final second = platform.editors[1].controller;
+    final row = platform.editors.last;
+    final second = row.controller;
+    final bridge = row.controllerFromPlatform<InAppWebViewController>(second);
+    row.params.onWebViewCreated!(bridge);
+    _completeEditorLoad(row, bridge);
+    await tester.pumpAndSettle();
     first.nativeSnapshot = {
       'revision': 0,
       'sequence': 2,
