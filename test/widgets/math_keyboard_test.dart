@@ -1278,30 +1278,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('navigation and apply actions share one compact icon row', (
-    tester,
-  ) async {
-    await _pumpKeyboard(tester, [], width: 320, height: 300);
+  for (final width in [300.0, 320.0, 360.0, 375.0, 430.0]) {
+    testWidgets('toolbar fits on one row at $width dp', (tester) async {
+      await _pumpKeyboard(tester, [], width: width, height: 300);
 
-    final toolbar = [
-      '光标左移',
-      '光标右移',
-      '光标上移 / 切换上层',
-      '光标下移 / 切换下层',
-      '退出当前结构',
-      '撤销',
-      '重做',
-      '丢弃未提交更改',
-      '收起数学键盘',
-      '绘图',
-    ].map((label) => tester.getRect(find.byTooltip(label))).toList();
+      final keyboard = tester.getRect(find.byType(MathKeyboard));
+      final toolbar =
+          [
+            '光标左移',
+            '光标右移',
+            '光标上移 / 切换上层',
+            '光标下移 / 切换下层',
+            '退出当前结构',
+            '撤销',
+            '重做',
+            '丢弃未提交更改',
+            '收起数学键盘',
+            '绘图',
+          ].map((label) {
+            final button = find.byTooltip(label);
+            expect(button.hitTestable(), findsOneWidget, reason: label);
+            final rect = tester.getRect(button);
+            expect(rect.left, greaterThanOrEqualTo(keyboard.left - 0.01));
+            expect(rect.right, lessThanOrEqualTo(keyboard.right + 0.01));
+            return rect;
+          }).toList();
 
-    expect(toolbar.map((rect) => rect.center.dy).toSet(), hasLength(1));
-    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
-    expect(find.text('绘图'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
+      expect(toolbar.map((rect) => rect.center.dy).toSet(), hasLength(1));
+      expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
+      expect(find.text('绘图'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
   testWidgets('all toolbar actions fit at a 390px phone width', (tester) async {
     tester.view.physicalSize = const Size(390, 920);
     tester.view.devicePixelRatio = 1;

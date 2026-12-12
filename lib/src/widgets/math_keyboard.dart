@@ -409,6 +409,77 @@ class _MathKeyboardState extends State<MathKeyboard> {
               height: 40,
               child: LayoutBuilder(
                 builder: (context, toolbarConstraints) {
+                  final navigation = <Widget>[
+                    _navigate(Icons.chevron_left, '光标左移', 'left'),
+                    _navigate(Icons.chevron_right, '光标右移', 'right'),
+                    _navigate(Icons.arrow_upward, '光标上移 / 切换上层', 'up'),
+                    _navigate(Icons.arrow_downward, '光标下移 / 切换下层', 'down'),
+                    _navigate(Icons.north_east, '退出当前结构', 'out'),
+                  ];
+                  final actions = <Widget>[
+                    _action(Icons.undo, '撤销', 'undo'),
+                    _action(Icons.redo, '重做', 'redo'),
+                    if (widget.onCancel != null)
+                      IconButton(
+                        onPressed: widget.onCancel,
+                        tooltip: _label('丢弃未提交更改'),
+                        icon: const Icon(Icons.close, size: 20),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.standard,
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    IconButton(
+                      onPressed: widget.onPlot,
+                      tooltip: widget.plotLabel ?? _label('绘图'),
+                      icon: const Icon(Icons.check, size: 21),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.standard,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.transparent,
+                        foregroundColor: cs.primary,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: widget.onDismiss,
+                      tooltip: _label('收起数学键盘'),
+                      icon: const Icon(Icons.keyboard_hide, size: 20),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.standard,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ];
+                  final count = navigation.length + actions.length;
+                  // Use the full slot for taps on narrow screens. Scroll only below 28 dp per action.
+                  final slotWidth = (toolbarConstraints.maxWidth / count).clamp(
+                    28.0,
+                    38.0,
+                  );
+                  final gap = (slotWidth - 36).clamp(0.0, 2.0);
+                  Widget slot(Widget button) => SizedBox(
+                    width: slotWidth,
+                    height: 40,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: gap / 2),
+                      child: button,
+                    ),
+                  );
                   return Semantics(
                     label: '${widget.activeLabel} · ${_label(widget.location)}',
                     child: ScrollConfiguration(
@@ -422,84 +493,14 @@ class _MathKeyboardState extends State<MathKeyboard> {
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: SizedBox(
-                          width: toolbarConstraints.maxWidth < 380
-                              ? 380
+                          width: toolbarConstraints.maxWidth < slotWidth * count
+                              ? slotWidth * count
                               : toolbarConstraints.maxWidth,
                           child: Row(
                             children: [
-                              _navigate(Icons.chevron_left, '光标左移', 'left'),
-                              _navigate(Icons.chevron_right, '光标右移', 'right'),
-                              _navigate(
-                                Icons.arrow_upward,
-                                '光标上移 / 切换上层',
-                                'up',
-                              ),
-                              _navigate(
-                                Icons.arrow_downward,
-                                '光标下移 / 切换下层',
-                                'down',
-                              ),
-                              _navigate(Icons.north_east, '退出当前结构', 'out'),
+                              ...navigation.map(slot),
                               const Spacer(),
-                              _action(Icons.undo, '撤销', 'undo'),
-                              _action(Icons.redo, '重做', 'redo'),
-                              if (widget.onCancel != null)
-                                _toolbarButton(
-                                  IconButton(
-                                    onPressed: widget.onCancel,
-                                    tooltip: _label('丢弃未提交更改'),
-                                    icon: const Icon(Icons.close, size: 20),
-                                    padding: EdgeInsets.zero,
-                                    visualDensity: VisualDensity.standard,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 36,
-                                      minHeight: 36,
-                                    ),
-                                    style: IconButton.styleFrom(
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                  ),
-                                ),
-                              _toolbarButton(
-                                IconButton(
-                                  onPressed: widget.onPlot,
-                                  tooltip: widget.plotLabel ?? _label('绘图'),
-                                  icon: const Icon(Icons.check, size: 21),
-                                  padding: EdgeInsets.zero,
-                                  visualDensity: VisualDensity.standard,
-                                  constraints: const BoxConstraints(
-                                    minWidth: 36,
-                                    minHeight: 36,
-                                  ),
-                                  style: IconButton.styleFrom(
-                                    backgroundColor: Colors.transparent,
-                                    foregroundColor: cs.primary,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                ),
-                              ),
-                              _toolbarButton(
-                                IconButton(
-                                  onPressed: widget.onDismiss,
-                                  tooltip: _label('收起数学键盘'),
-                                  icon: const Icon(
-                                    Icons.keyboard_hide,
-                                    size: 20,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  visualDensity: VisualDensity.standard,
-                                  constraints: const BoxConstraints(
-                                    minWidth: 36,
-                                    minHeight: 36,
-                                  ),
-                                  style: IconButton.styleFrom(
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                ),
-                              ),
+                              ...actions.map(slot),
                             ],
                           ),
                         ),
@@ -908,41 +909,33 @@ class _MathKeyboardState extends State<MathKeyboard> {
     ),
   );
 
-  Widget _navigate(IconData icon, String label, String direction) =>
-      _toolbarButton(
-        IconButton(
-          icon: Icon(icon, size: 20),
-          tooltip: _label(label),
-          padding: EdgeInsets.zero,
-          visualDensity: VisualDensity.standard,
-          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          onPressed: widget.enabled && widget.supportsStructuralNavigation
-              ? () => widget.onCommand('navigate', direction)
-              : null,
-        ),
-      );
-
-  Widget _action(IconData icon, String label, String command) => _toolbarButton(
-    IconButton(
-      icon: Icon(icon, size: 20),
-      tooltip: _label(label),
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.standard,
-      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      onPressed: widget.enabled
-          ? () => widget.onCommand('command', command)
-          : null,
+  Widget _navigate(IconData icon, String label, String direction) => IconButton(
+    icon: Icon(icon, size: 20),
+    tooltip: _label(label),
+    padding: EdgeInsets.zero,
+    visualDensity: VisualDensity.standard,
+    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+    style: IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
+    onPressed: widget.enabled && widget.supportsStructuralNavigation
+        ? () => widget.onCommand('navigate', direction)
+        : null,
   );
 
-  Widget _toolbarButton(Widget child) =>
-      Padding(padding: const EdgeInsets.symmetric(horizontal: 1), child: child);
+  Widget _action(IconData icon, String label, String command) => IconButton(
+    icon: Icon(icon, size: 20),
+    tooltip: _label(label),
+    padding: EdgeInsets.zero,
+    visualDensity: VisualDensity.standard,
+    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+    style: IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    onPressed: widget.enabled
+        ? () => widget.onCommand('command', command)
+        : null,
+  );
 
   Widget _key(_MathKey? key) => SizedBox(
     height: _keyHeight,
