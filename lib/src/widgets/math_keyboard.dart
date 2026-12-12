@@ -583,6 +583,20 @@ class _MathKeyboardState extends State<MathKeyboard> {
                 ],
               ),
             );
+            final keyRows = _category == '希腊字母' ? 5 : 4;
+            final keyAreaHeight = _keyHeight * keyRows + 20;
+            final availableSlack = constraints.hasBoundedHeight
+                ? constraints.maxHeight - 40 - 40 - 44 - keyAreaHeight
+                : 0.0;
+            final mediaQuery = MediaQuery.of(context);
+            final bottomSafeInset = (mediaQuery.viewPadding.bottom -
+                    mediaQuery.viewInsets.bottom)
+                .clamp(0.0, mediaQuery.viewPadding.bottom)
+                .toDouble();
+            final balancedNavigationGap =
+                ((availableSlack - bottomSafeInset) / 2)
+                    .clamp(0.0, double.infinity)
+                    .toDouble();
             if (constraints.hasBoundedHeight && constraints.maxHeight < 180) {
               return Column(
                 children: [
@@ -604,12 +618,14 @@ class _MathKeyboardState extends State<MathKeyboard> {
               );
             }
             return Column(
-              mainAxisSize: MainAxisSize.min,
+              mainAxisSize: constraints.hasBoundedHeight
+                  ? MainAxisSize.max
+                  : MainAxisSize.min,
               children: [
                 toolbar,
                 categoryHeading,
                 if (constraints.hasBoundedHeight)
-                  Flexible(
+                  Expanded(
                     child: SingleChildScrollView(
                       controller: _keyScrollController,
                       child: _keyArea(keys, keysPerPage),
@@ -618,6 +634,8 @@ class _MathKeyboardState extends State<MathKeyboard> {
                 else
                   _keyArea(keys, keysPerPage),
                 _pageNavigation(),
+                if (balancedNavigationGap > 0)
+                  SizedBox(height: balancedNavigationGap),
               ],
             );
           },
