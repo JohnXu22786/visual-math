@@ -1278,60 +1278,90 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('navigation and apply actions share one compact icon row', (
+  for (final width in [280.0, 300.0, 320.0, 360.0, 375.0, 390.0, 430.0]) {
+    testWidgets('toolbar fits on one row at $width dp', (tester) async {
+      tester.view.physicalSize = Size(width, 920);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final commands = <String>[];
+      await _pumpKeyboard(
+        tester,
+        commands,
+        width: width,
+        height: 300,
+        onCancel: () => commands.add('cancel'),
+        onPlot: () => commands.add('plot'),
+        onDismiss: () => commands.add('dismiss'),
+      );
+      const actions = {
+        '光标左移': 'navigate:left',
+        '光标右移': 'navigate:right',
+        '光标上移 / 切换上层': 'navigate:up',
+        '光标下移 / 切换下层': 'navigate:down',
+        '退出当前结构': 'navigate:out',
+        '撤销': 'command:undo',
+        '重做': 'command:redo',
+        '丢弃未提交更改': 'cancel',
+        '绘图': 'plot',
+        '收起数学键盘': 'dismiss',
+      };
+      final keyboard = tester.getRect(find.byType(MathKeyboard));
+      expect(find.byTooltip("收起数学键盘").hitTestable(), findsOneWidget);
+      var previousRight = keyboard.left;
+      for (final action in actions.entries) {
+        final rect = tester.getRect(find.byTooltip(action.key));
+        expect(rect.top, closeTo(keyboard.top, 0.01));
+        expect(rect.height, 40);
+        expect(
+          rect.width,
+          closeTo((width / actions.length).clamp(28, 36), 0.01),
+        );
+        expect(rect.left, greaterThanOrEqualTo(previousRight - 0.01));
+        expect(rect.right, lessThanOrEqualTo(keyboard.right + 0.01));
+        previousRight = rect.right;
+        for (final x in [rect.left + 1, rect.center.dx, rect.right - 1]) {
+          await tester.tapAt(Offset(x, rect.center.dy));
+          expect(commands, [action.value], reason: action.key);
+          commands.clear();
+        }
+      }
+      expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
+      expect(find.text('绘图'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('toolbar scrolls to dismiss below minimum target width', (
     tester,
   ) async {
-    await _pumpKeyboard(tester, [], width: 320, height: 300);
-
-    final toolbar = [
-      '光标左移',
-      '光标右移',
-      '光标上移 / 切换上层',
-      '光标下移 / 切换下层',
-      '退出当前结构',
-      '撤销',
-      '重做',
-      '丢弃未提交更改',
-      '收起数学键盘',
-      '绘图',
-    ].map((label) => tester.getRect(find.byTooltip(label))).toList();
-
-    expect(toolbar.map((rect) => rect.center.dy).toSet(), hasLength(1));
-    expect(find.byTooltip('全选、复制、剪切与粘贴').hitTestable(), findsOneWidget);
-    expect(find.text('绘图'), findsNothing);
+    var dismissed = false;
+    await _pumpKeyboard(
+      tester,
+      [],
+      width: 240,
+      height: 300,
+      onDismiss: () => dismissed = true,
+    );
+    final hide = find.byTooltip('收起数学键盘');
+    expect(hide.hitTestable(), findsNothing);
+    await tester.drag(find.byTooltip('退出当前结构'), const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(hide).width, 28);
+    await tester.tap(hide);
+    expect(dismissed, isTrue);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('all toolbar actions fit at a 390px phone width', (tester) async {
-    tester.view.physicalSize = const Size(390, 920);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
+  testWidgets('wide toolbar preserves group and button spacing', (
+    tester,
+  ) async {
     await _pumpKeyboard(tester, [], width: 390, height: 300);
-
-    final actions = [
-      '光标左移',
-      '光标右移',
-      '光标上移 / 切换上层',
-      '光标下移 / 切换下层',
-      '退出当前结构',
-      '撤销',
-      '重做',
-      '丢弃未提交更改',
-      '收起数学键盘',
-      '绘图',
-    ];
     final keyboard = tester.getRect(find.byType(MathKeyboard));
-    for (final label in actions) {
-      final finder = find.byTooltip(label);
-      expect(finder.hitTestable(), findsOneWidget, reason: label);
-      final rect = tester.getRect(finder);
-      expect(rect.width, greaterThanOrEqualTo(36), reason: label);
-      expect(rect.height, greaterThanOrEqualTo(36), reason: label);
-      expect(rect.left, greaterThanOrEqualTo(keyboard.left), reason: label);
-      expect(rect.right, lessThanOrEqualTo(keyboard.right), reason: label);
-    }
+    final out = tester.getRect(find.byTooltip('退出当前结构'));
+    final undo = tester.getRect(find.byTooltip('撤销'));
+    expect(undo.left - out.right, closeTo(12, 0.1));
     final left = tester.getRect(find.byTooltip('光标左移'));
     final right = tester.getRect(find.byTooltip('光标右移'));
     expect(right.left - left.right, closeTo(2, 0.1));
