@@ -61,6 +61,12 @@ class MathCanvas extends StatefulWidget {
   /// Whether mouse and trackpad gestures and wheel signals can navigate.
   final bool allowMouseGestures;
 
+  /// Whether the workspace displays its local analysis panel and overlay.
+  final bool showLocalAnalysis;
+
+  /// Enables the local analysis menu toggle when supplied by the workspace.
+  final ValueChanged<bool>? onLocalAnalysisChanged;
+
   /// Numerical tangent and normal overlay for the selected explicit function.
   final LocalDerivativeResult? localAnalysis;
 
@@ -82,6 +88,8 @@ class MathCanvas extends StatefulWidget {
     this.onDefiniteIntegralRequest,
     this.allowTouchGestures = true,
     this.allowMouseGestures = true,
+    this.showLocalAnalysis = false,
+    this.onLocalAnalysisChanged,
     this.localAnalysis,
     this.labelResolver,
     this.localAnalysisColor = Colors.deepOrange,
@@ -1142,6 +1150,9 @@ class MathCanvasState extends State<MathCanvas> {
         setState(() => _showExtrema = !_showExtrema);
         widget.onDisplaySettingsChanged?.call();
         return;
+      case 'localAnalysis':
+        widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
+        return;
       case 'area':
         widget.onDefiniteIntegralRequest?.call();
         return;
@@ -2017,6 +2028,13 @@ class MathCanvasState extends State<MathCanvas> {
                           label: _label('极值点'),
                           selected: _showExtrema,
                         ),
+                        if (widget.onLocalAnalysisChanged != null)
+                          _viewToggle(
+                            value: 'localAnalysis',
+                            icon: Icons.functions,
+                            label: _label('局部分析'),
+                            selected: widget.showLocalAnalysis,
+                          ),
                         PopupMenuItem(
                           value: 'characteristicPoints',
                           child: ListTile(

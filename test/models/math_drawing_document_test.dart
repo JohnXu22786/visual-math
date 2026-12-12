@@ -53,6 +53,7 @@ MathDrawingSnapshot snapshot({
   showGrid2D: true,
   showZeros2D: false,
   showExtrema2D: true,
+  showLocalAnalysis2D: true,
   polygonSides3D: 8,
   scene3D:
       scene ??
@@ -572,6 +573,7 @@ void main() {
     expect(s.formulas.last.color, const Color(0xFF0088CC));
     expect(s.parameters['a']!.min, -4);
     expect(s.viewport2D.xMax, 5);
+    expect(s.showLocalAnalysis2D, isTrue);
     expect(
       [s.showAxes2D, s.showGrid2D, s.showZeros2D, s.showExtrema2D],
       [false, true, false, true],
@@ -984,6 +986,7 @@ void main() {
       expect(decoded.showGrid2D, isTrue);
       expect(decoded.showZeros2D, isFalse);
       expect(decoded.showExtrema2D, isFalse);
+      expect(decoded.showLocalAnalysis2D, isFalse);
       expect(decoded.scene3D.map((object) => object.documentId), [
         'object-0',
         'object-1',

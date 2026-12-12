@@ -36,6 +36,7 @@ class MathDrawingSnapshot {
   final bool showGrid2D;
   final bool showZeros2D;
   final bool showExtrema2D;
+  final bool showLocalAnalysis2D;
 
   MathDrawingSnapshot({
     this.version = currentVersion,
@@ -58,6 +59,7 @@ class MathDrawingSnapshot {
     this.showGrid2D = true,
     this.showZeros2D = false,
     this.showExtrema2D = false,
+    this.showLocalAnalysis2D = false,
   }) : formulas = List.unmodifiable([
          for (final formula in formulas)
            formula.copyWith(

@@ -848,6 +848,7 @@ String englishWorkspaceLabel(String source) =>
       '特征点显示': 'Characteristic points',
       '全部显示': 'Show all',
       '极值点': 'Extrema',
+      '局部分析': 'Local analysis',
       'X轴交点': 'X-intercepts',
       'Y轴交点': 'Y-intercepts',
       '图像交点': 'Intersections',

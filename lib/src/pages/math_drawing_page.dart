@@ -95,6 +95,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   final List<_FormulaState> _formulas = [];
   bool _autoColorCycleStarted = false;
   final ScrollController _formulaScroll = ScrollController();
+  bool _showLocalAnalysis = false;
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
@@ -645,6 +646,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           _canvasKey.currentState?.showZeros ??
           _restoredSnapshot?.showZeros2D ??
           false,
+      showLocalAnalysis2D: _showLocalAnalysis,
       showExtrema2D:
           _canvasKey.currentState?.showExtrema ??
           _restoredSnapshot?.showExtrema2D ??
@@ -920,6 +922,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _recordingRestoreBaseline = markSaved;
     _restorePending = true;
     _restoredSnapshot = snapshot;
+    _showLocalAnalysis = snapshot.showLocalAnalysis2D;
     final restoredView = switch (snapshot.activeView) {
       ViewMode.mode2D when widget.options.show2D => ViewMode.mode2D,
       ViewMode.mode3D when widget.options.show3D => ViewMode.mode3D,
@@ -3727,7 +3730,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                 child: MathCanvas(
                   key: _canvasKey,
                   initialExpression: null,
-                  localAnalysis: _selectedLocalDerivative,
+                  showLocalAnalysis: _showLocalAnalysis,
+                  onLocalAnalysisChanged: (visible) {
+                    setState(() => _showLocalAnalysis = visible);
+                    _syncController();
+                  },
+                  localAnalysis: _showLocalAnalysis
+                      ? _selectedLocalDerivative
+                      : null,
                   localAnalysisColor:
                       _selectedAnalysisFormula?.color ?? Colors.deepOrange,
                   labelResolver: widget.options.presentation.labels.resolve,
@@ -3773,7 +3783,19 @@ class _MathDrawingPageState extends State<MathDrawingPage>
             widget.options.canvas2DOverlayBuilder,
             defaultOverlay,
           ),
-          Positioned(left: 8, top: 8, child: _buildLocalAnalysisPanel(cs)),
+          if (_showLocalAnalysis)
+            Positioned(
+              left: 8,
+              top: 8,
+              right: 60,
+              bottom: 8,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: SingleChildScrollView(
+                  child: _buildLocalAnalysisPanel(cs),
+                ),
+              ),
+            ),
         ],
       ),
     );
