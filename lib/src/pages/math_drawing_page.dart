@@ -59,9 +59,14 @@ class MathDrawingPage extends StatefulWidget {
   /// Configures the available views and composable workspace regions.
   final MathWorkspaceOptions options;
 
+  /// Opt into guarding root Back. Return false to veto exit while the host
+  /// is changing a file, before evaluating the editor's unsaved changes.
+  final bool Function()? canExitRoot;
+
   /// Creates a math workspace.
   const MathDrawingPage({
     super.key,
+    this.canExitRoot,
     this.initialExpression,
     this.initialDocument,
     this.initialShowWebView = true,
@@ -73,10 +78,10 @@ class MathDrawingPage extends StatefulWidget {
   });
 
   @override
-  State<MathDrawingPage> createState() => _MathDrawingPageState();
+  State<MathDrawingPage> createState() => MathDrawingPageState();
 }
 
-class _MathDrawingPageState extends State<MathDrawingPage>
+class MathDrawingPageState extends State<MathDrawingPage>
     with SingleTickerProviderStateMixin
     implements PopEntry<Object?> {
   late final TabController _tabController;
@@ -95,11 +100,14 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   final List<_FormulaState> _formulas = [];
   bool _autoColorCycleStarted = false;
   final ScrollController _formulaScroll = ScrollController();
+  double? _formulaPanelHeight;
   bool _showLocalAnalysis = false;
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
   _FormulaState? _activeFormula;
+  _FormulaState? _focusAfterLoad;
+  int _focusRequest = 0;
   bool _mathMode = true;
   bool _keyboardVisible = false;
   int _editorActivation = 0;
@@ -119,7 +127,98 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   List<Object3D> _lastReportedScene = const [];
   MathDrawingSnapshot? _restoredSnapshot;
   MathDrawingDocument? _currentDocument;
+  Map<String, dynamic> _detachedExtensions = const {};
   String? _savedDrawingFingerprint;
+
+  /// Document commands for hosts supplying a custom app bar.
+  String? get documentName => _currentDocument?.name;
+  bool get saving => _pendingDrawingSave != null;
+  Future<void>? _pendingRename;
+  bool get renaming => _pendingRename != null;
+
+  /// Keep host rename and editor saves from replacing each other's target.
+  Future<void> renameDrawing(Future<void> Function(String) rename) async {
+    final name = documentName;
+    if (name == null || _handlingBack || saving || renaming) return;
+    final operation = rename(name);
+    setState(() {
+      _pendingRename = operation;
+    });
+    try {
+      await operation;
+    } finally {
+      if (mounted) setState(() => _pendingRename = null);
+    }
+  }
+
+  /// Close the built-in keyboard when the host hides the editor.
+  void dismissKeyboard() {
+    _focusRequest++;
+    _focusAfterLoad = null;
+    if (_keyboardVisible) _dismissKeyboard();
+  }
+
+  bool get _isDirty =>
+      _savedDrawingFingerprint == null ||
+      _currentDrawingFingerprint() != _savedDrawingFingerprint;
+
+  /// Dirty status for a custom app bar, refreshed after canvas-only edits.
+  bool get hasChanges => _dirtyAtBuild = _isDirty;
+
+  Future<void> saveDrawing({bool saveAs = false}) async {
+    if (!_handlingBack && !saving && !renaming) {
+      await _saveDrawing(saveAs: saveAs);
+    }
+  }
+
+  /// Notify the editor after a successful move, or deletion (null).
+  void fileChanged(String name, String? replacement) {
+    final current = _currentDocument;
+    if (current == null || current.name != name) return;
+    setState(() {
+      _drawingDocumentGeneration++;
+      if (replacement == null) {
+        _detachedExtensions = current.extensions;
+        _currentDocument = null;
+        _savedDrawingFingerprint = null;
+      } else {
+        _currentDocument = MathDrawingDocument(
+          name: replacement,
+          drawing: current.drawing,
+          extensions: current.extensions,
+        );
+      }
+    });
+  }
+
+  // Canvas changes can arrive without rebuilding the workspace. Only request
+  // a new frame for the custom title when its dirty indicator changes.
+  bool? _dirtyAtBuild;
+  bool _checkScheduled = false;
+  Timer? _dirtyRecheck;
+  void _refreshTitle() {
+    if (_checkScheduled || _dirtyAtBuild == null) return;
+    void check() {
+      if (mounted && _dirtyAtBuild != null && _dirtyAtBuild != _isDirty) {
+        setState(() {});
+      }
+    }
+
+    // Show the first change immediately. During a drag, checking whether
+    // the user returned to the saved scene can wait until motion stops.
+    _dirtyRecheck?.cancel();
+    if (_dirtyAtBuild!) {
+      _dirtyRecheck = Timer(const Duration(milliseconds: 150), check);
+      return;
+    }
+    _checkScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkScheduled = false;
+      check();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   bool _restorePending = false;
   int _restoreRequest = 0;
   bool _recordingRestoreBaseline = false;
@@ -272,6 +371,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     }
     _workspaceDialogs.clear();
     _route?.unregisterPopEntry(this);
+    _dirtyRecheck?.cancel();
     canPopNotifier.dispose();
     for (final f in _formulas) {
       f.controller.dispose();
@@ -388,6 +488,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _changeActiveFormula(_FormulaState? formula) {
     final previous = _activeFormula;
+    if (formula != previous) _focusAfterLoad = null;
     _activeFormula = formula;
     if (previous != null && previous != formula && _activeOpenPauses != null) {
       previous.cancelPendingClipboardCommands();
@@ -737,6 +838,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _syncController({_FormulaState? draftRow}) {
     if (_recordingRestoreBaseline) return;
+    _refreshTitle();
     _drawingRevision++;
     if (draftRow != null) draftRow.draftUpdates++;
     final controller = widget.controller;
@@ -799,6 +901,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
 
   void _publish3DChange() {
     if (_recordingRestoreBaseline) return;
+    _refreshTitle();
     _drawingRevision++;
     final controller = widget.controller;
     if (controller == null) return;
@@ -1299,7 +1402,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final document = MathDrawingDocument(
       name: name,
       drawing: _makeSnapshot(),
-      extensions: current?.extensions ?? const {},
+      extensions: current?.extensions ?? _detachedExtensions,
     );
     final savedFingerprint = _drawingFingerprint(
       document.drawing,
@@ -1748,7 +1851,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final route = _route;
     return widget.options.showScaffold &&
         route != null &&
-        !route.isFirst &&
+        (!route.isFirst || widget.canExitRoot != null) &&
         !route.willHandlePopInternally;
   }
 
@@ -1763,6 +1866,9 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (_canCompleteWorkspacePop case final canComplete?) return canComplete();
     if (_keyboardVisible) return false;
     if (!_guardsRouteExit) return true;
+    // Keep root Back routed through Flutter even on platforms that decide
+    // whether to delegate the gesture before the next edit is published.
+    if (widget.canExitRoot != null && _route!.isFirst) return false;
     // The WebView may still have an edit to flush after its keypad closes.
     return !_handlingBack &&
         !_restorePending &&
@@ -1782,6 +1888,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     if (_keyboardVisible) {
       _dismissKeyboard();
     } else if (_guardsRouteExit && !_handlingBack && !_canPopWorkspace) {
+      if (_route!.isFirst && widget.canExitRoot?.call() == false) return;
       unawaited(_confirmRouteExit(_route!, result));
     }
   }
@@ -1813,6 +1920,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     try {
       // Pause the older open request without invalidating its save. The
       // write may still need to ask about overwriting or report an error.
+      if (_pendingRename case final pending?) await pending;
       final pendingSave = _pendingDrawingSave;
       final saveFinished =
           pendingSave == null ||
@@ -1840,6 +1948,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       // approval remains valid only while the route and drawing still match.
       _canCompleteWorkspacePop = () =>
           editorStayedInactive() &&
+          (!route.isFirst || widget.canExitRoot?.call() != false) &&
           _isCurrentDrawingRequest(request, leaving: true) &&
           _guardsRouteExit &&
           !_restorePending &&
@@ -1848,7 +1957,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
           (approvedFingerprint == null
               ? _drawingRevision == approvedRevision
               : _currentDrawingFingerprint() == approvedFingerprint);
-      await route.navigator?.maybePop(result);
+      final handled = await route.navigator?.maybePop(result);
+      if (handled == false && route.isFirst && _canCompleteWorkspacePop!()) {
+        await SystemNavigator.pop();
+      }
     } finally {
       _canCompleteWorkspacePop = null;
       _handlingBack = false;
@@ -1906,6 +2018,20 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       ),
     );
     if (!_isLiveDrawingRequest(request) || selected == null) return;
+    await _replaceDrawing(request, selected);
+  }
+
+  /// Opens a saved file, or creates an untitled drawing when [name] is null.
+  Future<void> openDrawing(String? name) async {
+    if (_handlingBack || renaming || (name != null && name == documentName)) {
+      return;
+    }
+    final request = _beginDrawingRequest();
+    _releaseSupersededOpenPauses();
+    await _replaceDrawing(request, name);
+  }
+
+  Future<void> _replaceDrawing(int request, String? selected) async {
     final pausedEditors = _PausedNativeEditors();
     _activeOpenPauses = pausedEditors;
     final approvedUnreadDrafts = <_FormulaState, _DiscardedFormulaDraft>{};
@@ -1934,6 +2060,21 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     Future<MathDrawingDocument?>? pendingLoad;
     Object? loadError;
     Future<MathDrawingDocument?> loadTarget() async {
+      if (selected == null) {
+        return MathDrawingDocument(
+          name: '__untitled__',
+          drawing: MathDrawingSnapshot(
+            formulas: const [],
+            parameters: const {},
+            activeView: widget.options.initialView,
+            activeTool: ConstructionTool.move,
+            viewport2D: Viewport.defaultViewport(),
+            camera3D: const Camera3D(),
+            projection3D: ProjectionType.parallel,
+            scene3D: const [],
+          ),
+        );
+      }
       if (_writesByName[selected] case final previous?
           when !identical(previous, _pendingDrawingSave)) {
         await previous;
@@ -1968,7 +2109,10 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
       if (!_isCurrentDrawingRequest(request)) return;
       if (loadError case final error?) throw error;
-      if (loaded == null) return;
+      if (loaded == null) {
+        _showError('找不到此绘图文件。请选择其他绘图。');
+        return;
+      }
       MathDrawingDocument document = loaded;
 
       final needsFinalConfirmation =
@@ -1990,11 +2134,11 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         return;
       }
       // Only a write to this target can make the loaded copy stale.
-      while (_pendingSaveName == selected ||
+      while ((selected != null && _pendingSaveName == selected) ||
           targetChanged ||
           !_coversNativeEditors(pausedEditors) ||
           !approvalMatches()) {
-        if (_pendingSaveName == selected) {
+        if (selected != null && _pendingSaveName == selected) {
           if (await _pendingDrawingSave == null) return;
           await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
           if (!_isCurrentDrawingRequest(request)) return;
@@ -2030,7 +2174,8 @@ class _MathDrawingPageState extends State<MathDrawingPage>
       _drawingDocumentGeneration++;
       _pendingDrawingSave = null;
       _pendingSaveName = null;
-      setState(() => _currentDocument = document);
+      _detachedExtensions = const {};
+      setState(() => _currentDocument = selected == null ? null : document);
       _restoreSnapshot(document.drawing, markSaved: true);
     } catch (error) {
       await _waitForVisibleWorkspace(() => _isLiveDrawingRequest(request));
@@ -2089,6 +2234,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _dismissKeyboard() {
+    _focusAfterLoad = null;
     if (_activeEditor case final editor?) unawaited(_dismissEditor(editor));
     setState(() => _keyboardVisible = false);
   }
@@ -2821,6 +2967,41 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     _canvas3DKey.currentState?.replaceFormulaObjects(objects);
   }
 
+  /// Append a row, mounting it first when the list is scrolled away.
+  void addAndFocusFormula() {
+    _addFormula();
+    final row = _formulas.last;
+    final request = ++_focusRequest;
+    bool current() =>
+        mounted &&
+        request == _focusRequest &&
+        _formulas.last == row &&
+        _isWorkspaceRouteCurrent;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!current() || !_formulaScroll.hasClients) {
+        return;
+      }
+      if (row.rowKey.currentContext == null) {
+        _formulaScroll.jumpTo(_formulaScroll.position.maxScrollExtent);
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (!current()) return;
+      final rowContext = row.rowKey.currentContext;
+      if (rowContext != null) {
+        await Scrollable.ensureVisible(rowContext);
+      }
+      if (current()) {
+        final editor = row.editorKey.currentState;
+        if (_mathMode && editor != null && !editor.ready) {
+          _activateFormula(row);
+          _focusAfterLoad = row;
+        } else {
+          await editor?.focusInput(isCurrent: current);
+        }
+      }
+    });
+  }
+
   void _addFormula() {
     final autoColored = _formulas.where((f) => f.autoColor).toList();
     final used = autoColored.map((f) => f.color).toSet();
@@ -3126,6 +3307,7 @@ class _MathDrawingPageState extends State<MathDrawingPage>
     final cs = Theme.of(context).colorScheme;
     final labels = widget.options.presentation.labels;
 
+    _dirtyAtBuild = null;
     final defaultAppBar = AppBar(
       title: Text(labels.resolve(labels.pageTitle)),
       actions: [
@@ -3180,18 +3362,26 @@ class _MathDrawingPageState extends State<MathDrawingPage>
         final compact = widget.options.presentation.isCompactForWidth(
           constraints.maxWidth,
         );
+        final reserveRow =
+            widget.options.presentation.reserveFormulaRow &&
+            widget.options.showFormulaEditor;
+        final selectorMinHeight = !reserveRow
+            ? 48
+            : _keyboardVisible
+            ? 180
+            : 104;
         final hasViewSelector =
             widget.options.show2D &&
             widget.options.show3D &&
             (widget.options.viewSelectorBuilder != null ||
                 (widget.options.showViewSelector &&
-                    constraints.maxHeight >= 48));
+                    constraints.maxHeight >= selectorMinHeight));
         final availableHeight =
             (constraints.maxHeight - (hasViewSelector ? 48 : 0))
                 .clamp(0.0, double.infinity)
                 .toDouble();
         final shortScreen = availableHeight < 560;
-        final formulaListBaseHeight =
+        final preferredFormulaHeight =
             availableHeight *
             (_keyboardVisible
                 ? (shortScreen
@@ -3200,8 +3390,25 @@ class _MathDrawingPageState extends State<MathDrawingPage>
                       ? 0.22
                       : 0.25)
                 : (compact ? 0.32 : 0.4));
+        // Keep a full 48 dp input and its list padding visible on rotation.
+        final formulaListBaseHeight = reserveRow
+            ? preferredFormulaHeight
+                  .clamp(dart_math.min(56.0, availableHeight), availableHeight)
+                  .toDouble()
+            : preferredFormulaHeight;
+        if (reserveRow && _formulaPanelHeight != formulaListBaseHeight) {
+          _formulaPanelHeight = formulaListBaseHeight;
+          if (_keyboardVisible && _activeFormula != null) {
+            _ensureFormulaVisible(_activeFormula!);
+          }
+        }
         final keyboardMaxHeight = _keyboardVisible
-            ? mathKeyboardHeightForViewport(MediaQuery.sizeOf(context).height)
+            ? dart_math.min(
+                mathKeyboardHeightForViewport(
+                  MediaQuery.sizeOf(context).height,
+                ),
+                availableHeight - formulaListBaseHeight,
+              )
             : 0.0;
 
         return Column(
@@ -3648,6 +3855,27 @@ class _MathDrawingPageState extends State<MathDrawingPage>
               onReadyChanged: () {
                 if (!mounted) return;
                 setState(f.forgetRetiredNativeActivation);
+                final editor = f.editorKey.currentState;
+                if (_focusAfterLoad == f && editor != null && editor.ready) {
+                  _focusAfterLoad = null;
+                  if (_keyboardVisible &&
+                      _mathMode &&
+                      _activeFormula == f &&
+                      !editor.inputPausedForOpen &&
+                      _isWorkspaceRouteCurrent) {
+                    final request = _focusRequest;
+                    unawaited(
+                      editor.focusInput(
+                        isCurrent: () =>
+                            mounted &&
+                            request == _focusRequest &&
+                            _keyboardVisible &&
+                            _activeFormula == f &&
+                            _isWorkspaceRouteCurrent,
+                      ),
+                    );
+                  }
+                }
                 _recheckOpenAfterInputSettles?.call();
               },
               onCaretChanged: () {
@@ -4519,34 +4747,38 @@ class _MathDrawingPageState extends State<MathDrawingPage>
   // ==================================================================
 
   Widget _build3DCanvas(ColorScheme cs) {
-    return Column(
+    final sideBySide = widget.options.presentation.sideBySide3DTools;
+    final tools = _workspaceRegion(
+      widget.options.threeDToolsBuilder,
+      widget.options.show3DTools
+          ? Math3DToolbar(
+              activeTool: _current3DTool,
+              polygonSides: _polygonSides,
+              labelResolver: widget.options.presentation.labels.resolve,
+              onPolygonSidesChanged: _setPolygonSides,
+              instruction: _current3DTool == ConstructionTool.move
+                  ? null
+                  : _currentToolInstruction(),
+              instructionIsResolved: true,
+              onToolSelected: (tool) {
+                if (ToolInfo.all[tool]!.behavior == ToolBehavior.command) {
+                  _canvas3DKey.currentState?.performToolCommand(tool);
+                  return;
+                }
+                _setActiveTool(tool);
+              },
+            )
+          : const SizedBox.shrink(),
+    );
+    return Flex(
+      direction: sideBySide ? Axis.horizontal : Axis.vertical,
       children: [
-        // Construction toolbar
         if (widget.options.show3DTools ||
             widget.options.threeDToolsBuilder != null)
-          _workspaceRegion(
-            widget.options.threeDToolsBuilder,
-            widget.options.show3DTools
-                ? Math3DToolbar(
-                    activeTool: _current3DTool,
-                    polygonSides: _polygonSides,
-                    labelResolver: widget.options.presentation.labels.resolve,
-                    onPolygonSidesChanged: _setPolygonSides,
-                    instruction: _current3DTool == ConstructionTool.move
-                        ? null
-                        : _currentToolInstruction(),
-                    instructionIsResolved: true,
-                    onToolSelected: (tool) {
-                      if (ToolInfo.all[tool]!.behavior ==
-                          ToolBehavior.command) {
-                        _canvas3DKey.currentState?.performToolCommand(tool);
-                        return;
-                      }
-                      _setActiveTool(tool);
-                    },
-                  )
-                : const SizedBox.shrink(),
-          ),
+          if (sideBySide)
+            Flexible(child: SingleChildScrollView(primary: false, child: tools))
+          else
+            tools,
         // 3D canvas
         Expanded(
           child: Padding(

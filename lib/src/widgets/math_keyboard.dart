@@ -599,6 +599,8 @@ class _MathKeyboardState extends State<MathKeyboard> {
                     .clamp(0.0, double.infinity)
                     .toDouble();
             if (constraints.hasBoundedHeight && constraints.maxHeight < 180) {
+              // Leave at least one key row above the 44 dp pager.
+              final scrollPager = constraints.maxHeight < 44 + _keyHeight + 4;
               return Column(
                 children: [
                   Expanded(
@@ -610,11 +612,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
                           toolbar,
                           categoryHeading,
                           _keyArea(keys, keysPerPage),
+                          if (scrollPager) _pageNavigation(),
                         ],
                       ),
                     ),
                   ),
-                  _pageNavigation(),
+                  if (!scrollPager) _pageNavigation(),
                 ],
               );
             }

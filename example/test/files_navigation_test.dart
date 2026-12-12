@@ -78,6 +78,39 @@ class UnavailableStorage extends MathDrawingStorage {
 }
 
 void main() {
+  for (final (language, source, message) in [
+    (
+      'zh',
+      '{"format":"visual-math-drawing"}',
+      '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
+    ),
+    (
+      'en',
+      '{"format":"visual-math-drawing","version":1,"requiredFeatures":false}',
+      'The drawing has invalid or unsupported feature information. Open it with a compatible version or restore a backup.',
+    ),
+  ]) {
+    testWidgets('shell explains malformed metadata in $language', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': language,
+        'math_drawing_mathematical_input': false,
+      });
+      final storage = SerializedStorage()..files['Malformed'] = source;
+      await tester.pumpWidget(buildTestExampleApp(storage));
+      await pumpStartupToWorkspace(tester);
+      await tester.tap(find.text(language == 'en' ? 'Files' : '文件'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Malformed'));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      expect(
+        find.byTooltip(language == 'en' ? 'Untitled' : '未命名'),
+        findsOneWidget,
+      );
+    }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  }
   testWidgets('mobile startup exposes the drawing manager in Files', (
     tester,
   ) async {
@@ -132,7 +165,7 @@ void main() {
       );
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
-      await tester.pageBack();
+      await tester.tap(find.text('Files'));
       await tester.pumpAndSettle();
     }
 

@@ -1353,17 +1353,33 @@ class MathFormulaFieldState extends State<MathFormulaField>
     return synced;
   }
 
+  /// Focus the input without changing the user's selected input mode.
+  Future<void> focusInput({required bool Function() isCurrent}) async {
+    if (widget.mathematical) {
+      await _activateInput(isCurrent: isCurrent);
+    } else {
+      _sourceFocus.requestFocus();
+    }
+  }
+
+  @override
   Future<void> activate() async {
     super.activate();
+    await _activateInput();
+  }
+
+  Future<void> _activateInput({bool Function()? isCurrent}) async {
     final generation = _webGeneration;
     _resumeOpenInput();
     _sourceFocus.unfocus();
     await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-    if (!mounted || generation != _webGeneration) return;
+    if (!mounted || generation != _webGeneration || isCurrent?.call() == false)
+      return;
     widget.onActivate();
     await _enqueue(() async {
-      if (_ready)
+      if (_ready && isCurrent?.call() != false) {
         await _evaluateQueuedJavascript(source: 'window.stroomMath.activate()');
+      }
     });
   }
 

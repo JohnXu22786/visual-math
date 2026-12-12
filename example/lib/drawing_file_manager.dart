@@ -25,6 +25,9 @@ class FilesPage extends StatelessWidget {
 
 class _DrawingFileManager extends StatefulWidget {
   const _DrawingFileManager({
+    super.key,
+    this.openDrawing,
+    this.fileChanged,
     required this.documentStorage,
     this.isActive = true,
     this.isEnglish = false,
@@ -33,6 +36,8 @@ class _DrawingFileManager extends StatefulWidget {
   });
 
   final MathDrawingStorage documentStorage;
+  final Future<void> Function(String?)? openDrawing;
+  final void Function(String, String?)? fileChanged;
   final bool isActive;
   final bool isEnglish;
   final bool? mathematicalMode;
@@ -104,6 +109,10 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
     setState(() => _busy = true);
     FocusScope.of(context).unfocus();
     try {
+      if (widget.openDrawing case final open?) {
+        await open(name);
+        return;
+      }
       final storage = widget.documentStorage;
       final document = name == null ? null : await storage.load(name);
       if (!mounted || !widget.isActive || storage != widget.documentStorage) {
@@ -147,18 +156,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
       final message = switch (error) {
         FormatException(:final message)
             when message.startsWith('Unsupported .vm document version:') =>
-          _text(
-            '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。',
-            'The drawing version is invalid or unsupported. Open it with a compatible version or restore a backup.',
-          ),
+          _text(_invalidVersion, _invalidVersionEn),
         FormatException(:final message)
             when message.startsWith(
               'This document requires unsupported features.',
             ) =>
-          _text(
-            '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。',
-            'The drawing has invalid or unsupported feature information. Open it with a compatible version or restore a backup.',
-          ),
+          _text(_invalidFeatures, _invalidFeaturesEn),
         FormatException() => _text(
           '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。',
           'The drawing format is invalid or damaged. Select another file or restore a backup.',
@@ -268,6 +271,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
         }
         return;
       }
+      if (mounted && rename) widget.fileChanged?.call(name, next);
       if (mounted) setState(_refresh);
     } on DuplicateDrawingException {
       if (mounted) {
@@ -348,6 +352,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
         try {
           await manager.delete(name);
           deletedNames.add(name);
+          if (mounted) widget.fileChanged?.call(name, null);
         } catch (_) {
           // Keep failed drawings selected and finish the confirmed batch.
         }
@@ -507,7 +512,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
               IconButton(
                 tooltip: _text('新建绘图', 'New drawing'),
                 onPressed: _busy ? null : _open,
-                icon: const Icon(Icons.add),
+                icon: const _AddIcon(file: true),
               ),
             ],
           ],
@@ -725,6 +730,23 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
 
 enum _FileAction { open, select, copy, rename, delete }
 
+const _invalidVersion = '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。';
+
+const _invalidFeatures = '绘图文件的功能信息无效，或包含当前版本不支持的内容。请使用兼容版本打开，或从备份恢复。';
+
+const _invalidVersionEn =
+    'The drawing version is invalid or unsupported. Open it with a compatible version or restore a backup.';
+
+const _invalidFeaturesEn =
+    'The drawing has invalid or unsupported feature information. Open it with a compatible version or restore a backup.';
+
+String _chineseFileWorkspaceLabel(String source) =>
+    const {
+      '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。': _invalidVersion,
+      '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。': _invalidFeatures,
+    }[source] ??
+    source;
+
 String _englishFileWorkspaceLabel(String source) =>
     const {
       '名称': 'Name',
@@ -750,8 +772,8 @@ String _englishFileWorkspaceLabel(String source) =>
       '无法保存绘图：{error}': 'Could not save the drawing: {error}',
       '无法读取绘图列表：{error}': 'Could not load drawings: {error}',
       '无法打开绘图：{error}': 'Could not open the drawing: {error}',
-      '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。': 'The drawing version is unsupported. Open it with a compatible version or choose another .vm file.',
-      '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。': 'This drawing uses unsupported features. Open it with a compatible version or choose another .vm file.',
+      '此绘图文件版本暂不受支持。请使用兼容版本打开，或选择其他 .vm 文件。': _invalidVersionEn,
+      '此绘图文件包含当前版本不支持的内容。请使用兼容版本打开，或选择其他 .vm 文件。': _invalidFeaturesEn,
       '绘图文件格式无效或已损坏。请重新选择文件，或从备份恢复。': 'The drawing format is invalid or damaged. Select another file or restore a backup.',
     }[source] ??
     englishWorkspaceLabel(source);

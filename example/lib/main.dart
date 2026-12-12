@@ -9,6 +9,7 @@ import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
 
 part 'drawing_file_manager.dart';
+part 'drawing_bar.dart';
 part 'settings_destination.dart';
 
 void main() => runApp(const VisualMathExampleApp());
@@ -286,23 +287,123 @@ class _VisualMathShell extends StatefulWidget {
 class _VisualMathShellState extends State<_VisualMathShell> {
   static const _breakpoint = 720.0;
   int _selectedIndex = 0;
+  final _editor = GlobalKey<MathDrawingPageState>();
+  final _files = GlobalKey<_DrawingFileManagerState>();
+  final _controller = MathDrawingController();
+  bool _opening = false;
+
+  void _select(int index) {
+    if (_opening ||
+        _editor.currentState?.saving == true ||
+        _files.currentState?._busy == true) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    if (index != 0) _editor.currentState?.dismissKeyboard();
+    setState(() => _selectedIndex = index);
+  }
+
+  Future<void> _open(String? name) async {
+    FocusScope.of(context).unfocus();
+    if (_opening) return;
+    setState(() {
+      _selectedIndex = 0;
+      _opening = true;
+    });
+    try {
+      await _editor.currentState!.openDrawing(name);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  PreferredSizeWidget _drawingBar(BuildContext context, PreferredSizeWidget _) {
+    final editor = _editor.currentState!;
+    return _DrawingBar(
+      editor: editor,
+      opening: _opening,
+      viewController: editor.widget.options.showViewSelector
+          ? null
+          : _controller,
+      english: widget.isEnglish,
+      onOpen: () => _select(1),
+      onNew: () => _open(null),
+      onRename:
+          widget.documentStorage.fileManagement != null &&
+              editor.documentName != null
+          ? () => editor.renameDrawing(
+              (name) => _files.currentState!._copyOrRename(name, rename: true),
+            )
+          : null,
+    );
+  }
 
   List<String> get _destinations => widget.isEnglish
-      ? const ['Home', 'Files', 'Settings']
-      : const ['主页', '文件', '设置'];
+      ? const ['Draw', 'Files', 'Settings']
+      : const ['绘图', '文件', '设置'];
 
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= _breakpoint;
+    final media = MediaQuery.of(context);
+    final height =
+        media.size.height - media.padding.vertical - media.viewInsets.bottom;
+    final short = height < 360;
     final titles = _destinations;
+    final warning = widget.warningSummary;
+    final compactWarning = warning != null && height < 480;
+    Widget filesIcon(IconData icon) {
+      if (!compactWarning) return Icon(icon);
+      return Tooltip(
+        message: warning,
+        child: Badge(
+          label: const Icon(
+            Icons.warning_amber_outlined,
+            size: 14,
+            color: Colors.white,
+          ),
+          child: Icon(icon),
+        ),
+      );
+    }
+
     final pages = [
-      _HomeDestination(
+      MathDrawingPage(
+        key: _editor,
+        controller: _controller,
+        canExitRoot: () => _files.currentState?._busy != true,
         documentStorage: widget.documentStorage,
-        isEnglish: widget.isEnglish,
-        mathematicalMode: widget.mathematicalMode,
+        initialMathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        options: MathWorkspaceOptions(
+          persistence: const MathWorkspacePersistence(enabled: false),
+          appBarBuilder: _drawingBar,
+          showViewSelector: !short,
+          threeDToolsBuilder: short
+              ? null
+              : (_, tools, _) => Flexible(
+                  child: SingleChildScrollView(primary: false, child: tools),
+                ),
+          presentation: MathWorkspacePresentation(
+            reserveFormulaRow: true,
+            sideBySide3DTools: short,
+            canvasInset: short ? EdgeInsets.zero : null,
+            labels: widget.isEnglish
+                ? _englishAppWorkspaceLabels(
+                    translate: _englishFileWorkspaceLabel,
+                  )
+                : const MathWorkspaceLabels(
+                    translate: _chineseFileWorkspaceLabel,
+                  ),
+            responsiveBreakpoint: 720,
+          ),
+        ),
       ),
       _DrawingFileManager(
+        key: _files,
+        openDrawing: _open,
+        fileChanged: (name, replacement) =>
+            _editor.currentState?.fileChanged(name, replacement),
         documentStorage: widget.documentStorage,
         isActive: _selectedIndex == 1,
         isEnglish: widget.isEnglish,
@@ -323,25 +424,29 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final content = IndexedStack(index: _selectedIndex, children: pages);
 
     return Scaffold(
-      appBar: _selectedIndex == 1
+      appBar: _selectedIndex != 2
           ? null
           : AppBar(title: Text(titles[_selectedIndex])),
       body: SafeArea(
-        top: _selectedIndex == 1,
+        top: _selectedIndex != 2,
         bottom: false,
         child: Column(
           children: [
-            if (widget.warningSummary != null)
+            if (warning != null && !compactWarning)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                constraints: BoxConstraints(maxHeight: height / 4),
                 color: Theme.of(context).colorScheme.errorContainer,
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_outlined),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(widget.warningSummary!)),
-                  ],
+                child: SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.warning_amber_outlined),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(warning)),
+                    ],
+                  ),
                 ),
               ),
             Expanded(
@@ -351,18 +456,17 @@ class _VisualMathShellState extends State<_VisualMathShell> {
                     NavigationRail(
                       scrollable: true,
                       selectedIndex: _selectedIndex,
-                      onDestinationSelected: (index) =>
-                          setState(() => _selectedIndex = index),
+                      onDestinationSelected: _select,
                       labelType: NavigationRailLabelType.all,
                       destinations: [
                         NavigationRailDestination(
-                          icon: const Icon(Icons.home_outlined),
-                          selectedIcon: const Icon(Icons.home),
+                          icon: const Icon(Icons.draw_outlined),
+                          selectedIcon: const Icon(Icons.draw),
                           label: Text(titles[0]),
                         ),
                         NavigationRailDestination(
-                          icon: const Icon(Icons.folder_outlined),
-                          selectedIcon: const Icon(Icons.folder),
+                          icon: filesIcon(Icons.folder_outlined),
+                          selectedIcon: filesIcon(Icons.folder),
                           label: Text(titles[1]),
                         ),
                         NavigationRailDestination(
@@ -387,18 +491,21 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
+              height: short ? 48 : null,
+              labelBehavior: short
+                  ? NavigationDestinationLabelBehavior.alwaysHide
+                  : null,
               selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) =>
-                  setState(() => _selectedIndex = index),
+              onDestinationSelected: _select,
               destinations: [
                 NavigationDestination(
-                  icon: const Icon(Icons.home_outlined),
-                  selectedIcon: const Icon(Icons.home),
+                  icon: const Icon(Icons.draw_outlined),
+                  selectedIcon: const Icon(Icons.draw),
                   label: titles[0],
                 ),
                 NavigationDestination(
-                  icon: const Icon(Icons.folder_outlined),
-                  selectedIcon: const Icon(Icons.folder),
+                  icon: filesIcon(Icons.folder_outlined),
+                  selectedIcon: filesIcon(Icons.folder),
                   label: titles[1],
                 ),
                 NavigationDestination(
@@ -410,44 +517,6 @@ class _VisualMathShellState extends State<_VisualMathShell> {
             ),
     );
   }
-}
-
-class _HomeDestination extends StatelessWidget {
-  const _HomeDestination({
-    required this.documentStorage,
-    required this.isEnglish,
-    required this.mathematicalMode,
-    required this.onMathematicalModeChanged,
-  });
-
-  final MathDrawingStorage documentStorage;
-  final bool isEnglish;
-  final bool mathematicalMode;
-  final ValueChanged<bool> onMathematicalModeChanged;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Expanded(
-        child: MathDrawingPage(
-          documentStorage: documentStorage,
-          initialMathematicalMode: mathematicalMode,
-          onMathematicalModeChanged: onMathematicalModeChanged,
-          options: MathWorkspaceOptions(
-            persistence: const MathWorkspacePersistence(enabled: false),
-            showScaffold: false,
-            showAppBar: false,
-            presentation: MathWorkspacePresentation(
-              labels: isEnglish
-                  ? _englishAppWorkspaceLabels()
-                  : const MathWorkspaceLabels(view2D: '2D', view3D: '3D'),
-              responsiveBreakpoint: 720,
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
 }
 
 /// Demonstrates composing the exported editor, keyboard, parameter controls,
@@ -937,6 +1006,8 @@ String englishWorkspaceLabel(String source) =>
       '切换到 LaTeX 输入': 'Switch to LaTeX input',
       '设置定义域': 'Set domain',
       '保存绘图': 'Save drawing',
+      '找不到此绘图文件。请选择其他绘图。':
+          'This drawing could not be found. Select another drawing.',
       '另存为': 'Save as',
       '原绘图已被移除或更改，请另存为。':
           'The original drawing was removed or changed. Use Save as.',
