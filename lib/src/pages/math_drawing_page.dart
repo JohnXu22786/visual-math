@@ -100,7 +100,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final List<_FormulaState> _formulas = [];
   bool _autoColorCycleStarted = false;
   final ScrollController _formulaScroll = ScrollController();
-  double? _formulaPanelHeight;
+  double? _workspaceHeight;
   bool _showLocalAnalysis = false;
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
@@ -110,6 +110,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   int _focusRequest = 0;
   bool _mathMode = true;
   bool _keyboardVisible = false;
+  bool? _reportedKeyboardVisibility;
+  bool _keyboardDismissalRequested = false;
   int _editorActivation = 0;
   bool _modeTouched = false;
   static const _modePreference = 'math_drawing_mathematical_input';
@@ -415,6 +417,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       }
     }
     _modeTouched = true;
+    _keyboardDismissalRequested = false;
     setState(() {
       _mathMode = mathematical;
       _changeActiveFormula(formula);
@@ -481,6 +484,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _activateFormula(_FormulaState formula) {
     if (!_mathMode) return;
+    _keyboardDismissalRequested = false;
     final activation = ++_editorActivation;
     final previous = _activeFormula;
     if (previous != null && previous != formula) {
@@ -1910,7 +1914,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void onPopInvokedWithResult(bool didPop, Object? result) {
     if (didPop) return;
     if (_keyboardVisible) {
-      _dismissKeyboard();
+      _dismissKeyboard(invalidatePendingActivation: false);
     } else if (_guardsRouteExit && !_handlingBack && !_canPopWorkspace) {
       if (_route!.isFirst && widget.canExitRoot?.call() == false) return;
       unawaited(_confirmRouteExit(_route!, result));
@@ -2257,11 +2261,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return formula;
   }
 
-  void _dismissKeyboard() {
+  void _dismissKeyboard({bool invalidatePendingActivation = true}) {
+    _keyboardDismissalRequested = invalidatePendingActivation;
     _activeFormula?.cancelPendingClipboardCommands();
     _focusRequest++;
     _focusAfterLoad = null;
-    if (_activeEditor case final editor?) unawaited(_dismissEditor(editor));
+    if (_activeEditor case final editor?) {
+      unawaited(
+        _dismissEditor(
+          editor,
+          invalidatePendingActivation: invalidatePendingActivation,
+        ),
+      );
+    }
     setState(() => _keyboardVisible = false);
   }
 
@@ -2274,13 +2286,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
     unawaited(_flushEditors());
   }
 
-  Future<void> _dismissEditor(MathFormulaFieldState editor) async {
+  Future<void> _dismissEditor(
+    MathFormulaFieldState editor, {
+    bool invalidatePendingActivation = false,
+  }) async {
     final formula = _activeFormula;
     final activation = formula?.webActivationAwaitingFlush;
     if (formula == null || activation == null) {
-      await editor.dismiss();
+      await editor.dismiss(invalidateActivation: invalidatePendingActivation);
       return;
     }
+    if (invalidatePendingActivation) editor.invalidatePendingActivation();
     final blurred = await editor.blurAndFlush();
     if (!mounted ||
         !blurred ||
@@ -3397,103 +3413,196 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
     final workspace = LayoutBuilder(
       builder: (context, constraints) {
-        final compact = widget.options.presentation.isCompactForWidth(
-          constraints.maxWidth,
-        );
+        final presentation = widget.options.presentation;
+        final compact =
+            presentation.density == MathWorkspaceDensity.compact ||
+            constraints.maxWidth <
+                (presentation.responsiveBreakpoint > 0
+                    ? presentation.responsiveBreakpoint
+                    : MathWorkspacePresentation.defaultResponsiveBreakpoint);
+        if (_workspaceHeight != constraints.maxHeight) {
+          _workspaceHeight = constraints.maxHeight;
+          if (_keyboardVisible && _activeFormula != null) {
+            _ensureFormulaVisible(_activeFormula!);
+          }
+        }
         final reserveRow =
             widget.options.presentation.reserveFormulaRow &&
             widget.options.showFormulaEditor;
-        final selectorMinHeight = !reserveRow
-            ? 48
-            : _keyboardVisible
-            ? 180
-            : 104;
+        final selectorMinHeight = _keyboardVisible
+            ? (compact
+                  ? 220
+                  : reserveRow
+                  ? 180
+                  : 104)
+            : reserveRow
+            ? 104
+            : 48;
         final hasViewSelector =
             widget.options.show2D &&
             widget.options.show3D &&
             (widget.options.viewSelectorBuilder != null ||
                 (widget.options.showViewSelector &&
                     constraints.maxHeight >= selectorMinHeight));
-        final availableHeight =
-            (constraints.maxHeight - (hasViewSelector ? 48 : 0))
-                .clamp(0.0, double.infinity)
-                .toDouble();
-        final shortScreen = availableHeight < 560;
-        final preferredFormulaHeight =
-            availableHeight *
-            (_keyboardVisible
-                ? (shortScreen
-                      ? 0.28
-                      : compact
-                      ? 0.22
-                      : 0.25)
-                : (compact ? 0.32 : 0.4));
-        // Keep a full 48 dp input and its list padding visible on rotation.
-        final formulaListBaseHeight = reserveRow
-            ? preferredFormulaHeight
-                  .clamp(dart_math.min(56.0, availableHeight), availableHeight)
-                  .toDouble()
-            : preferredFormulaHeight;
-        if (reserveRow && _formulaPanelHeight != formulaListBaseHeight) {
-          _formulaPanelHeight = formulaListBaseHeight;
-          if (_keyboardVisible && _activeFormula != null) {
-            _ensureFormulaVisible(_activeFormula!);
-          }
-        }
-        final keyboardMaxHeight = _keyboardVisible
-            ? dart_math.min(
-                mathKeyboardHeightForViewport(
-                  MediaQuery.sizeOf(context).height,
-                ),
-                availableHeight - formulaListBaseHeight,
-              )
+        // A host may request a low breakpoint, but the split still needs room
+        // for the minimum formula panel and a useful plot viewport.
+        final hasFormulaPanel =
+            widget.options.showFormulaEditor ||
+            widget.options.showParameterControls ||
+            widget.options.formulaEditorBuilder != null ||
+            widget.options.parameterControlsBuilder != null;
+        final hostOwnedFormulaComposition =
+            presentation.responsiveBreakpoint <= 0 &&
+            widget.options.formulaEditorBuilder != null &&
+            !widget.options.showFormulaEditor;
+        final wideLayout =
+            !compact &&
+            constraints.maxWidth >= 620 &&
+            !hostOwnedFormulaComposition;
+        final formulaPanel = _buildFormulaPanel(cs);
+        final keyboardOpen =
+            _keyboardVisible &&
+            (widget.options.showKeyboard ||
+                widget.options.keyboardBuilder != null) &&
+            _activeFormula != null;
+        final viewportSize = MediaQuery.sizeOf(context);
+        final shortWideLandscape =
+            !compact &&
+            viewportSize.width >= 600 &&
+            constraints.maxHeight <= 400;
+        final keyboardPreferredHeight = shortWideLandscape
+            ? 248.0
+            : mathKeyboardHeightForViewport(viewportSize.height);
+        final minimumCanvasHeight = constraints.maxHeight >= 120 ? 40.0 : 0.0;
+        final keyboardReservedHeight = wideLayout
+            ? (hasFormulaPanel ? 56.0 : 0.0)
+            : (hasViewSelector ? 48.0 : 0.0) +
+                  (hasFormulaPanel ? 48.0 : 0.0) +
+                  minimumCanvasHeight;
+        final keyboardHeightLimit = dart_math.max(
+          0.0,
+          constraints.maxHeight - keyboardReservedHeight,
+        );
+        final keyboardHeight = keyboardOpen
+            ? keyboardPreferredHeight.clamp(0.0, keyboardHeightLimit).toDouble()
             : 0.0;
-
-        return Column(
-          children: [
-            if (hasViewSelector)
-              _workspaceRegion(
+        final keyboard = keyboardOpen
+            ? SizedBox(
+                height: keyboardHeight,
+                child: _workspaceRegion(
+                  widget.options.keyboardBuilder,
+                  widget.options.showKeyboard
+                      ? _buildKeyboard()
+                      : const SizedBox.shrink(),
+                ),
+              )
+            : const SizedBox.shrink();
+        final selector = hasViewSelector
+            ? _workspaceRegion(
                 widget.options.viewSelectorBuilder,
                 widget.options.showViewSelector
                     ? _buildTabBar(cs)
                     : const SizedBox.shrink(),
-              ),
-            if (widget.options.showFormulaEditor ||
-                widget.options.showParameterControls ||
-                widget.options.formulaEditorBuilder != null ||
-                widget.options.parameterControlsBuilder != null)
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: formulaListBaseHeight,
-                  minHeight: 0,
+              )
+            : const SizedBox.shrink();
+        Widget content;
+        if (wideLayout && (hasFormulaPanel || keyboardOpen)) {
+          final leftWidth = (constraints.maxWidth * 0.36).clamp(300.0, 390.0);
+          content = Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: leftWidth,
+                child: Column(
+                  children: [
+                    if (hasFormulaPanel)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
+                          child: formulaPanel,
+                        ),
+                      ),
+                    if (keyboardOpen) keyboard,
+                  ],
                 ),
-                child: _buildFormulaPanel(cs),
               ),
-            Expanded(child: _buildAvailableCanvases(cs)),
-            if (_keyboardVisible &&
-                (widget.options.showKeyboard ||
-                    widget.options.keyboardBuilder != null) &&
-                _activeFormula != null)
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: keyboardMaxHeight),
-                child: SizedBox(
-                  height: keyboardMaxHeight,
-                  child: _workspaceRegion(
-                    widget.options.keyboardBuilder,
-                    widget.options.showKeyboard
-                        ? _buildKeyboard()
-                        : const SizedBox.shrink(),
+              const VerticalDivider(width: 1, thickness: 1),
+              Expanded(
+                child: Column(
+                  children: [
+                    if (hasViewSelector) selector,
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: _buildAvailableCanvases(cs),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        } else {
+          final desiredFormulaHeight = hostOwnedFormulaComposition
+              ? constraints.maxHeight * (keyboardOpen ? 0.28 : 0.4)
+              : keyboardOpen
+              ? (_formulas.length * 60.0 + 16).clamp(72.0, 168.0)
+              : (_formulas.length * 68.0 + 24).clamp(108.0, 264.0);
+          final phoneFormulaHeight = desiredFormulaHeight
+              .clamp(
+                0.0,
+                dart_math.max(
+                  0.0,
+                  constraints.maxHeight -
+                      (hasViewSelector ? 48 : 0) -
+                      keyboardHeight -
+                      minimumCanvasHeight,
+                ),
+              )
+              .toDouble();
+          content = Column(
+            children: [
+              if (hasViewSelector) selector,
+              if (hasFormulaPanel)
+                SizedBox(
+                  height: phoneFormulaHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: formulaPanel,
                   ),
                 ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: _buildAvailableCanvases(cs),
+                ),
               ),
-            if (_keyboardVisible && _activeFormula != null)
+              if (keyboardOpen) keyboard,
+            ],
+          );
+        }
+        if (keyboardOpen) {
+          content = Column(
+            children: [
+              Expanded(child: content),
               _buildFallbackEditor(),
-          ],
-        );
+            ],
+          );
+        }
+        return content;
       },
     );
 
     canPopNotifier.updateKeyboardVisibility(_keyboardVisible);
+    if (_reportedKeyboardVisibility != _keyboardVisible) {
+      final visibility = _keyboardVisible;
+      _reportedKeyboardVisibility = visibility;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.options.onKeyboardVisibilityChanged?.call(visibility);
+        }
+      });
+    }
     return widget.options.showScaffold
         ? Scaffold(
             appBar:
@@ -3588,7 +3697,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
         labelResolver: widget.options.presentation.labels.resolve,
         errorBuilder: widget.options.presentation.errorBuilder,
         onModeChanged: (_) {},
-        onActivate: () => _activateFormula(_activeFormula!),
+        onActivate: () => _activateFormulaFromEditor(_activeFormula!),
+        onActivationStarted: _markFormulaActivationStarted,
         onChanged: () {
           if (mounted) setState(() {});
         },
@@ -3604,6 +3714,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
   );
 
   MathFormulaFieldState? get _activeEditor => _editorFor(_activeFormula);
+
+  void _markFormulaActivationStarted() {
+    _keyboardDismissalRequested = false;
+  }
+
+  void _activateFormulaFromEditor(_FormulaState formula) {
+    if (_keyboardDismissalRequested) return;
+    _activateFormula(formula);
+  }
 
   MathFormulaFieldState? _editorFor(_FormulaState? formula) {
     final editor = formula?.editorKey.currentState;
@@ -3874,7 +3993,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
               errorBuilder: widget.options.presentation.errorBuilder,
               fillColor: f.color.withValues(alpha: 0.06),
               onModeChanged: (mode) => _setMode(mode, f),
-              onActivate: () => _activateFormula(f),
+              onActivate: () => _activateFormulaFromEditor(f),
+              onActivationStarted: _markFormulaActivationStarted,
               onNativeBlur: () => _onWebEditorBlur(f),
               onNativeInputSettled: () => _recheckOpenAfterInputSettles?.call(),
               onSourceEdited: f.replaceSource,

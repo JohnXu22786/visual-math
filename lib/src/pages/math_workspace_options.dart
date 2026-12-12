@@ -115,6 +115,8 @@ class MathWorkspaceInteractionPolicy {
 /// Flutter [Theme] remains the source of colors and typography. These options
 /// adjust package layout and provide localized labels and error surfaces.
 class MathWorkspacePresentation {
+  static const defaultResponsiveBreakpoint = 720.0;
+
   final MathWorkspaceLabels labels;
   final MathWorkspaceDensity density;
 
@@ -150,7 +152,8 @@ class MathWorkspacePresentation {
   }) : assert(responsiveBreakpoint >= 0);
 
   /// Whether the compact layout should be used for the supplied width.
-  /// A zero breakpoint keeps the default layout at every width.
+  /// A zero breakpoint keeps the requested density at every width. The page
+  /// still applies its own automatic layout threshold unless a host sets one.
   bool isCompactForWidth(double width) =>
       density == MathWorkspaceDensity.compact || width < responsiveBreakpoint;
 
@@ -360,6 +363,9 @@ class MathWorkspaceOptions {
   /// Wraps or replaces the default app bar.
   final MathWorkspaceAppBarBuilder? appBarBuilder;
 
+  /// Notifies an embedding host when the built-in formula keyboard opens or closes.
+  final ValueChanged<bool>? onKeyboardVisibilityChanged;
+
   /// Wraps or replaces the built-in 2D/3D selector.
   final MathWorkspaceRegionBuilder? viewSelectorBuilder;
 
@@ -404,6 +410,7 @@ class MathWorkspaceOptions {
     this.show3DTools = true,
     this.show2DCanvasActions = true,
     this.appBarBuilder,
+    this.onKeyboardVisibilityChanged,
     this.viewSelectorBuilder,
     this.formulaEditorBuilder,
     this.parameterControlsBuilder,

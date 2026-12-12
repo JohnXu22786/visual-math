@@ -297,6 +297,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   final _files = GlobalKey<_DrawingFileManagerState>();
   final _controller = MathDrawingController();
   bool _opening = false;
+  bool _keyboardOpen = false;
 
   void _select(int index) {
     if (_opening ||
@@ -384,6 +385,11 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         options: MathWorkspaceOptions(
           persistence: const MathWorkspacePersistence(enabled: false),
           appBarBuilder: _drawingBar,
+          onKeyboardVisibilityChanged: (visible) {
+            if (mounted && _keyboardOpen != visible) {
+              setState(() => _keyboardOpen = visible);
+            }
+          },
           showViewSelector: !short,
           threeDToolsBuilder: short
               ? null
@@ -401,7 +407,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
                 : const MathWorkspaceLabels(
                     translate: _chineseFileWorkspaceLabel,
                   ),
-            responsiveBreakpoint: 720,
+            // The outer NavigationRail removes about 80 dp from the workspace;
+            // leave enough width for the split layout at 800 dp landscape.
+            responsiveBreakpoint: 700,
           ),
         ),
       ),
@@ -496,7 +504,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
           ],
         ),
       ),
-      bottomNavigationBar: wide
+      bottomNavigationBar: wide || (_selectedIndex == 0 && _keyboardOpen)
           ? null
           : NavigationBar(
               height: short ? 48 : null,

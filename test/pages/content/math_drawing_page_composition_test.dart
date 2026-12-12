@@ -453,6 +453,7 @@ void main() {
     tester,
   ) async {
     expect(const MathWorkspacePresentation().isCompactForWidth(400), isFalse);
+    expect(const MathWorkspacePresentation().isCompactForWidth(800), isFalse);
     const inset = EdgeInsets.fromLTRB(17, 19, 17, 21);
     await tester.pumpWidget(
       MaterialApp(
