@@ -359,6 +359,66 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pagination gaps stay balanced when the system keyboard covers safe area',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewPadding);
+      addTearDown(tester.view.resetViewInsets);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: 430,
+                height: 400,
+                child: MathKeyboard(
+                  activeLabel: '公式 1',
+                  persistenceEnabled: false,
+                  onDismiss: () {},
+                  onCancel: () {},
+                  onPlot: () {},
+                  onCommand: (_, _) async {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final keyboard = tester.getRect(find.byType(MathKeyboard));
+      final lastKeyRow = tester.getRect(
+        find
+            .ancestor(of: find.byTooltip('⌫'), matching: find.byType(Row))
+            .first,
+      );
+      final pagination = tester.getRect(
+        find
+            .ancestor(
+              of: find.byTooltip('上一页'),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is SizedBox && widget.height == 44,
+              ),
+            )
+            .first,
+      );
+      final gapAbovePagination = pagination.top - lastKeyRow.bottom;
+      final gapBelowPagination = keyboard.bottom - pagination.bottom;
+
+      expect(gapAbovePagination, closeTo(gapBelowPagination, 1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('category order is merged, draggable, selected, and persisted', (
     tester,
   ) async {
