@@ -195,6 +195,74 @@ Future<NavigatorState> _pushWorkspace(
 }
 
 void main() {
+  testWidgets('local analysis toggles and restores on a narrow canvas', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+          options: const MathWorkspaceOptions(
+            show3D: false,
+            showFormulaEditor: false,
+            showKeyboard: false,
+          ),
+          initialDocument: MathDrawingDocument(
+            name: 'Constant',
+            drawing: MathDrawingSnapshot(
+              formulas: [FormulaEntry(rawExpression: '2')],
+              parameters: const {},
+              activeView: ViewMode.mode2D,
+              activeTool: ConstructionTool.move,
+              viewport2D: Viewport.defaultViewport(),
+              camera3D: const Camera3D(),
+              projection3D: ProjectionType.parallel,
+              scene3D: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await _pumpWorkspace(tester);
+    final panel = find.text('选择函数与分析位置');
+    MathCanvas canvas() => tester.widget<MathCanvas>(find.byType(MathCanvas));
+    Future<void> toggle() async {
+      await tester.tap(find.byTooltip('视图设置'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('局部分析'));
+      await _pumpWorkspace(tester);
+    }
+
+    expect(panel, findsNothing);
+    expect(canvas().localAnalysis, isNull);
+    await toggle();
+    expect(canvas().localAnalysis!.y, 2);
+    await tester.tap(panel);
+    await _pumpWorkspace(tester);
+    await tester.enterText(find.byType(TextField), '3');
+    await tester.tap(find.text('完成'));
+    await _pumpWorkspace(tester);
+    final saved = MathDrawingDocument(
+      name: 'Enabled',
+      drawing: controller.snapshot!,
+    ).encode();
+    await toggle();
+    expect(panel, findsNothing);
+    expect(canvas().localAnalysis, isNull);
+    await toggle();
+    expect(canvas().localAnalysis!.x, 3);
+    await toggle();
+    controller.restore(MathDrawingDocument.decode(saved).drawing);
+    await _pumpWorkspace(tester);
+    expect(panel, findsOneWidget);
+    expect(canvas().localAnalysis!.y, 2);
+  });
+
   group('workspace Back', () {
     testWidgets('toolbar Back cancels or discards an edited loaded drawing', (
       tester,

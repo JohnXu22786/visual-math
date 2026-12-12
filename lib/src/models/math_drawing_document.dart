@@ -331,6 +331,7 @@ Map<String, dynamic> _snapshotToJsonWithIds(
     'showGrid': s.showGrid2D,
     'showZeros': s.showZeros2D,
     'showExtrema': s.showExtrema2D,
+    'showLocalAnalysis': s.showLocalAnalysis2D,
   },
   'viewport2D': s.viewport2D.toJson(),
   'view3D': {
@@ -623,6 +624,7 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     showGrid2D: _optional<bool>(v2, 'showGrid', true),
     showZeros2D: _optional<bool>(v2, 'showZeros', false),
     showExtrema2D: _optional<bool>(v2, 'showExtrema', false),
+    showLocalAnalysis2D: _optional<bool>(v2, 'showLocalAnalysis', false),
     pointAttachments3D: attachments,
     constructionDependencies3D: dependencies,
   );
