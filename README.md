@@ -377,7 +377,9 @@ requirements described below; it is not the canvas used by
 
 ## Platform behavior
 
-The example's release builds passed CI on Linux x64, Web, Android APK, Windows
+For the v0.3 validation snapshot and current limitations, see the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
+
+The example's release builds passed CI in PR #301 on Linux x64 (fallback), Web, Android APK, Windows
 x64, macOS x64 and ARM64, and unsigned iOS ARM64. These are build results; they
 do not claim identical runtime behavior on each target.
 
@@ -467,3 +469,10 @@ This package is licensed under the GNU Affero General Public License v3.0 only
 the same license. See [NOTICE.md](NOTICE.md) for source revisions and the
 history-transfer boundary. Vendored MathLive assets retain their upstream
 license files.
+
+### Archived v0.3 SDK snapshot
+
+Current integration guidance is in [Embed individual components](#embed-individual-components)
+and [Standalone 2D or 3D](#standalone-2d-or-3d). The dated [v0.3 SDK contract
+snapshot](docs/roadmap/v0.3-sdk-contract.md) and a separate host app using the
+public import are available in [`examples/sdk_consumer`](examples/sdk_consumer/README.md).

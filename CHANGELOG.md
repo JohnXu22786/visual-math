@@ -5,6 +5,8 @@
 - Support host-owned composition of the public math controls and canvases.
 - Add initial 3D scene and camera inputs plus scene update callbacks for external hosts.
 - Preserve canvas `GlobalKey` controls; use `MathDrawingController` for complete workspace commands and snapshots.
+- Document the embedded 2D and 3D SDK contract, host integration, platform behavior, and limitations; retain existing exports and the `dart_math.dart` compatibility entry point.
+- Add a standalone SDK consumer and validation record for package, consumer, and example builds.
 
 ## 0.2.3
 
