@@ -63,6 +63,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
           child: Column(
             children: [
               _settingHeader(
+                Icons.translate,
+                isEnglish ? 'Language' : '语言',
+                isEnglish ? 'Select display language' : '选择显示语言',
+                theme,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('中文')),
+                    ButtonSegment(value: true, label: Text('English')),
+                  ],
+                  selected: {isEnglish},
+                  onSelectionChanged: (selection) =>
+                      widget.onLanguageChanged(selection.first),
+                ),
+              ),
+              const Divider(height: 1),
+              _settingHeader(
                 Icons.palette_outlined,
                 isEnglish ? 'Appearance' : '外观',
                 isEnglish ? 'Choose a theme' : '选择主题',
@@ -90,26 +109,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       widget.onThemeModeChanged(selection.first),
                 ),
               ),
-              const Divider(height: 1),
-              _settingHeader(
-                Icons.translate,
-                isEnglish ? 'Language' : '语言',
-                isEnglish ? 'Select display language' : '选择显示语言',
-                theme,
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('中文')),
-                    ButtonSegment(value: true, label: Text('English')),
-                  ],
-                  selected: {isEnglish},
-                  onSelectionChanged: (selection) =>
-                      widget.onLanguageChanged(selection.first),
-                ),
-              ),
-              const Divider(height: 1),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Input' : '输入'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
               _settingHeader(
                 Icons.functions,
                 isEnglish ? 'Math input' : '数学输入',
@@ -134,7 +142,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       widget.onMathematicalModeChanged(selection.first),
                 ),
               ),
-              const Divider(height: 1),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Developer' : '开发者'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
               ListTile(
                 leading: Icon(Icons.code, color: theme.colorScheme.primary),
                 title: Text(isEnglish ? 'Developer examples' : '开发者示例'),
