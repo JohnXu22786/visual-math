@@ -143,18 +143,18 @@ void main() {
       ),
     );
 
-    final fieldCenter = tester.getCenter(find.byKey(key));
-    final formulaCenter = tester.getCenter(find.byType(Math));
-    expect(formulaCenter.dy, closeTo(fieldCenter.dy, 1));
-    expect(
-      formulaCenter.dx,
-      closeTo(tester.getCenter(find.byType(SingleChildScrollView)).dx, 1),
-    );
+    final fieldRect = tester.getRect(find.byKey(key));
+    final formulaRect = tester.getRect(find.byType(Math));
+    expect(formulaRect.left, closeTo(fieldRect.left + 9, 1));
+    expect(formulaRect.center.dy, closeTo(fieldRect.center.dy, 1));
 
     source.text = List.filled(30, r'\frac{x}{2}').join('+');
     await tester.pump();
     final scrollable = tester.state<ScrollableState>(find.byType(Scrollable));
     expect(scrollable.position.maxScrollExtent, greaterThan(0));
+    await tester.drag(find.byType(Scrollable), const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(scrollable.position.pixels, greaterThan(0));
 
     await tester.pumpWidget(const SizedBox.shrink());
     source.dispose();
