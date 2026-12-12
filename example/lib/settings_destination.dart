@@ -378,8 +378,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       if (!mounted) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
-        final skipped =
-            silent && await _isVersionSkipped(release.version);
+        final skipped = silent && await _isVersionSkipped(release.version);
         if (!mounted) return;
         if (!skipped) {
           await _showUpdateDialog(release);
