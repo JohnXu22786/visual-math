@@ -28,6 +28,7 @@ class _DrawingFileManager extends StatefulWidget {
     super.key,
     this.openDrawing,
     this.fileChanged,
+    this.editingName,
     required this.documentStorage,
     this.isActive = true,
     this.isEnglish = false,
@@ -38,6 +39,7 @@ class _DrawingFileManager extends StatefulWidget {
   final MathDrawingStorage documentStorage;
   final Future<void> Function(String?)? openDrawing;
   final void Function(String, String?)? fileChanged;
+  final String? Function()? editingName;
   final bool isActive;
   final bool isEnglish;
   final bool? mathematicalMode;
@@ -53,7 +55,8 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   bool _grid = false;
   bool _descending = false;
   bool _selecting = false;
-  String _query = '';
+  final _search = TextEditingController();
+  String get _query => _search.text.toLowerCase();
   final _searchFocus = FocusNode();
   final Set<String> _selectedNames = {};
 
@@ -78,6 +81,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
 
   @override
   void dispose() {
+    _search.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
@@ -85,8 +89,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   void _refresh() {
     late final Future<List<String>> request;
     request = Future.sync(widget.documentStorage.listNames).then((items) {
-      if (identical(_names, request) && _selectedNames.isNotEmpty) {
-        _selectedNames.retainAll(items.toSet());
+      if (identical(_names, request) && _selecting) {
+        if (items.isEmpty) {
+          _clearSelection();
+        } else {
+          _selectedNames.retainAll(items.toSet());
+        }
       }
       return items;
     });
@@ -358,19 +366,22 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
         }
       }
       if (!mounted || storage != widget.documentStorage) return;
-      final failed = deletedNames.length != names.length;
+      final failed = names.length - deletedNames.length;
       setState(() {
-        if (failed) {
+        if (failed > 0) {
           _selectedNames.removeAll(deletedNames);
         } else {
           _clearSelection();
         }
         _refresh();
       });
-      if (failed) {
+      if (failed > 0) {
         _showError(
           multiple
-              ? _text('部分绘图可能未删除。', 'Some drawings may not have been deleted.')
+              ? _text(
+                  '共 ${names.length} 个绘图，$failed 个删除失败。',
+                  'Could not delete $failed of ${names.length} drawings.',
+                )
               : _text('无法删除绘图。', 'Could not delete the drawing.'),
         );
       }
@@ -437,6 +448,81 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
     );
   }
 
+  void _clearSearch() {
+    _search.clear();
+    setState(_clearSelection);
+  }
+
+  Widget _newDrawing(bool wide) {
+    final label = _text('新建绘图', 'New drawing');
+    final create = _busy ? null : _open;
+    return Tooltip(
+      message: label,
+      child: wide
+          ? FilledButton.icon(
+              onPressed: create,
+              icon: const _AddIcon(file: true),
+              label: Text(label),
+            )
+          : SizedBox.square(
+              dimension: 48,
+              child: IconButton.filled(
+                onPressed: create,
+                icon: const _AddIcon(file: true),
+              ),
+            ),
+    );
+  }
+
+  Widget _more(bool hasFiles) => PopupMenuButton<_FilesCommand>(
+    tooltip: _text('更多', 'More'),
+    enabled: !_busy,
+    icon: const Icon(Icons.more_vert),
+    onSelected: (command) => setState(() {
+      switch (command) {
+        case _FilesCommand.ascending:
+          _descending = false;
+        case _FilesCommand.descending:
+          _descending = true;
+        case _FilesCommand.view:
+          _grid = !_grid;
+        case _FilesCommand.refresh:
+          _refresh();
+        case _FilesCommand.select:
+          _selecting = true;
+      }
+    }),
+    itemBuilder: (_) => [
+      CheckedPopupMenuItem(
+        value: _FilesCommand.ascending,
+        checked: !_descending,
+        child: Text(_text('名称升序', 'Name ascending')),
+      ),
+      CheckedPopupMenuItem(
+        value: _FilesCommand.descending,
+        checked: _descending,
+        child: Text(_text('名称降序', 'Name descending')),
+      ),
+      const PopupMenuDivider(),
+      PopupMenuItem(
+        value: _FilesCommand.view,
+        child: Text(
+          _grid ? _text('列表视图', 'List view') : _text('网格视图', 'Grid view'),
+        ),
+      ),
+      PopupMenuItem(
+        value: _FilesCommand.refresh,
+        child: Text(_text('刷新', 'Refresh')),
+      ),
+      if (widget.documentStorage.fileManagement != null)
+        PopupMenuItem(
+          enabled: hasFiles,
+          value: _FilesCommand.select,
+          child: Text(_text('选择', 'Select')),
+        ),
+    ],
+  );
+
   Widget _controls(List<String> visible) => Column(
     children: [
       Padding(
@@ -478,42 +564,11 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              PopupMenuButton<bool>(
-                tooltip: _text('名称排序', 'Sort by name'),
-                icon: const Icon(Icons.sort),
-                onSelected: (value) => setState(() => _descending = value),
-                itemBuilder: (_) => [
-                  CheckedPopupMenuItem(
-                    value: false,
-                    checked: !_descending,
-                    child: Text(_text('名称升序', 'Name ascending')),
-                  ),
-                  CheckedPopupMenuItem(
-                    value: true,
-                    checked: _descending,
-                    child: Text(_text('名称降序', 'Name descending')),
-                  ),
-                ],
+              _newDrawing(
+                MediaQuery.sizeOf(context).width >=
+                    360 * MediaQuery.textScalerOf(context).scale(14) / 14,
               ),
-              IconButton(
-                tooltip: _grid
-                    ? _text('列表视图', 'List view')
-                    : _text('网格视图', 'Grid view'),
-                onPressed: () => setState(() => _grid = !_grid),
-                icon: Icon(
-                  _grid ? Icons.view_list_outlined : Icons.grid_view_outlined,
-                ),
-              ),
-              IconButton(
-                tooltip: _text('刷新', 'Refresh'),
-                onPressed: _busy ? null : () => setState(_refresh),
-                icon: const Icon(Icons.refresh),
-              ),
-              IconButton(
-                tooltip: _text('新建绘图', 'New drawing'),
-                onPressed: _busy ? null : _open,
-                icon: const _AddIcon(file: true),
-              ),
+              _more(visible.isNotEmpty),
             ],
           ],
         ),
@@ -521,11 +576,20 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
         child: SearchBar(
+          controller: _search,
           focusNode: _searchFocus,
+          trailing: [
+            if (_query.isNotEmpty)
+              IconButton(
+                tooltip: _text('清除搜索', 'Clear search'),
+                onPressed: _clearSearch,
+                icon: const Icon(Icons.clear),
+              ),
+          ],
           leading: const Icon(Icons.search),
           hintText: _text('搜索绘图', 'Search drawings'),
           elevation: const WidgetStatePropertyAll(0),
-          onChanged: (value) => setState(() => _query = value.toLowerCase()),
+          onChanged: (_) => setState(_clearSelection),
         ),
       ),
     ],
@@ -579,9 +643,17 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                     : _text('没有匹配的绘图', 'No matching drawings'),
               ),
               if (_query.isEmpty)
+                Text(
+                  _text(
+                    '点击上方的新建按钮开始绘图。',
+                    'Use the New drawing button above to get started.',
+                  ),
+                  textAlign: TextAlign.center,
+                )
+              else
                 TextButton(
-                  onPressed: _busy ? null : _open,
-                  child: Text(_text('新建绘图', 'New drawing')),
+                  onPressed: _clearSearch,
+                  child: Text(_text('清除搜索', 'Clear search')),
                 ),
             ],
           ),
@@ -635,10 +707,6 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
             tooltip: _text('文件操作', 'File actions'),
             onSelected: (action) {
               switch (action) {
-                case _FileAction.open:
-                  _open(name);
-                case _FileAction.select:
-                  _startSelecting(name);
                 case _FileAction.copy:
                   _copyOrRename(name, rename: false);
                 case _FileAction.rename:
@@ -648,14 +716,6 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
               }
             },
             itemBuilder: (_) => [
-              PopupMenuItem(
-                value: _FileAction.open,
-                child: Text(_text('打开', 'Open')),
-              ),
-              PopupMenuItem(
-                value: _FileAction.select,
-                child: Text(_text('选择', 'Select')),
-              ),
               PopupMenuItem(
                 value: _FileAction.rename,
                 child: Text(_text('重命名', 'Rename')),
@@ -674,7 +734,9 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
               ),
             ],
           );
-    final subtitle = _text('数学绘图', 'Drawing');
+    final subtitle = widget.editingName?.call() == name
+        ? _text('正在编辑', 'Editing')
+        : _text('数学绘图', 'Drawing');
     return Card(
       margin: _grid ? EdgeInsets.zero : const EdgeInsets.symmetric(vertical: 3),
       clipBehavior: Clip.antiAlias,
@@ -728,7 +790,9 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   }
 }
 
-enum _FileAction { open, select, copy, rename, delete }
+enum _FilesCommand { ascending, descending, view, refresh, select }
+
+enum _FileAction { copy, rename, delete }
 
 const _invalidVersion = '绘图文件的版本无效或不受支持。请使用兼容版本打开，或从备份恢复。';
 
