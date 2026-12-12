@@ -6,6 +6,13 @@
 - Add initial 3D scene and camera inputs plus scene update callbacks for external hosts.
 - Preserve canvas `GlobalKey` controls; use `MathDrawingController` for complete workspace commands and snapshots.
 
+## 0.2.3
+
+- Improve drawing creation, startup, and named drawing save flows.
+- Make drawing controls share one document and group example settings more clearly.
+- Keep math keyboard actions accessible on narrow phone screens and improve fallback formula previews.
+- Restrict Android release APKs to arm64-v8a.
+
 ## 0.2.2
 
 - Improve editor startup and native bridge readiness, including offline Android WebView creation.
