@@ -3094,20 +3094,29 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Future<void> _removeFormula(_FormulaState removing) async {
-    if (_formulas.length <= 1) return;
     await _flushEditors();
-    if (!mounted || _formulas.length <= 1 || !_formulas.contains(removing))
-      return;
+    if (!mounted || !_formulas.contains(removing)) return;
     final index = _formulas.indexOf(removing);
     setState(() {
       if (_activeFormula == removing) {
         _changeActiveFormula(null);
         _keyboardVisible = false;
       }
-      _formulas[index].controller.dispose();
-      _formulas[index].domainMinController.dispose();
-      _formulas[index].domainMaxController.dispose();
-      _formulas.removeAt(index);
+      removing.controller.dispose();
+      removing.domainMinController.dispose();
+      removing.domainMaxController.dispose();
+      if (_formulas.length == 1) {
+        _formulas[index] = _FormulaState(
+          controller: TextEditingController(),
+          color: formulaPalette[0],
+          autoColor: true,
+          visible: true,
+        );
+        _autoColorCycleStarted = false;
+        _analysisFormulaIdentity = null;
+      } else {
+        _formulas.removeAt(index);
+      }
       _invalidatePlots();
     });
     _removeCommittedPlots(removing.id);
@@ -3117,7 +3126,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _confirmRemove(_FormulaState removing) {
     final index = _formulas.indexOf(removing);
-    if (index < 0 || _formulas.length <= 1) return;
+    if (index < 0) return;
     _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
@@ -3929,6 +3938,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   _openMathKeyboard(f);
                 case 'source_mode':
                   unawaited(f.editorKey.currentState?.switchToSourceMode());
+                case 'remove':
+                  _confirmRemove(f);
               }
             },
             itemBuilder: (context) => [
@@ -3981,6 +3992,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   leading: Icon(Icons.tune),
                   title: Text(
                     widget.options.presentation.labels.resolve('设置定义域'),
+                  ),
+                ),
+              ),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'remove',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(
+                    Icons.delete_outline,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  title: Text(
+                    widget.options.presentation.labels.resolve(
+                      widget.options.presentation.labels.removeFormulaTooltip,
+                    ),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
               ),
