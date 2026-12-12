@@ -408,9 +408,10 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(480, 240);
     await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsNothing);
     expect(
       tester.getBottomLeft(find.byType(MathKeyboard)).dy,
-      lessThanOrEqualTo(tester.getTopLeft(find.byType(NavigationBar)).dy),
+      lessThanOrEqualTo(240),
     );
     void expectActiveRowVisible() {
       final field = find.byType(MathFormulaField).last;
@@ -451,6 +452,9 @@ void main() {
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
     await tester.tap(find.text('文件'));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();

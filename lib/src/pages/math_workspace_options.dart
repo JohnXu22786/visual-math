@@ -342,6 +342,9 @@ class MathWorkspaceOptions {
   /// Whether to show the package-owned [Scaffold] around the workspace.
   final bool showScaffold;
 
+  /// Whether the package scaffold resizes its body for the system keyboard.
+  final bool resizeToAvoidBottomInset;
+
   /// Whether to show the default app bar when [showScaffold] is true.
   final bool showAppBar;
 
@@ -403,6 +406,7 @@ class MathWorkspaceOptions {
     this.initialView = ViewMode.mode2D,
     this.showViewSelector = true,
     this.showScaffold = true,
+    this.resizeToAvoidBottomInset = true,
     this.showAppBar = true,
     this.showFormulaEditor = true,
     this.showParameterControls = true,

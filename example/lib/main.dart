@@ -384,7 +384,14 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
         options: MathWorkspaceOptions(
           persistence: const MathWorkspacePersistence(enabled: false),
-          appBarBuilder: _drawingBar,
+          resizeToAvoidBottomInset: false,
+          appBarBuilder: (context, defaultBar) =>
+              short && media.viewInsets.bottom > 0
+              ? const PreferredSize(
+                  preferredSize: Size.zero,
+                  child: SizedBox.shrink(),
+                )
+              : _drawingBar(context, defaultBar),
           onKeyboardVisibilityChanged: (visible) {
             if (mounted && _keyboardOpen != visible) {
               setState(() => _keyboardOpen = visible);

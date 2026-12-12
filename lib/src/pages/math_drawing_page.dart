@@ -3473,7 +3473,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
         final keyboardPreferredHeight = shortWideLandscape
             ? 248.0
             : mathKeyboardHeightForViewport(viewportSize.height);
-        final minimumCanvasHeight = constraints.maxHeight >= 120 ? 40.0 : 0.0;
+        final nativeKeyboardVisible =
+            MediaQuery.viewInsetsOf(context).bottom > 0;
+        final minimumCanvasHeight =
+            constraints.maxHeight > 0 && !nativeKeyboardVisible ? 50.0 : 0.0;
         final keyboardReservedHeight = wideLayout
             ? (hasFormulaPanel ? 56.0 : 0.0)
             : (hasViewSelector ? 48.0 : 0.0) +
@@ -3605,6 +3608,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     return widget.options.showScaffold
         ? Scaffold(
+            resizeToAvoidBottomInset: widget.options.resizeToAvoidBottomInset,
             appBar:
                 widget.options.showAppBar ||
                     widget.options.appBarBuilder != null
