@@ -49,7 +49,7 @@ jobs:
             runner: ubuntu-latest
             platform: android
             target: apk
-            build_args: ''
+            build_args: --split-per-abi
           - label: Windows x64
             artifact: windows-x64
             runner: windows-latest
@@ -539,7 +539,17 @@ jobs:
         working-directory: example
         env:
           RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
-        run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/visual-math-android-apk-release-${RELEASE_TAG}.apk"
+        run: |
+          apk_dir=build/app/outputs/flutter-apk
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            apk="$apk_dir/app-$abi-release.apk"
+            if [ ! -f "$apk" ]; then
+              echo "Expected split APK was not produced: $apk"
+              ls -la "$apk_dir"
+              exit 1
+            fi
+            cp "$apk" "$GITHUB_WORKSPACE/visual-math-android-apk-$abi-release-${RELEASE_TAG}.apk"
+          done
       - if: matrix.target == 'windows'
         name: Archive Windows build
         shell: pwsh
@@ -579,6 +589,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: visual-math-${{ matrix.artifact }}-release-${{ inputs.ref || github.ref_name }}
-          path: visual-math-${{ matrix.artifact }}-release-${{ inputs.ref || github.ref_name }}.*
+          path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-*-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
           if-no-files-found: error
           retention-days: 7
