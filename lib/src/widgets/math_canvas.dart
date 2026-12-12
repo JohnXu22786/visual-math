@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:math' as dart_math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
@@ -10,6 +12,7 @@ import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
+import 'math_canvas_controller.dart';
 
 /// Callback types for canvas → parent communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, double>> points);
@@ -36,6 +39,9 @@ typedef OnError = void Function(String message);
 class MathCanvas extends StatefulWidget {
   /// Optional initial expression to plot, such as `x^2` or `sin(x)`.
   final String? initialExpression;
+
+  /// Optional host-owned controller for dynamic expression updates.
+  final MathCanvasController? controller;
 
   /// Called after the canvas has initialized and can accept updates.
   final OnReady? onReady;
@@ -80,6 +86,7 @@ class MathCanvas extends StatefulWidget {
   const MathCanvas({
     super.key,
     this.initialExpression,
+    this.controller,
     this.onReady,
     this.onCoordinateUpdate,
     this.onViewportChange,
@@ -120,6 +127,11 @@ class _GraphPoint {
 /// The state class for [MathCanvas], exposing methods that can be
 /// called from the parent widget to control the canvas.
 class MathCanvasState extends State<MathCanvas> {
+  MathCanvasController? _boundController;
+  bool _controllerInitialError = false;
+  bool _initialSetupCompleted = false;
+  String? _initialExpression;
+  int _formulaStateVersion = 0;
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
   // Viewport state (math coordinates)
   double _xMin = -10;
@@ -131,6 +143,7 @@ class MathCanvasState extends State<MathCanvas> {
 
   // Formula state (multi-formula support)
   final List<_FormulaCurve> _formulaCurves = [];
+  final List<FormulaEntry> _formulaEntries = [];
   final Set<String> _enabledFormulas = {};
   final Set<String> _initializedFormulaKeys = {};
   List<_GraphPoint> _characteristicPoints = [];
@@ -169,38 +182,351 @@ class MathCanvasState extends State<MathCanvas> {
   @override
   void initState() {
     super.initState();
+    _initialExpression = widget.initialExpression?.isEmpty == true
+        ? null
+        : widget.initialExpression;
+    final controller = widget.controller;
+    final attached = controller?.attach(
+      this,
+      (expression, requestId) =>
+          _setExpressionFromController(controller, expression, requestId),
+    );
+    if (attached != null) {
+      if (attached.category == MathCanvasErrorCategory.alreadyAttached &&
+          controller != null) {
+        _scheduleControllerAttachRetry(
+          controller,
+          validateInitialExpression: true,
+        );
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(widget.controller, controller)) {
+            controller?.reportError(attached);
+            widget.onError?.call(attached.message);
+          }
+        });
+      }
+    } else if (controller != null) {
+      _boundController = controller;
+    }
+    final boundController = _boundController;
+    if (boundController != null && !boundController.hasExpression) {
+      final seedError = boundController.seedExpression(_initialExpression);
+      if (seedError != null) {
+        _controllerInitialError = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(_boundController, boundController)) {
+            boundController.reportError(seedError);
+            widget.onError?.call(seedError.message);
+          }
+        });
+      }
+    } else if (boundController != null &&
+        _initialExpression != null &&
+        boundController.expression != _initialExpression) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_boundController, boundController)) {
+          boundController.reportError(
+            const MathCanvasError(
+              MathCanvasErrorCategory.invalidInput,
+              'initialExpression conflicts with the controller expression.',
+              field: 'initialExpression',
+            ),
+          );
+          widget.onError?.call(
+            'initialExpression conflicts with the controller expression.',
+          );
+        }
+      });
+    }
     // Defer initial setup to next frame to avoid setState during parent build
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (widget.initialExpression != null &&
-          widget.initialExpression!.isNotEmpty) {
-        final expr = MathExpression.fromInput(widget.initialExpression!);
+      final initialExpression = _boundController?.hasExpression == true
+          ? _boundController!.expression
+          : _initialExpression;
+      if (_formulaStateVersion == 0 &&
+          initialExpression != null &&
+          initialExpression.isNotEmpty) {
+        final expr = MathExpression.fromInput(initialExpression);
         if (expr.isValid) {
           final formula = FormulaEntry(
-            rawExpression: widget.initialExpression!,
+            rawExpression: initialExpression,
             parsed: expr,
             color: formulaPalette[0],
             autoColor: true,
-            identity: 'initial:${widget.initialExpression}',
+            identity: 'initial:$initialExpression',
           );
+          _formulaEntries
+            ..clear()
+            ..add(formula);
           _initializeNewFormulaSettings([formula]);
           _formulaCurves.add(
             _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
           );
-          widget.onCoordinateUpdate?.call(curvePoints);
-        } else {
+          _boundController?.markExpressionRendered(
+            initialExpression,
+            canSkipEqualWrite: true,
+          );
+          Object? callbackError;
+          StackTrace? callbackStack;
+          try {
+            widget.onCoordinateUpdate?.call(curvePoints);
+          } catch (error, stack) {
+            callbackError = error;
+            callbackStack = stack;
+          }
+          if (!mounted) {
+            if (callbackError != null) {
+              Error.throwWithStackTrace(callbackError, callbackStack!);
+            }
+            return;
+          }
+          _completeInitialSetup();
+          if (callbackError != null) {
+            Error.throwWithStackTrace(callbackError, callbackStack!);
+          }
+          return;
+        } else if (!_controllerInitialError) {
           widget.onError?.call(expr.parseError ?? '表达式错误');
         }
       }
-      if (!mounted) return;
-      if (!_isReady) {
-        setState(() {
-          _characteristicPoints = _findCharacteristicPoints();
-          _isReady = true;
-        });
-        widget.onReady?.call();
+      _completeInitialSetup();
+    });
+  }
+
+  void _completeInitialSetup() {
+    if (!mounted) return;
+    _initialSetupCompleted = true;
+    final controller = _boundController;
+    if (controller?.hasExpression == true) {
+      controller!.markExpressionRendered(
+        controller.expression,
+        canSkipEqualWrite: _canSkipEqualControllerWrite,
+      );
+    }
+    if (!_isReady) {
+      setState(() {
+        _characteristicPoints = _findCharacteristicPoints();
+        _isReady = true;
+      });
+      if (controller?.hasExpression == true) {
+        controller!.publishInitialization(controller.expression);
+      }
+      widget.onReady?.call();
+    }
+  }
+
+  Future<MathCanvasResult<void>> _setExpressionFromController(
+    MathCanvasController controller,
+    String? expression,
+    int requestId,
+  ) async {
+    if (!mounted ||
+        !identical(_boundController, controller) ||
+        !controller.isLatestExpressionRequest(requestId)) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas is no longer attached to this controller.',
+        ),
+      );
+    }
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      final completion = Completer<MathCanvasResult<void>>();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (mounted &&
+            identical(_boundController, controller) &&
+            controller.isLatestExpressionRequest(requestId)) {
+          try {
+            await setExpression(expression ?? '', null);
+            completion.complete(const MathCanvasResult.success(null));
+          } catch (error, stackTrace) {
+            completion.completeError(error, stackTrace);
+          }
+        } else if (mounted &&
+            identical(_boundController, controller) &&
+            !controller.isDisposed) {
+          completion.complete(const MathCanvasResult.success(null));
+        } else {
+          completion.complete(
+            const MathCanvasResult.failure(
+              MathCanvasError(
+                MathCanvasErrorCategory.notReady,
+                'Canvas detached before the expression was committed.',
+              ),
+            ),
+          );
+        }
+      });
+      return completion.future;
+    }
+    if (expression == null) {
+      await setExpression('', null);
+      return const MathCanvasResult.success(null);
+    }
+    final parsed = MathExpression.fromInput(expression);
+    if (!parsed.isValid) {
+      return MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          parsed.parseError ?? 'Expression is invalid.',
+          field: 'expression',
+        ),
+      );
+    }
+    await setExpression(expression, null);
+    if (!mounted ||
+        !identical(_boundController, controller) ||
+        controller.isDisposed) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas detached before the expression was committed.',
+        ),
+      );
+    }
+    return const MathCanvasResult.success(null);
+  }
+
+  void _scheduleControllerAttachRetry(
+    MathCanvasController controller, {
+    bool validateInitialExpression = false,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(widget.controller, controller) ||
+          _boundController != null ||
+          controller.isDisposed) {
+        return;
+      }
+      final error = controller.attach(
+        this,
+        (expression, requestId) =>
+            _setExpressionFromController(controller, expression, requestId),
+      );
+      if (error != null) {
+        controller.reportError(error);
+        widget.onError?.call(error.message);
+        return;
+      }
+      _boundController = controller;
+      if (!controller.hasExpression) {
+        final expressionToSeed = _expressionForController();
+        final seedError = controller.seedExpression(
+          expressionToSeed,
+          canSkipEqualWrite: _canSkipEqualControllerWrite,
+        );
+        if (seedError != null) {
+          _controllerInitialError = true;
+          controller.reportError(seedError);
+          widget.onError?.call(seedError.message);
+          return;
+        }
+        controller.publishInitialization(controller.expression);
+      } else {
+        if (validateInitialExpression &&
+            _initialExpression != null &&
+            controller.expression != _initialExpression) {
+          final formulaStateVersion = _formulaStateVersion;
+          const conflict = MathCanvasError(
+            MathCanvasErrorCategory.invalidInput,
+            'initialExpression conflicts with the controller expression.',
+            field: 'initialExpression',
+          );
+          controller.reportError(conflict);
+          widget.onError?.call(conflict.message);
+          if (_formulaStateVersion != formulaStateVersion) return;
+        }
+        if (controller.expression != null || _formulaEntries.isNotEmpty) {
+          setExpression(controller.expression ?? '', null);
+        } else {
+          controller.markExpressionRendered(
+            null,
+            canSkipEqualWrite: _canSkipEqualControllerWrite,
+          );
+          controller.markCanvasAdopted();
+        }
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(MathCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach(this);
+      _boundController = null;
+      final controller = widget.controller;
+      if (controller != null) {
+        final error = controller.attach(
+          this,
+          (expression, requestId) =>
+              _setExpressionFromController(controller, expression, requestId),
+        );
+        if (error != null) {
+          if (error.category == MathCanvasErrorCategory.alreadyAttached) {
+            _scheduleControllerAttachRetry(controller);
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && identical(widget.controller, controller)) {
+                controller.reportError(error);
+                widget.onError?.call(error.message);
+              }
+            });
+          }
+        } else {
+          _boundController = controller;
+          final currentExpression = _expressionForController();
+          final hadExpression = controller.hasExpression;
+          final attachRequestGeneration = controller.requestGeneration;
+          if (!hadExpression) {
+            final seedError = controller.seedExpression(
+              currentExpression,
+              canSkipEqualWrite: _canSkipEqualControllerWrite,
+            );
+            if (seedError == null) {
+              controller.publishInitialization(controller.expression);
+            } else {
+              _controllerInitialError = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && identical(_boundController, controller)) {
+                  controller.reportError(seedError);
+                  widget.onError?.call(seedError.message);
+                }
+              });
+            }
+          }
+          if (hadExpression) {
+            controller.requireCanvasAdoption();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted &&
+                  identical(_boundController, controller) &&
+                  !controller.isDisposed &&
+                  controller.requestGeneration == attachRequestGeneration) {
+                if (controller.expression != null ||
+                    _formulaEntries.isNotEmpty) {
+                  setExpression(controller.expression ?? '', null);
+                } else {
+                  controller.markExpressionRendered(
+                    null,
+                    canSkipEqualWrite: _canSkipEqualControllerWrite,
+                  );
+                  controller.markCanvasAdopted();
+                }
+              }
+            });
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _boundController?.detach(this);
+    super.dispose();
   }
 
   // ==================================================================
@@ -209,8 +535,12 @@ class MathCanvasState extends State<MathCanvas> {
 
   /// Set all formulas to plot (replaces any existing formulas).
   Future<void> setFormulas(List<FormulaEntry> newFormulas) async {
+    _formulaStateVersion++;
     final formulas = _withStableFormulaIdentities(newFormulas);
     setState(() {
+      _formulaEntries
+        ..clear()
+        ..addAll(formulas);
       _initializeNewFormulaSettings(formulas);
       _formulaCurves
         ..clear()
@@ -226,7 +556,19 @@ class MathCanvasState extends State<MathCanvas> {
     final allPoints = _formulaCurves
         .expand((fc) => fc.polylines.expand((pl) => pl))
         .toList();
-    widget.onCoordinateUpdate?.call(allPoints);
+    final controllerExpression = formulas.length == 1 && formulas.single.isValid
+        ? formulas.single.rawExpression
+        : null;
+    final adoptedRevision = _boundController?.adoptExpression(
+      controllerExpression,
+      canSkipEqualWrite: _canSkipEqualControllerWrite,
+      deferNotification: true,
+    );
+    try {
+      widget.onCoordinateUpdate?.call(allPoints);
+    } finally {
+      _boundController?.publishAdoptedExpression(adoptedRevision);
+    }
   }
 
   List<FormulaEntry> _withStableFormulaIdentities(List<FormulaEntry> formulas) {
@@ -248,6 +590,28 @@ class MathCanvasState extends State<MathCanvas> {
       );
     }
     return identified;
+  }
+
+  String? _expressionForController() {
+    if (_formulaStateVersion == 0 && !_initialSetupCompleted) {
+      return _initialExpression;
+    }
+    return _formulaEntries.length == 1
+        ? (_formulaEntries.single.isValid
+              ? _formulaEntries.single.rawExpression
+              : null)
+        : null;
+  }
+
+  bool get _canSkipEqualControllerWrite {
+    if (_formulaStateVersion == 0 && !_initialSetupCompleted) {
+      return _initialExpression == null ||
+          MathExpression.fromInput(_initialExpression!).isValid;
+    }
+    if (_formulaEntries.isEmpty) return true;
+    return _formulaEntries.length == 1 &&
+        _formulaEntries.single.visible &&
+        _formulaEntries.single.isValid;
   }
 
   void _initializeNewFormulaSettings(Iterable<FormulaEntry> formulas) {
