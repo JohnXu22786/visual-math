@@ -192,6 +192,7 @@ class MathCanvasState extends State<MathCanvas> {
           widget.onError?.call(expr.parseError ?? '表达式错误');
         }
       }
+      if (!mounted) return;
       if (!_isReady) {
         setState(() {
           _characteristicPoints = _findCharacteristicPoints();

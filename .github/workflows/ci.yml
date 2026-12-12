@@ -30,6 +30,9 @@ jobs:
       - name: Resolve example dependencies
         working-directory: example
         run: flutter pub get
+      - name: Resolve SDK consumer dependencies
+        working-directory: examples/sdk_consumer
+        run: flutter pub get
       - name: Check changed Dart formatting
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}

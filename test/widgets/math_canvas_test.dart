@@ -535,6 +535,7 @@ void main() {
   ) async {
     final key = GlobalKey<MathCanvasState>();
     final updates = <List<Map<String, double>>>[];
+    final events = <String>[];
     Widget canvas(double height) => MaterialApp(
       home: Center(
         child: SizedBox(
@@ -549,7 +550,9 @@ void main() {
                 isNot(SchedulerPhase.persistentCallbacks),
               );
               updates.add(points);
+              events.add('coordinates');
             },
+            onReady: () => events.add('ready'),
           ),
         ),
       ),
@@ -557,12 +560,14 @@ void main() {
 
     await tester.pumpWidget(canvas(300));
     expect(updates, hasLength(1));
+    expect(events, ['coordinates', 'ready']);
     expect(updates.last, isNotEmpty);
     expect(updates.last, key.currentState!.curvePoints);
     final initial = updates.last;
 
     await tester.pumpWidget(canvas(150));
     expect(updates, hasLength(2));
+    expect(events, ['coordinates', 'ready', 'coordinates']);
     expect(updates.last, key.currentState!.curvePoints);
     expect(updates.last, isNot(equals(initial)));
   });
