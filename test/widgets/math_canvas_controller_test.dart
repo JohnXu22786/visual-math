@@ -228,26 +228,30 @@ void main() {
     final newPoint = Object3D.point(Point3D(4, 0, 0));
     await oldController.setObjects([oldPoint]);
     await replacement.setObjects([newPoint]);
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(key: key, controller: oldController),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: oldController),
+        ),
       ),
-    ));
+    );
     await tester.pump();
     var relationshipsRead = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       key.currentState!.documentPointAttachments;
       relationshipsRead = true;
     });
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(key: key, controller: replacement),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: replacement),
+        ),
       ),
-    ));
+    );
     await tester.pump();
     expect(relationshipsRead, isTrue);
     expect(key.currentState!.objects.single.point, newPoint.point);
@@ -457,41 +461,51 @@ void main() {
     final destinationKey = GlobalKey<MathCanvasState>();
     var coordinateUpdates = 0;
     var suppliedCorrection = false;
-    await tester.pumpWidget(MaterialApp(
-      home: Column(children: [
-        SizedBox(
-          height: 200,
-          child: MathCanvas(key: sourceKey, controller: controller),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            SizedBox(
+              height: 200,
+              child: MathCanvas(key: sourceKey, controller: controller),
+            ),
+          ],
         ),
-      ]),
-    ));
+      ),
+    );
     await tester.pump();
-    await tester.pumpWidget(MaterialApp(
-      home: Column(children: [
-        SizedBox(
-          height: 200,
-          child: MathCanvas(
-            key: destinationKey,
-            controller: controller,
-            initialExpression: 'y',
-            onCoordinateUpdate: (_) => coordinateUpdates++,
-            onError: (_) {
-              suppliedCorrection = true;
-              unawaited(destinationKey.currentState!.setFormulas([
-                FormulaEntry(
-                  rawExpression: 'x^2',
-                  parsed: MathExpression.fromInput('x^2'),
-                ),
-                FormulaEntry(
-                  rawExpression: 'sin(x)',
-                  parsed: MathExpression.fromInput('sin(x)'),
-                ),
-              ]));
-            },
-          ),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            SizedBox(
+              height: 200,
+              child: MathCanvas(
+                key: destinationKey,
+                controller: controller,
+                initialExpression: 'y',
+                onCoordinateUpdate: (_) => coordinateUpdates++,
+                onError: (_) {
+                  suppliedCorrection = true;
+                  unawaited(
+                    destinationKey.currentState!.setFormulas([
+                      FormulaEntry(
+                        rawExpression: 'x^2',
+                        parsed: MathExpression.fromInput('x^2'),
+                      ),
+                      FormulaEntry(
+                        rawExpression: 'sin(x)',
+                        parsed: MathExpression.fromInput('sin(x)'),
+                      ),
+                    ]),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
-      ]),
-    ));
+      ),
+    );
     await tester.pump();
     expect(suppliedCorrection, isTrue);
     expect(destinationKey.currentState!.curvePoints, isNotEmpty);
@@ -1131,25 +1145,27 @@ void main() {
     late StateSetter rebuildHost;
     var writeDuringBuild = false;
     controller.addListener(() => rebuildHost(() {}));
-    await tester.pumpWidget(MaterialApp(
-      home: StatefulBuilder(
-        builder: (context, setState) {
-          rebuildHost = setState;
-          if (writeDuringBuild) {
-            writeDuringBuild = false;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              key.currentState!.documentPointAttachments;
-            });
-            unawaited(controller.setObjects([newPoint]));
-          }
-          return SizedBox(
-            width: 500,
-            height: 400,
-            child: MathCanvas3D(key: key, controller: controller),
-          );
-        },
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (writeDuringBuild) {
+              writeDuringBuild = false;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                key.currentState!.documentPointAttachments;
+              });
+              unawaited(controller.setObjects([newPoint]));
+            }
+            return SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(key: key, controller: controller),
+            );
+          },
+        ),
       ),
-    ));
+    );
     await tester.pump();
     writeDuringBuild = true;
     rebuildHost(() {});
@@ -1173,28 +1189,30 @@ void main() {
     var writeDuringBuild = false;
     var tool = ConstructionTool.move;
     controller.addListener(() => rebuildHost(() {}));
-    await tester.pumpWidget(MaterialApp(
-      home: StatefulBuilder(
-        builder: (context, setState) {
-          rebuildHost = setState;
-          if (writeDuringBuild) {
-            writeDuringBuild = false;
-            unawaited(controller.setObjects([requested]));
-          }
-          return Scaffold(
-            body: SizedBox(
-              width: 500,
-              height: 400,
-              child: MathCanvas3D(
-                key: key,
-                controller: controller,
-                currentTool: tool,
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (writeDuringBuild) {
+              writeDuringBuild = false;
+              unawaited(controller.setObjects([requested]));
+            }
+            return Scaffold(
+              body: SizedBox(
+                width: 500,
+                height: 400,
+                child: MathCanvas3D(
+                  key: key,
+                  controller: controller,
+                  currentTool: tool,
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
-    ));
+    );
     await tester.pump();
     final projected = worldToScreen(
       original.point,
@@ -1903,24 +1921,26 @@ void main() {
     final key = GlobalKey<MathCanvas3DState>();
     await controller.setObjects([Object3D.point(Point3D(-2, 0, 0))]);
     final sources = <MathCanvasChangeSource>[];
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(
-          key: key,
-          controller: controller,
-          currentTool: ConstructionTool.point,
-          onObjectCreated: (object) {
-            key.currentState!.setObjects([
-              ...key.currentState!.objects,
-              object,
-            ], notify: false);
-            key.currentState!.documentPointAttachments;
-          },
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            currentTool: ConstructionTool.point,
+            onObjectCreated: (object) {
+              key.currentState!.setObjects([
+                ...key.currentState!.objects,
+                object,
+              ], notify: false);
+              key.currentState!.documentPointAttachments;
+            },
+          ),
         ),
       ),
-    ));
+    );
     await tester.pump();
     controller.addListener(() => sources.add(controller.lastChange!.source));
     await tester.tap(find.byType(MathCanvas3D));
@@ -1938,21 +1958,23 @@ void main() {
     final key = GlobalKey<MathCanvas3DState>();
     await controller.setObjects([Object3D.point(Point3D(-2, 0, 0))]);
     final sources = <MathCanvasChangeSource>[];
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(
-          key: key,
-          controller: controller,
-          currentTool: ConstructionTool.point,
-          onObjectCreated: (_) {
-            key.currentState!.documentPointAttachments;
-            throw StateError('creation failed after metadata read');
-          },
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            currentTool: ConstructionTool.point,
+            onObjectCreated: (_) {
+              key.currentState!.documentPointAttachments;
+              throw StateError('creation failed after metadata read');
+            },
+          ),
         ),
       ),
-    ));
+    );
     await tester.pump();
     controller.addListener(() => sources.add(controller.lastChange!.source));
     await tester.tap(find.byType(MathCanvas3D));
@@ -2149,17 +2171,19 @@ void main() {
     final key = GlobalKey<MathCanvas3DState>();
     final sources = <MathCanvasChangeSource>[];
     await controller.setObjects([Object3D.point(Point3D(1, 2, 3))]);
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(
-          key: key,
-          controller: controller,
-          onSceneChanged: () => key.currentState!.documentPointAttachments,
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onSceneChanged: () => key.currentState!.documentPointAttachments,
+          ),
         ),
       ),
-    ));
+    );
     await tester.pump();
     controller.addListener(() => sources.add(controller.lastChange!.source));
 
@@ -2169,42 +2193,47 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('reentrant scene writes publish metadata after superseding scene', (
-    tester,
-  ) async {
-    final controller = MathCanvas3DController();
-    final key = GlobalKey<MathCanvas3DState>();
-    final first = Object3D.point(Point3D(1, 0, 0));
-    final requested = Object3D.point(Point3D(2, 0, 0));
-    final reentrant = Object3D.point(Point3D(3, 0, 0));
-    await controller.setObjects([first]);
-    var reentered = false;
-    await tester.pumpWidget(MaterialApp(
-      home: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(
-          key: key,
-          controller: controller,
-          onSceneChanged: () {
-            if (reentered) return;
-            reentered = true;
-            key.currentState!.setObjects([reentrant], notify: false);
-            key.currentState!.documentPointAttachments;
-          },
+  testWidgets(
+    'reentrant scene writes publish metadata after superseding scene',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final key = GlobalKey<MathCanvas3DState>();
+      final first = Object3D.point(Point3D(1, 0, 0));
+      final requested = Object3D.point(Point3D(2, 0, 0));
+      final reentrant = Object3D.point(Point3D(3, 0, 0));
+      await controller.setObjects([first]);
+      var reentered = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSceneChanged: () {
+                if (reentered) return;
+                reentered = true;
+                key.currentState!.setObjects([reentrant], notify: false);
+                key.currentState!.documentPointAttachments;
+              },
+            ),
+          ),
         ),
-      ),
-    ));
-    await tester.pump();
-    reentered = false;
-    await controller.setObjects([requested]);
-    expect(reentered, isTrue);
-    expect(controller.objects.single.point, reentrant.point);
-    expect(controller.objects.single.documentId, isNotEmpty);
-    expect(controller.lastChange!.value.single.documentId,
-        controller.objects.single.documentId);
-    controller.dispose();
-  });
+      );
+      await tester.pump();
+      reentered = false;
+      await controller.setObjects([requested]);
+      expect(reentered, isTrue);
+      expect(controller.objects.single.point, reentrant.point);
+      expect(controller.objects.single.documentId, isNotEmpty);
+      expect(
+        controller.lastChange!.value.single.documentId,
+        controller.objects.single.documentId,
+      );
+      controller.dispose();
+    },
+  );
 
   testWidgets('controller append preserves 3D relationships', (tester) async {
     final first = Object3D.point(Point3D(0, 0, 0))
@@ -2429,26 +2458,29 @@ void main() {
   testWidgets('controller drag rollback restores construction inputs', (
     tester,
   ) async {
-    final first = Object3D.point(Point3D(1, 1, 2)).copyWith(
-      documentId: 'source',
-    );
-    final second = Object3D.point(Point3D(2, 1, 2)).copyWith(
-      documentId: 'second',
-    );
-    final line = Object3D.line(first.point, second.point).copyWith(
-      documentId: 'line',
-    );
+    final first = Object3D.point(Point3D(1, 1, 2))
+        .copyWith(documentId: 'source');
+    final second = Object3D.point(Point3D(2, 1, 2))
+        .copyWith(documentId: 'second');
+    final line = Object3D.line(
+      first.point,
+      second.point,
+    ).copyWith(documentId: 'line');
     final scene = [first, second, line];
     final controller = MathCanvas3DController();
     await controller.setObjects(scene);
     final key = GlobalKey<MathCanvas3DState>();
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(key: key, controller: controller),
-      )),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      ),
+    );
     await tester.pump();
     final state = key.currentState!;
     state.restoreDocumentRelationships(
@@ -2472,8 +2504,10 @@ void main() {
     final pointer = await tester.startGesture(Offset(projected.x, projected.y));
     await pointer.moveBy(const Offset(70, 20));
     await tester.pump();
-    expect(state.documentConstructionDependencies.single.inputPoints.first,
-        isNot(first.point));
+    expect(
+      state.documentConstructionDependencies.single.inputPoints.first,
+      isNot(first.point),
+    );
     await controller.setObjects(scene);
     await pointer.up();
     await tester.pump();
@@ -2541,18 +2575,16 @@ void main() {
   testWidgets('host style update preserves attached geometry during rollback', (
     tester,
   ) async {
-    final first = Object3D.point(Point3D(-1, 0, 0)).copyWith(
-      documentId: 'first',
-    );
-    final second = Object3D.point(Point3D(1, 0, 0)).copyWith(
-      documentId: 'second',
-    );
-    final line = Object3D.line(first.point, second.point).copyWith(
-      documentId: 'line',
-    );
-    final attached = Object3D.point(Point3D(0, 0, 0)).copyWith(
-      documentId: 'attached',
-    );
+    final first = Object3D.point(Point3D(-1, 0, 0))
+        .copyWith(documentId: 'first');
+    final second = Object3D.point(Point3D(1, 0, 0))
+        .copyWith(documentId: 'second');
+    final line = Object3D.line(
+      first.point,
+      second.point,
+    ).copyWith(documentId: 'line');
+    final attached = Object3D.point(Point3D(0, 0, 0))
+        .copyWith(documentId: 'attached');
     final formula = Object3D.point(Point3D(-2, 0, 0)).copyWith(
       documentId: 'style',
       formulaRowId: 'style-row',
@@ -2562,13 +2594,17 @@ void main() {
     final controller = MathCanvas3DController();
     await controller.setObjects(scene);
     final key = GlobalKey<MathCanvas3DState>();
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(key: key, controller: controller),
-      )),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      ),
+    );
     await tester.pump();
     final state = key.currentState!;
     final sources = <MathCanvasChangeSource>[];
@@ -2623,24 +2659,24 @@ void main() {
   testWidgets('disposed controller leaves legacy 3D state updates active', (
     tester,
   ) async {
-    final point = Object3D.point(Point3D(1, 1, 2)).copyWith(
-      documentId: 'point',
-    );
-    final style = Object3D.point(Point3D(-2, 0, 0)).copyWith(
-      documentId: 'style',
-      formulaRowId: 'row',
-      color: 0xFFFF0000,
-    );
+    final point = Object3D.point(Point3D(1, 1, 2))
+        .copyWith(documentId: 'point');
+    final style = Object3D.point(Point3D(-2, 0, 0))
+        .copyWith(documentId: 'style', formulaRowId: 'row', color: 0xFFFF0000);
     final controller = MathCanvas3DController();
     await controller.setObjects([point, style]);
     final key = GlobalKey<MathCanvas3DState>();
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: SizedBox(
-        width: 500,
-        height: 400,
-        child: MathCanvas3D(key: key, controller: controller),
-      )),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      ),
+    );
     await tester.pump();
     final state = key.currentState!;
     controller.dispose();
@@ -2672,13 +2708,17 @@ void main() {
         final controller = MathCanvas3DController();
         await controller.setObjects([formula]);
         final key = GlobalKey<MathCanvas3DState>();
-        await tester.pumpWidget(MaterialApp(
-          home: Scaffold(body: SizedBox(
-            width: 500,
-            height: 400,
-            child: MathCanvas3D(key: key, controller: controller),
-          )),
-        ));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 500,
+                height: 400,
+                child: MathCanvas3D(key: key, controller: controller),
+              ),
+            ),
+          ),
+        );
         await tester.pump();
         final state = key.currentState!;
         final projected = worldToScreen(
@@ -2987,18 +3027,16 @@ void main() {
   testWidgets('attaching a controller mid-drag preserves cancellation', (
     tester,
   ) async {
-    final first = Object3D.point(Point3D(-1, 0, 0)).copyWith(
-      documentId: 'first',
-    );
-    final second = Object3D.point(Point3D(1, 0, 0)).copyWith(
-      documentId: 'second',
-    );
-    final line = Object3D.line(first.point, second.point).copyWith(
-      documentId: 'line',
-    );
-    final attached = Object3D.point(Point3D(0, 0, 0)).copyWith(
-      documentId: 'attached',
-    );
+    final first = Object3D.point(Point3D(-1, 0, 0))
+        .copyWith(documentId: 'first');
+    final second = Object3D.point(Point3D(1, 0, 0))
+        .copyWith(documentId: 'second');
+    final line = Object3D.line(
+      first.point,
+      second.point,
+    ).copyWith(documentId: 'line');
+    final attached = Object3D.point(Point3D(0, 0, 0))
+        .copyWith(documentId: 'attached');
     final distanceConstruction = ConstructionState(
       tool: ConstructionTool.distance,
     )..addPoint(first.point);

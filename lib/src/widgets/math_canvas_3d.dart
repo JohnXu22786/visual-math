@@ -389,6 +389,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
     return controller;
   }
+
   static const double _defaultDistance = 10;
 
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
@@ -637,9 +638,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           ..addAll(_boundController!.objects);
         _boundController!.markCanvasAdopted();
         for (final dependency in _constructionDependencies.values) {
-          for (var index = 0;
-              index < dependency.sourcePointIndices.length;
-              index++) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
             final sourceIndex = dependency.sourcePointIndices[index];
             if (sourceIndex != null &&
                 sourceIndex >= 0 &&
@@ -1174,9 +1177,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         // Restore mutable dependency inputs advanced by the transient drag,
         // while preserving the exact objects supplied by the controller.
         for (final dependency in _constructionDependencies.values) {
-          for (var index = 0;
-              index < dependency.sourcePointIndices.length;
-              index++) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
             final sourceIndex = dependency.sourcePointIndices[index];
             if (sourceIndex != null &&
                 sourceIndex >= 0 &&
@@ -1672,9 +1677,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             ..clear()
             ..addAll(committedObjects);
           for (final dependency in _constructionDependencies.values) {
-            for (var index = 0;
-                index < dependency.sourcePointIndices.length;
-                index++) {
+            for (
+              var index = 0;
+              index < dependency.sourcePointIndices.length;
+              index++
+            ) {
               final sourceIndex = dependency.sourcePointIndices[index];
               if (sourceIndex != null &&
                   sourceIndex >= 0 &&
@@ -1726,10 +1733,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           }
           if (hadObjects) {
             controller.requireCanvasAdoption();
-          // Replace the outgoing scene before parent post-frame callbacks can
-          // read relationship metadata and accidentally adopt it into this
-          // newly bound controller.
-          setObjects(controller.objects, notify: false);
+            // Replace the outgoing scene before parent post-frame callbacks can
+            // read relationship metadata and accidentally adopt it into this
+            // newly bound controller.
+            setObjects(controller.objects, notify: false);
           }
         }
       }
@@ -5565,9 +5572,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           ..addAll(committedObjects);
         _boundController!.markCanvasAdopted();
         for (final dependency in _constructionDependencies.values) {
-          for (var index = 0;
-              index < dependency.sourcePointIndices.length;
-              index++) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
             final sourceIndex = dependency.sourcePointIndices[index];
             if (sourceIndex != null &&
                 sourceIndex >= 0 &&
