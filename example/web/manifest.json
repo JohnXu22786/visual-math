@@ -3,7 +3,7 @@
   "short_name": "Visual Math",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#3043D5",
   "theme_color": "#3043D5",
   "icons": [
     {

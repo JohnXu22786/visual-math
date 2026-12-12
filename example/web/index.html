@@ -7,6 +7,20 @@
   <meta name="description" content="Visual Math interactive graphing and geometry tools.">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#3043D5">
+  <style>
+    :root { color-scheme: light dark; background: light-dark(#f6f7fe, #090f20); }
+  </style>
+  <script>
+    // Match SharedPreferences before Flutter paints its first frame.
+    try {
+      const mode = JSON.parse(localStorage.getItem('flutter.visual_math_app_theme'));
+      if (mode === 'light' || mode === 'dark') {
+        document.documentElement.style.colorScheme = mode;
+      }
+    } catch {
+      // Unavailable or invalid preferences fall back to the system theme.
+    }
+  </script>
   <link rel="icon" type="image/png" href="icons/Icon-512.png">
   <link rel="manifest" href="manifest.json">
   <title>Visual Math</title>

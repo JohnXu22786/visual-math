@@ -3,6 +3,45 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  testWidgets('startup follows brightness changes while checks are visible', (
+    tester,
+  ) async {
+    final platform = tester.platformDispatcher;
+    platform.platformBrightnessTestValue = Brightness.light;
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        darkTheme: ThemeData.dark(),
+        home: const VisualMathStartupPage(
+          progress: .5,
+          status: 'Checking',
+          checks: [
+            StartupCheckItem(
+              label: 'Storage',
+              status: StartupCheckStatus.failed,
+            ),
+          ],
+          isEnglish: true,
+        ),
+      ),
+    );
+
+    Color surface() =>
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor!;
+    expect(ThemeData.estimateBrightnessForColor(surface()), Brightness.light);
+    platform.platformBrightnessTestValue = Brightness.dark;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(ThemeData.estimateBrightnessForColor(surface()), Brightness.dark);
+    for (final text in ['Checking', '50%', 'Storage', 'Failed']) {
+      final foreground = tester.widget<Text>(find.text(text)).style!.color!;
+      final contrast =
+          (foreground.computeLuminance() + .05) /
+          (surface().computeLuminance() + .05);
+      expect(contrast, greaterThanOrEqualTo(4.5), reason: text);
+    }
+  });
+
   for (final size in const [
     Size(430, 932),
     Size(932, 430),

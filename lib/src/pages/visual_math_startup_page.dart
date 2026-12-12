@@ -87,26 +87,27 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
 
   @override
   Widget build(BuildContext context) {
+    final palette = _StartupPalette.of(context);
     final progress = widget.progress == null
         ? null
         : widget.progress!.isFinite
         ? widget.progress!.clamp(0.0, 1.0)
         : null;
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F7FE),
+      backgroundColor: palette.background.last,
       body: DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: RadialGradient(
-            center: Alignment(-.54, -.3),
+            center: const Alignment(-.54, -.3),
             radius: 1.22,
-            colors: [Color(0xFFDEE5FF), Color(0xFFF2F5FF), Color(0xFFF6F7FE)],
-            stops: [0, .56, 1],
+            colors: palette.background,
+            stops: const [0, .56, 1],
           ),
         ),
         child: Stack(
           children: [
-            const Positioned.fill(
-              child: CustomPaint(painter: _DotGridPainter()),
+            Positioned.fill(
+              child: CustomPaint(painter: _DotGridPainter(palette)),
             ),
             SafeArea(
               child: LayoutBuilder(
@@ -173,7 +174,7 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
   Widget _artwork(double height) => RepaintBoundary(
     child: CustomPaint(
       key: const ValueKey('startup-artwork'),
-      painter: _RibbonPainter(_phase),
+      painter: _RibbonPainter(_phase, _StartupPalette.of(context)),
       size: Size(double.infinity, height),
     ),
   );
@@ -186,107 +187,110 @@ class _VisualMathStartupPageState extends State<VisualMathStartupPage>
     ],
   );
 
-  Widget _statusPanel(double? progress) => ConstrainedBox(
-    key: const ValueKey('startup-status-panel'),
-    constraints: const BoxConstraints(maxWidth: 420),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text.rich(
-              TextSpan(
-                text: 'Visual ',
-                style: TextStyle(
-                  color: Color(0xFF13204B),
-                  fontSize: 74,
-                  height: 1.1,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -3.6,
+  Widget _statusPanel(double? progress) {
+    final palette = _StartupPalette.of(context);
+    return ConstrainedBox(
+      key: const ValueKey('startup-status-panel'),
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text.rich(
+                TextSpan(
+                  text: 'Visual ',
+                  style: TextStyle(
+                    color: palette.title,
+                    fontSize: 74,
+                    height: 1.1,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -3.6,
+                  ),
+                  children: [
+                    TextSpan(
+                      text: 'Math',
+                      style: TextStyle(
+                        color: palette.accent,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                  ],
                 ),
-                children: [
-                  TextSpan(
-                    text: 'Math',
-                    style: TextStyle(
-                      color: Color(0xFF3646DA),
-                      fontStyle: FontStyle.italic,
+              ),
+            ),
+            const SizedBox(height: 30),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.status,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: palette.status,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 30),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  widget.status,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: const Color(0xFF29396A),
-                    fontWeight: FontWeight.w600,
-                  ),
                 ),
-              ),
-              if (progress != null)
-                Text(
-                  '${(progress * 100).round()}%',
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: const Color(0xFF3646DA),
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                if (progress != null)
+                  Text(
+                    '${(progress * 100).round()}%',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: palette.accent,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Semantics(
-            label: widget.isEnglish ? 'Startup progress' : '启动进度',
-            value: progress == null
-                ? (widget.isEnglish ? 'In progress' : '进行中')
-                : '${(progress * 100).round()}%',
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 5,
-                backgroundColor: const Color(0xFFDCE1F5),
-                valueColor: const AlwaysStoppedAnimation(Color(0xFF3646DA)),
-              ),
+              ],
             ),
-          ),
-          if (widget.message != null && widget.message!.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text(
-              widget.message!,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: const Color(0xFF526080), height: 1.45),
-            ),
-          ],
-          if (widget.checks.isNotEmpty) ...[
-            const SizedBox(height: 22),
-
-            for (var i = 0; i < widget.checks.length; i++) ...[
-              _CheckRow(item: widget.checks[i], isEnglish: widget.isEnglish),
-              if (i != widget.checks.length - 1)
-                const Divider(color: Color(0x1C3E5373), height: 1),
-            ],
-          ],
-          if (widget.onAction != null && widget.actionLabel != null) ...[
-            const SizedBox(height: 18),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.tonal(
-                onPressed: widget.onAction,
-                child: Text(widget.actionLabel!),
+            Semantics(
+              label: widget.isEnglish ? 'Startup progress' : '启动进度',
+              value: progress == null
+                  ? (widget.isEnglish ? 'In progress' : '进行中')
+                  : '${(progress * 100).round()}%',
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 5,
+                  backgroundColor: palette.track,
+                  valueColor: AlwaysStoppedAnimation(palette.accent),
+                ),
               ),
             ),
+            if (widget.message != null && widget.message!.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                widget.message!,
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: palette.detail, height: 1.45),
+              ),
+            ],
+            if (widget.checks.isNotEmpty) ...[
+              const SizedBox(height: 22),
+
+              for (var i = 0; i < widget.checks.length; i++) ...[
+                _CheckRow(item: widget.checks[i], isEnglish: widget.isEnglish),
+                if (i != widget.checks.length - 1)
+                  Divider(color: palette.divider, height: 1),
+              ],
+            ],
+            if (widget.onAction != null && widget.actionLabel != null) ...[
+              const SizedBox(height: 18),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonal(
+                  onPressed: widget.onAction,
+                  child: Text(widget.actionLabel!),
+                ),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _BrandHeader extends StatelessWidget {
@@ -296,45 +300,45 @@ class _BrandHeader extends StatelessWidget {
   final ImageProvider<Object>? appIcon;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: appIcon == null
-            ? const Icon(
-                Icons.functions_rounded,
-                color: Color(0xFF3646DA),
-                size: 34,
-              )
-            : Image(image: appIcon!, width: 34, height: 34),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: Text(
-          'VISUAL MATH',
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: const Color(0xFF263568),
-            fontWeight: FontWeight.w800,
-            letterSpacing: 2.1,
-          ),
+  Widget build(BuildContext context) {
+    final palette = _StartupPalette.of(context);
+    return Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: appIcon == null
+              ? Icon(Icons.functions_rounded, color: palette.accent, size: 34)
+              : Image(image: appIcon!, width: 34, height: 34),
         ),
-      ),
-      if (versionLabel != null)
-        Flexible(
+        const SizedBox(width: 12),
+        Expanded(
           child: Text(
-            versionLabel!,
-            textAlign: TextAlign.end,
-            style: const TextStyle(color: Color(0xFF586482)),
+            'VISUAL MATH',
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: palette.brand,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 2.1,
+            ),
           ),
         ),
-    ],
-  );
+        if (versionLabel != null)
+          Flexible(
+            child: Text(
+              versionLabel!,
+              textAlign: TextAlign.end,
+              style: TextStyle(color: palette.secondary),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _RibbonPainter extends CustomPainter {
-  _RibbonPainter(this.phase) : super(repaint: phase);
+  _RibbonPainter(this.phase, this.palette) : super(repaint: phase);
 
   final Animation<double> phase;
+  final _StartupPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -347,7 +351,7 @@ class _RibbonPainter extends CustomPainter {
     final line = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
-      ..color = const Color(0x665364C4);
+      ..color = palette.orbit;
     const orbit = Rect.fromLTRB(-242, -125, 242, 125);
     canvas.drawOval(orbit, line);
 
@@ -359,8 +363,8 @@ class _RibbonPainter extends CustomPainter {
     for (var i = 0; i < count; i++) {
       final t = 2 * math.pi * i / count;
       final color = Color.lerp(
-        const Color(0xFF3522BA),
-        const Color(0xFF00A8C6),
+        palette.violet,
+        palette.cyan,
         (.5 + .5 * math.sin(2 * t - angle)),
       )!;
       canvas.save();
@@ -391,20 +395,23 @@ class _RibbonPainter extends CustomPainter {
           colors: [Color(0xFFFFD478), Color(0xFFFF6B36), Color(0xFFDE351B)],
         ).createShader(Rect.fromCircle(center: point, radius: 15)),
     );
-    canvas.drawCircle(-point, 6, Paint()..color = const Color(0xFF3746DB));
+    canvas.drawCircle(-point, 6, Paint()..color = palette.accent);
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_RibbonPainter oldDelegate) => phase != oldDelegate.phase;
+  bool shouldRepaint(_RibbonPainter oldDelegate) =>
+      phase != oldDelegate.phase || palette != oldDelegate.palette;
 }
 
 class _DotGridPainter extends CustomPainter {
-  const _DotGridPainter();
+  const _DotGridPainter(this.palette);
+
+  final _StartupPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final dot = Paint()..color = const Color(0x29313FA3);
+    final dot = Paint()..color = palette.dot;
     for (var x = 12.0; x < size.width; x += 24) {
       for (var y = 12.0; y < size.height; y += 24) {
         canvas.drawCircle(Offset(x, y), .85, dot);
@@ -413,7 +420,8 @@ class _DotGridPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DotGridPainter oldDelegate) => false;
+  bool shouldRepaint(_DotGridPainter oldDelegate) =>
+      palette != oldDelegate.palette;
 }
 
 class _CheckRow extends StatelessWidget {
@@ -424,34 +432,35 @@ class _CheckRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = _StartupPalette.of(context);
     final (icon, color, zhLabel, enLabel) = switch (item.status) {
       StartupCheckStatus.waiting => (
         Icons.more_horiz_rounded,
-        const Color(0xFF586482),
+        palette.secondary,
         '等待中',
         'Waiting',
       ),
       StartupCheckStatus.running => (
         Icons.sync_rounded,
-        const Color(0xFF087465),
+        palette.success,
         '进行中',
         'In progress',
       ),
       StartupCheckStatus.complete => (
         Icons.check_circle_rounded,
-        const Color(0xFF087465),
+        palette.success,
         '已完成',
         'Complete',
       ),
       StartupCheckStatus.warning => (
         Icons.warning_amber_rounded,
-        const Color(0xFF91580B),
+        palette.warning,
         '需留意',
         'Attention',
       ),
       StartupCheckStatus.failed => (
         Icons.error_outline_rounded,
-        const Color(0xFFB73544),
+        palette.failure,
         '失败',
         'Failed',
       ),
@@ -471,16 +480,14 @@ class _CheckRow extends StatelessWidget {
                 Text(
                   item.label,
                   style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(color: const Color(0xFF34416A)),
+                      ?.copyWith(color: palette.label),
                 ),
                 if (item.detail != null && item.detail!.isNotEmpty) ...[
                   const SizedBox(height: 3),
                   Text(
                     item.detail!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: const Color(0xFF526080),
-                      height: 1.35,
-                    ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: palette.detail, height: 1.35),
                   ),
                 ],
               ],
@@ -511,7 +518,54 @@ class _FooterNote extends StatelessWidget {
   Widget build(BuildContext context) => Text(
     isEnglish ? 'See the shape of mathematics' : '看见数学的形状',
     textAlign: TextAlign.center,
-    style: Theme.of(context).textTheme.bodySmall
-        ?.copyWith(color: const Color(0xFF586482), letterSpacing: .25),
+    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: _StartupPalette.of(context).secondary,
+      letterSpacing: .25,
+    ),
   );
+}
+
+enum _StartupPalette {
+  light,
+  dark;
+
+  static _StartupPalette of(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? dark : light;
+
+  List<Color> get background => this == dark
+      ? const [Color(0xFF1C2D57), Color(0xFF101932), Color(0xFF090F20)]
+      : const [Color(0xFFDEE5FF), Color(0xFFF2F5FF), Color(0xFFF6F7FE)];
+
+  Color get title =>
+      this == dark ? const Color(0xFFF6F8FF) : const Color(0xFF13204B);
+  Color get accent =>
+      this == dark ? const Color(0xFFA1ADFF) : const Color(0xFF3646DA);
+  Color get status =>
+      this == dark ? const Color(0xFFE0E8FF) : const Color(0xFF29396A);
+  Color get track =>
+      this == dark ? const Color(0xFF344365) : const Color(0xFFDCE1F5);
+  Color get detail =>
+      this == dark ? const Color(0xFFB6C5E4) : const Color(0xFF526080);
+  Color get brand =>
+      this == dark ? const Color(0xFFD2DFFF) : const Color(0xFF263568);
+  Color get secondary =>
+      this == dark ? const Color(0xFFAFBEDD) : const Color(0xFF586482);
+  Color get success =>
+      this == dark ? const Color(0xFF64E4CA) : const Color(0xFF087465);
+  Color get warning =>
+      this == dark ? const Color(0xFFFFD087) : const Color(0xFF91580B);
+  Color get failure =>
+      this == dark ? const Color(0xFFFF9DAA) : const Color(0xFFB73544);
+  Color get label =>
+      this == dark ? const Color(0xFFD5E0F8) : const Color(0xFF34416A);
+  Color get divider =>
+      this == dark ? const Color(0x3396ACDB) : const Color(0x1C3E5373);
+  Color get orbit =>
+      this == dark ? const Color(0x889CAAFF) : const Color(0x665364C4);
+  Color get violet =>
+      this == dark ? const Color(0xFF9586FF) : const Color(0xFF3522BA);
+  Color get cyan =>
+      this == dark ? const Color(0xFF49EBFF) : const Color(0xFF00A8C6);
+  Color get dot =>
+      this == dark ? const Color(0x45A0B6FF) : const Color(0x29313FA3);
 }
