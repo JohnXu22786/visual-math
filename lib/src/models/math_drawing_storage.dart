@@ -173,6 +173,32 @@ class MathDrawingStorage {
   }
 }
 
+/// Conditional updates without adding a requirement to host implementations.
+extension MathDrawingUpdates on MathDrawingStorage {
+  /// Returns false if [previous] has disappeared or changed. Built-in stores
+  /// compare and write under one reservation or transaction. Custom stores
+  /// support only a best-effort check immediately before the overwrite.
+  Future<bool> saveIfCurrent(
+    MathDrawingDocument document,
+    MathDrawingDocument previous,
+  ) async {
+    if (previous.name != document.name) return false;
+    document.validate();
+    final expected = previous.encode();
+    if (runtimeType == MathDrawingStorage) {
+      await MathDrawingStorage._ensureLegacyDocumentsMigrated();
+      return backend.saveDocument(
+        document,
+        overwrite: true,
+        expected: expected,
+      );
+    }
+    if ((await load(document.name))?.encode() != expected) return false;
+    await save(document, overwrite: true);
+    return true;
+  }
+}
+
 /// File management that a host can implement alongside [MathDrawingStorage].
 abstract interface class MathDrawingFileManagement {
   /// Moves the stored payload to an unused name. Returns false if missing.

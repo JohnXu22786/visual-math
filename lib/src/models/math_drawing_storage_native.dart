@@ -786,9 +786,10 @@ Future<MathDrawingFileReservation> _reserve(
   throw FileSystemException('Drawing is being modified', file.path);
 }
 
-Future<void> saveDocument(
+Future<bool> saveDocument(
   MathDrawingDocument document, {
   required bool overwrite,
+  String? expected,
 }) => _locked(() async {
   final source = utf8.encode(document.encode());
   final target = await _fileFor(document.name);
@@ -797,6 +798,10 @@ Future<void> saveDocument(
     newName: overwrite ? null : document.name,
   );
   try {
+    if (expected != null &&
+        (await _loadDocument(document.name))?.encode() != expected) {
+      return false;
+    }
     await _writeDocument(
       target,
       document.name,
@@ -804,6 +809,7 @@ Future<void> saveDocument(
       reservation,
       overwrite: overwrite,
     );
+    return true;
   } finally {
     await reservation.release();
   }

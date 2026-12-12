@@ -93,6 +93,11 @@ void main() {
       expect(await storage.listNames(), ['Copied', 'Existing', 'Renamed']);
       expect((await storage.load('Copied'))?.name, 'Copied');
       expect(await backend.loadDocumentSource('Copied'), edited);
+      final previous = (await storage.load('Copied'))!;
+      final changed = MathDrawingDocument(name: 'Copied', drawing: drawing);
+      expect(await storage.saveIfCurrent(changed, previous), isTrue);
+      expect(await storage.saveIfCurrent(previous, previous), isFalse);
+      expect((await storage.load('Copied'))!.extensions, isEmpty);
     },
   );
 }
