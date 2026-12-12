@@ -112,6 +112,7 @@ jobs:
           manifest = Path('android/app/src/main/AndroidManifest.xml')
           text = manifest.read_text()
           permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          installer_permission = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>'
           if permission not in text:
               text, replacements = re.subn(
                   r'(<manifest\b[^>]*>)',
@@ -121,6 +122,17 @@ jobs:
               )
               if replacements != 1:
                   raise SystemExit('Could not find the Android app manifest root element.')
+              manifest.write_text(text)
+          text = manifest.read_text()
+          if installer_permission not in text:
+              text, replacements = re.subn(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + installer_permission,
+                  text,
+                  count=1,
+              )
+              if replacements != 1:
+                  raise SystemExit('Could not add Android package installation permission.')
               manifest.write_text(text)
           PYTHON
       - if: matrix.platform == 'linux'

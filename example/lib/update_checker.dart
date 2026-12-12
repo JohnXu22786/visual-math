@@ -1,5 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
+import 'update_release_asset.dart';
+
+export 'update_download.dart';
+export 'update_release_asset.dart';
+
 import 'package:http/http.dart' as http;
 
 /// Example builds pass the package version at build time. The fallback keeps
@@ -17,11 +24,13 @@ class GithubReleaseInfo {
     required this.version,
     required this.url,
     required this.notes,
+    required this.assets,
   });
 
   final String version;
   final Uri url;
   final String notes;
+  final List<ReleaseAsset> assets;
 
   factory GithubReleaseInfo.parse(Object? json) {
     if (json is! Map<String, dynamic>) {
@@ -45,9 +54,66 @@ class GithubReleaseInfo {
       version: version,
       url: url,
       notes: json['body'] is String ? json['body'] as String : '',
+      assets: _releaseAssets(json['assets']),
     );
   }
 }
+
+List<ReleaseAsset> _releaseAssets(Object? raw) {
+  if (raw is! List) return const [];
+  final assets = <ReleaseAsset>[];
+  for (final value in raw) {
+    if (value is! Map) continue;
+    try {
+      assets.add(ReleaseAsset.parse(Map<String, dynamic>.from(value)));
+    } on FormatException {
+      // Ignore malformed/untrusted assets while preserving valid release data.
+    }
+  }
+  return assets;
+}
+
+ReleaseAsset? selectReleaseAsset(
+  List<ReleaseAsset> assets, {
+  required String platform,
+  required String architecture,
+}) {
+  final os = switch (platform) {
+    'android' when architecture == 'arm64' => 'android-apk',
+    'linux' when architecture == 'x64' => 'linux-x64',
+    'windows' when architecture == 'x64' => 'windows-x64',
+    'macos' when architecture == 'arm64' => 'macos-arm64',
+    'macos' when architecture == 'x64' => 'macos-x64',
+    _ => null,
+  };
+  if (os == null) return null;
+  for (final asset in assets) {
+    final matchesPlatform = platform == 'android'
+        ? asset.name.startsWith('visual-math-android-apk-arm64-v8a-release-') ||
+              asset.name.startsWith(
+                'visual-math-android-apk-universal-release-',
+              )
+        : asset.name.startsWith('visual-math-$os-release-');
+    if (matchesPlatform &&
+        (asset.name.endsWith('.apk') || asset.name.endsWith('.zip'))) {
+      return asset;
+    }
+  }
+  return null;
+}
+
+String? get currentUpdatePlatform {
+  if (kIsWeb) return null;
+  return switch (defaultTargetPlatform) {
+    TargetPlatform.android => 'android',
+    TargetPlatform.linux => 'linux',
+    TargetPlatform.windows => 'windows',
+    TargetPlatform.macOS => 'macos',
+    _ => null,
+  };
+}
+
+const skippedUpdateVersionKey = 'visual_math_skipped_update_version';
 
 Future<GithubReleaseInfo> fetchLatestRelease({http.Client? client}) async {
   final requestClient = client ?? http.Client();

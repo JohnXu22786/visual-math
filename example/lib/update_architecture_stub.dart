@@ -1,0 +1,1 @@
+String get currentArchitecture => 'unknown';
