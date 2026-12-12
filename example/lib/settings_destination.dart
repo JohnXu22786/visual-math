@@ -395,46 +395,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   Future<void> _showUpdateDialog(GithubReleaseInfo release) async {
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(widget.isEnglish ? 'Update available' : '发现新版本'),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                widget.isEnglish
-                    ? 'Visual Math v${release.version} is available.'
-                    : 'Visual Math v${release.version} 已发布。',
-              ),
-              if (release.notes.trim().isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(release.notes.trim()),
-              ],
-              const SizedBox(height: 12),
-              Text(
-                widget.isEnglish
-                    ? 'Open the release page to review the package update.'
-                    : '请前往发布页面查看并更新 Visual Math 软件包。',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(widget.isEnglish ? 'Later' : '稍后'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              _openUrl(release.url);
-            },
-            icon: const Icon(Icons.open_in_new),
-            label: Text(widget.isEnglish ? 'View release' : '查看发布'),
-          ),
-        ],
-      ),
+      builder: (_) =>
+          UpdateDialog(release: release, isEnglish: widget.isEnglish),
     );
   }
 

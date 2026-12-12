@@ -7,6 +7,7 @@ import 'package:visual_math/visual_math.dart';
 
 import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
+import 'update_dialog.dart';
 
 part 'drawing_file_manager.dart';
 part 'drawing_bar.dart';
