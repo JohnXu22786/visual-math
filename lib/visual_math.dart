@@ -31,6 +31,7 @@ export 'src/pages/math_workspace_options.dart';
 export 'src/pages/math_workspace_capabilities.dart';
 export 'src/widgets/math_3d_toolbar.dart';
 export 'src/widgets/math_canvas.dart';
+export 'src/widgets/math_canvas_controller.dart';
 export 'src/widgets/math_canvas_3d.dart';
 export 'src/widgets/math_canvas_webview.dart'
     hide OnCoordinateUpdate, OnViewportChange, OnReady, OnError;

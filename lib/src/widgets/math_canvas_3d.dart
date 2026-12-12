@@ -1,4 +1,5 @@
 import 'dart:math' as dart_math;
+import 'dart:async';
 import 'dart:ui' show PointMode, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart'
@@ -7,6 +8,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
 import '../models/math_3d_object.dart';
 import '../geometry/sphere_intersection_curve.dart';
@@ -16,6 +18,7 @@ import '../models/math_3d_tool.dart';
 import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
 import 'math_ui_tokens.dart';
+import 'math_canvas_controller.dart';
 
 // Re-export so pages can use these without direct imports
 export '../models/math_3d_scene.dart' show ProjectionType;
@@ -320,6 +323,8 @@ enum _ViewAction {
 /// Uses painter's algorithm (back-to-front sorting) for correct occlusion
 /// since we don't have a depth buffer on 2D Canvas.
 class MathCanvas3D extends StatefulWidget {
+  /// Optional host-owned controller for dynamic scene updates.
+  final MathCanvas3DController? controller;
   final On3DReady? onReady;
   final On3DViewportChange? onViewportChange;
   final On3DObjectCreated? onObjectCreated;
@@ -348,6 +353,7 @@ class MathCanvas3D extends StatefulWidget {
 
   const MathCanvas3D({
     super.key,
+    this.controller,
     this.onReady,
     this.onViewportChange,
     this.onObjectCreated,
@@ -373,6 +379,17 @@ class MathCanvas3D extends StatefulWidget {
 
 /// The state class for [MathCanvas3D], exposing methods for parent control.
 class MathCanvas3DState extends State<MathCanvas3D> {
+  MathCanvas3DController? _boundController;
+  MathCanvas3DController? _liveController() {
+    final controller = _boundController;
+    if (controller?.isDisposed == true) {
+      _boundController = null;
+      _controlledObjectsAreFrozen = false;
+      return null;
+    }
+    return controller;
+  }
+
   static const double _defaultDistance = 10;
 
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
@@ -414,6 +431,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   int? _selectedObjectIndex;
   int _objectsVersion = 0;
   bool _completingConstruction = false;
+  MathCanvasChangeSource? _objectCallbackSource;
+  bool _suppressControllerAdoption = false;
+  bool _controlledObjectsAreFrozen = false;
   final Map<int, int> _pointAttachments = {};
   final Map<int, _SolidSourceDependency> _constructionDependencies = {};
   int _nextDocumentObjectId = 0;
@@ -435,6 +455,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   void ensureDocumentIds() {
+    var changed = false;
     final used = _objects
         .map((object) => object.documentId)
         .where((id) => id.isNotEmpty)
@@ -444,6 +465,40 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       final id = _newDocumentObjectId(used);
       used.add(id);
       _objects[i] = _objects[i].copyWith(documentId: id);
+      changed = true;
+    }
+    if (changed && !_suppressControllerAdoption) {
+      final controller = _boundController;
+      if (controller != null &&
+          _pointEditPointer != null &&
+          _pointBeforeDrag != null &&
+          _selectedPointIndex != null &&
+          _selectedPointIndex! < _objects.length) {
+        final controllerObjects = controller.objects;
+        final committedObjects = List<Object3D>.from(_objects);
+        if (controllerObjects.length == _objects.length) {
+          for (var index = 0; index < committedObjects.length; index++) {
+            committedObjects[index] = controllerObjects[index].copyWith(
+              documentId: _objects[index].documentId,
+            );
+          }
+        } else {
+          committedObjects[_selectedPointIndex!] = _pointBeforeDrag!;
+        }
+        _pointBeforeDrag = _pointBeforeDrag!.copyWith(
+          documentId: _objects[_selectedPointIndex!].documentId,
+        );
+        committedObjects[_selectedPointIndex!] = _pointBeforeDrag!;
+        controller.adoptObjectDocumentMetadata(
+          committedObjects,
+          deferForCanvasCommit: _completingConstruction,
+        );
+      } else {
+        controller?.adoptObjectDocumentMetadata(
+          _objects,
+          deferForCanvasCommit: _completingConstruction,
+        );
+      }
     }
   }
 
@@ -541,6 +596,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   PointDragMode _pointDragMode = PointDragMode.plane;
   int? _pointEditPointer;
   Object3D? _pointBeforeDrag;
+  List<Object3D>? _pointSceneBeforeDrag;
+  Map<int, List<Point3D>>? _constructionPointsBeforeDrag;
+  Set<int>? _pointDragAffectedIndices;
   Offset? _pointerDownPosition;
   bool _pointWasSelected = false;
   bool _pointMoved = false;
@@ -556,12 +614,88 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _selectedObjectIndex == null ? null : _objects[_selectedObjectIndex!];
   PointDragMode get pointDragMode => _pointDragMode;
 
-  void _notifySceneChanged({bool includeSceneSnapshot = true}) {
-    widget.onSceneChanged?.call();
-    if (includeSceneSnapshot) {
-      widget.onSceneUpdated?.call(
-        List.unmodifiable(_objects.map((object) => object.immutableCopy())),
-      );
+  void _resolvePointDragBeforeHostCommit({bool restoreCommittedScene = false}) {
+    _liveController();
+    final selectedIndex = _selectedPointIndex;
+    final baseline = _pointBeforeDrag;
+    if (_boundController == null ||
+        _pointEditPointer == null ||
+        baseline == null ||
+        selectedIndex == null ||
+        selectedIndex >= _objects.length) {
+      return;
+    }
+    if (!_pointDragApplied) {
+      // A host style update during a pressed but stationary gesture becomes
+      // the new drag baseline, so the first actual movement preserves it.
+      _pointBeforeDrag = _objects[selectedIndex];
+      return;
+    }
+    setState(() {
+      if (restoreCommittedScene) {
+        _objects
+          ..clear()
+          ..addAll(_boundController!.objects);
+        _boundController!.markCanvasAdopted();
+        for (final dependency in _constructionDependencies.values) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
+            final sourceIndex = dependency.sourcePointIndices[index];
+            if (sourceIndex != null &&
+                sourceIndex >= 0 &&
+                sourceIndex < _objects.length) {
+              dependency.points[index] = _objects[sourceIndex].point;
+            }
+          }
+        }
+      } else {
+        _objects[selectedIndex] = _objects[selectedIndex].copyWith(
+          point: baseline.point,
+        );
+        _propagateConstructionAndAttachmentMoves(selectedIndex);
+      }
+      _objectsVersion++;
+      _pointEditPointer = null;
+      _pointBeforeDrag = null;
+      _pointSceneBeforeDrag = null;
+      _constructionPointsBeforeDrag = null;
+      _pointDragAffectedIndices = null;
+      _pointWasSelected = false;
+      _pointMoved = false;
+      _pointDragApplied = false;
+    });
+  }
+
+  void _notifySceneChanged({
+    bool includeSceneSnapshot = true,
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+    VoidCallback? beforeSceneCallbacks,
+  }) {
+    _liveController();
+    if (includeSceneSnapshot && source == MathCanvasChangeSource.host) {
+      _resolvePointDragBeforeHostCommit();
+    }
+    final controller = _boundController;
+    final adoptedRevision = includeSceneSnapshot
+        ? controller?.adoptObjects(
+            _objects,
+            source: source,
+            deferNotification: true,
+          )
+        : null;
+    try {
+      beforeSceneCallbacks?.call();
+      widget.onSceneChanged?.call();
+      if (includeSceneSnapshot) {
+        widget.onSceneUpdated?.call(
+          List.unmodifiable(_objects.map((object) => object.immutableCopy())),
+        );
+      }
+    } finally {
+      controller?.publishAdoptedObjects(adoptedRevision);
     }
   }
 
@@ -569,6 +703,20 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     int? color,
     double? edgeWidth,
     bool? showEdges,
+  }) {
+    _updateSelectedObjectStyle(
+      color: color,
+      edgeWidth: edgeWidth,
+      showEdges: showEdges,
+      source: MathCanvasChangeSource.host,
+    );
+  }
+
+  void _updateSelectedObjectStyle({
+    int? color,
+    double? edgeWidth,
+    bool? showEdges,
+    required MathCanvasChangeSource source,
   }) {
     final index = _selectedObjectIndex;
     if (index == null || index < 0 || index >= _objects.length) return;
@@ -580,13 +728,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       );
       _objectsVersion++;
     });
-    _notifySceneChanged();
+    _notifySceneChanged(source: source);
   }
 
-  void deleteSelectedObject() {
+  void deleteSelectedObject() =>
+      _deleteSelectedObject(source: MathCanvasChangeSource.host);
+
+  void _deleteSelectedObject({required MathCanvasChangeSource source}) {
     final index = _selectedObjectIndex;
     if (index == null || index < 0 || index >= _objects.length) return;
-    _removeObjectAt(index);
+    _removeObjectAt(index, source: source);
   }
 
   // Gesture state
@@ -957,20 +1108,50 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   /// Set the objects to render.
   void setObjects(List<Object3D> objects, {bool notify = true}) {
+    _liveController();
+    final nextObjects =
+        _boundController?.preserveCanvasObjectIdentities(
+          objects,
+          _objects,
+          freezeUnchanged: !_controlledObjectsAreFrozen,
+        ) ??
+        objects;
     final hadSelection =
         _selectedObjectIndex != null || _selectedPointIndex != null;
-    final preservesExistingObjects =
-        objects.length >= _objects.length &&
-        List.generate(
-          _objects.length,
-          (index) => index,
-        ).every((index) => identical(objects[index], _objects[index]));
+    final controller = _boundController;
+    final restoresCommittedDrag =
+        _pointDragApplied &&
+        controller != null &&
+        controller.preservesCanvasObjectPrefix(objects, controller.objects);
+    final preservesExistingObjects = controller != null
+        ? controller.preservesCanvasObjectPrefix(nextObjects, _objects) ||
+              (_pointDragApplied &&
+                  controller.preservesCanvasObjectPrefix(
+                    nextObjects,
+                    controller.objects,
+                  ))
+        : nextObjects.length >= _objects.length &&
+              List.generate(_objects.length, (index) => index).every(
+                (index) => identical(nextObjects[index], _objects[index]),
+              );
     setState(() {
-      _selectedPointIndex = null;
       _pointEditPointer = null;
+      _pointBeforeDrag = null;
+      _pointSceneBeforeDrag = null;
+      _constructionPointsBeforeDrag = null;
+      _pointDragAffectedIndices = null;
+      _pointWasSelected = false;
+      _pointMoved = false;
+      _pointDragApplied = false;
+      if (_boundController == null ||
+          !preservesExistingObjects ||
+          _selectedPointIndex == null ||
+          _selectedPointIndex! >= nextObjects.length) {
+        _selectedPointIndex = null;
+      }
       if (!preservesExistingObjects ||
           _selectedObjectIndex == null ||
-          _selectedObjectIndex! >= objects.length) {
+          _selectedObjectIndex! >= nextObjects.length) {
         _selectedObjectIndex = null;
       }
       if (!preservesExistingObjects) {
@@ -989,10 +1170,38 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       _objects
         ..clear()
-        ..addAll(objects);
+        ..addAll(nextObjects);
+      if (restoresCommittedDrag &&
+          _selectedPointIndex != null &&
+          _selectedPointIndex! < _objects.length) {
+        // Restore mutable dependency inputs advanced by the transient drag,
+        // while preserving the exact objects supplied by the controller.
+        for (final dependency in _constructionDependencies.values) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
+            final sourceIndex = dependency.sourcePointIndices[index];
+            if (sourceIndex != null &&
+                sourceIndex >= 0 &&
+                sourceIndex < _objects.length) {
+              dependency.points[index] = _objects[sourceIndex].point;
+            }
+          }
+        }
+      }
       _objectsVersion++;
     });
-    if (notify && !_completingConstruction) _notifySceneChanged();
+    if (_boundController != null) _controlledObjectsAreFrozen = true;
+    final source = _objectCallbackSource ?? MathCanvasChangeSource.host;
+    if (notify && !_completingConstruction) {
+      _notifySceneChanged(source: source);
+    } else if (!_completingConstruction && !_suppressControllerAdoption) {
+      _boundController?.adoptObjects(_objects, source: source);
+    } else if (_completingConstruction && !_suppressControllerAdoption) {
+      _boundController?.requireCanvasAdoption();
+    }
     if (notify &&
         hadSelection &&
         _selectedObjectIndex == null &&
@@ -1001,20 +1210,133 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
   }
 
+  Future<MathCanvasResult<void>> _setObjectsFromController(
+    MathCanvas3DController controller,
+    List<Object3D> objects,
+    int requestId,
+  ) async {
+    if (!mounted || !identical(_boundController, controller)) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas is no longer attached to this controller.',
+        ),
+      );
+    }
+    if (!controller.isCurrentObjects(objects, requestId)) {
+      return const MathCanvasResult.success(null);
+    }
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      final completion = Completer<MathCanvasResult<void>>();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (mounted &&
+            identical(_boundController, controller) &&
+            controller.isCurrentObjects(objects, requestId)) {
+          try {
+            setObjects(objects);
+            completion.complete(const MathCanvasResult.success(null));
+          } catch (error, stackTrace) {
+            completion.completeError(error, stackTrace);
+          }
+        } else if (mounted &&
+            identical(_boundController, controller) &&
+            !controller.isDisposed) {
+          completion.complete(const MathCanvasResult.success(null));
+        } else {
+          completion.complete(
+            const MathCanvasResult.failure(
+              MathCanvasError(
+                MathCanvasErrorCategory.notReady,
+                'Canvas detached before the scene was committed.',
+              ),
+            ),
+          );
+        }
+      });
+      return completion.future;
+    }
+    setObjects(objects);
+    return const MathCanvasResult.success(null);
+  }
+
+  void _scheduleControllerAttachRetry(
+    MathCanvas3DController controller, {
+    bool validateInitialObjects = false,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(widget.controller, controller) ||
+          _boundController != null ||
+          controller.isDisposed) {
+        return;
+      }
+      final error = controller.attach(
+        this,
+        (objects, requestId) =>
+            _setObjectsFromController(controller, objects, requestId),
+      );
+      if (error != null) {
+        controller.reportError(error);
+        return;
+      }
+      _boundController = controller;
+      final hadObjects = controller.hasObjects;
+      if (!hadObjects) {
+        controller.seedObjects(_objects);
+        controller.publishInitialization(controller.objects);
+        setObjects(controller.objects, notify: false);
+      } else {
+        if (validateInitialObjects &&
+            widget.initialObjects.isNotEmpty &&
+            !controller.hasSameObjects(widget.initialObjects)) {
+          controller.reportError(
+            const MathCanvasError(
+              MathCanvasErrorCategory.invalidInput,
+              'initialObjects conflicts with the controller objects.',
+              field: 'initialObjects',
+            ),
+          );
+        }
+        setObjects(controller.objects, notify: false);
+      }
+    });
+  }
+
   /// Apply a formula row color to its existing 3D plot, if any.
   void setFormulaColor(String formulaRowId, int color, {bool notify = true}) {
+    if (!_objects.any((object) => object.formulaRowId == formulaRowId)) return;
+    _resolvePointDragBeforeHostCommit(restoreCommittedScene: true);
     final index = _objects.indexWhere((o) => o.formulaRowId == formulaRowId);
     if (index < 0) return;
     setState(() {
       _objects[index] = _objects[index].copyWith(color: color);
       _objectsVersion++;
     });
-    if (notify) _notifySceneChanged();
+    if (notify) {
+      _notifySceneChanged();
+    } else {
+      _resolvePointDragBeforeHostCommit();
+      _boundController?.adoptObjects(_objects);
+    }
   }
 
   /// Replace plotted objects while retaining constructed objects and their
   /// relationships. Remove from the end so construction indices stay valid.
   void replaceFormulaObjects(List<Object3D> objects) {
+    _resolvePointDragBeforeHostCommit(restoreCommittedScene: true);
+    final wasSuppressingControllerAdoption = _suppressControllerAdoption;
+    VoidCallback? selectionCallback;
+    _suppressControllerAdoption = true;
+    try {
+      selectionCallback = _replaceFormulaObjects(objects);
+    } finally {
+      _suppressControllerAdoption = wasSuppressingControllerAdoption;
+    }
+    _notifySceneChanged(beforeSceneCallbacks: selectionCallback);
+  }
+
+  VoidCallback? _replaceFormulaObjects(List<Object3D> objects) {
     ensureDocumentIds();
     final previousPoint = selectedPoint;
     final previousObject = selectedObject;
@@ -1111,9 +1433,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     final currentSelection = selectedPoint ?? selectedObject;
     if (hadSelection &&
         !identical(currentSelection, previousPoint ?? previousObject)) {
-      widget.onSelectionChanged?.call(currentSelection);
+      return () => widget.onSelectionChanged?.call(currentSelection);
     }
-    _notifySceneChanged();
+    return null;
   }
 
   /// Clear all objects.
@@ -1124,6 +1446,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _selectedPointIndex = null;
       _selectedObjectIndex = null;
       _pointEditPointer = null;
+      _pointBeforeDrag = null;
+      _pointSceneBeforeDrag = null;
+      _constructionPointsBeforeDrag = null;
+      _pointDragAffectedIndices = null;
       _pointAttachments.clear();
       _constructionDependencies.clear();
       _constructionPointSources.fillRange(
@@ -1151,15 +1477,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     int color = 0xFFAAAAAA,
     double opacity = 1.0,
   }) {
+    _resolvePointDragBeforeHostCommit(restoreCommittedScene: true);
     setState(() {
+      final surface = Object3D.surface(
+        vertices: vertices,
+        indices: indices,
+        normals: normals,
+        color: color,
+        opacity: opacity,
+      );
       _objects.add(
-        Object3D.surface(
-          vertices: vertices,
-          indices: indices,
-          normals: normals,
-          color: color,
-          opacity: opacity,
-        ),
+        _boundController == null ? surface : surface.immutableCopy(),
       );
       _objectsVersion++;
     });
@@ -1237,7 +1565,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _constPlaneNormal = null;
       _constructionPreview = null;
     });
-    if (sceneRolledBack) _notifySceneChanged();
+    if (sceneRolledBack && _liveController() == null) {
+      _notifySceneChanged();
+    }
     if (notifyInstruction) {
       widget.onToolInstruction?.call(
         _construction?.currentInstruction ?? ToolInfo.all[tool]!.tooltip,
@@ -1249,7 +1579,50 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   @override
   void initState() {
     super.initState();
-    _objects.addAll(widget.initialObjects);
+    final controller = widget.controller;
+    final attachError = controller?.attach(
+      this,
+      (objects, requestId) =>
+          _setObjectsFromController(controller, objects, requestId),
+    );
+    if (attachError != null) {
+      if (attachError.category == MathCanvasErrorCategory.alreadyAttached &&
+          controller != null) {
+        _scheduleControllerAttachRetry(
+          controller,
+          validateInitialObjects: true,
+        );
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(widget.controller, controller)) {
+            controller?.reportError(attachError);
+          }
+        });
+      }
+    } else if (controller != null) {
+      _boundController = controller;
+    }
+    final boundController = _boundController;
+    if (boundController != null && !boundController.hasObjects) {
+      boundController.seedObjects(widget.initialObjects);
+    } else if (boundController != null &&
+        widget.initialObjects.isNotEmpty &&
+        !boundController.hasSameObjects(widget.initialObjects)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(widget.controller, boundController)) {
+          boundController.reportError(
+            const MathCanvasError(
+              MathCanvasErrorCategory.invalidInput,
+              'initialObjects conflicts with the controller objects.',
+              field: 'initialObjects',
+            ),
+          );
+        }
+      });
+    }
+    _objects.addAll(_boundController?.objects ?? widget.initialObjects);
+    _boundController?.markCanvasAdopted();
+    _controlledObjectsAreFrozen = _boundController != null;
     final camera = widget.initialCamera;
     if (camera.distance.isFinite &&
         camera.distance > 0 &&
@@ -1281,6 +1654,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       if (!mounted) return;
       if (!_isReady) {
         setState(() => _isReady = true);
+        final controller = _boundController;
+        controller?.publishInitialization(controller.objects);
         widget.onReady?.call();
       }
     });
@@ -1289,6 +1664,83 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   @override
   void didUpdateWidget(MathCanvas3D oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _liveController();
+    if (oldWidget.controller != widget.controller && _pointDragApplied) {
+      final committedObjects = _boundController?.objects;
+      if (committedObjects == null) {
+        setState(() {
+          _cancelPointDrag();
+        });
+      } else {
+        setState(() {
+          _objects
+            ..clear()
+            ..addAll(committedObjects);
+          for (final dependency in _constructionDependencies.values) {
+            for (
+              var index = 0;
+              index < dependency.sourcePointIndices.length;
+              index++
+            ) {
+              final sourceIndex = dependency.sourcePointIndices[index];
+              if (sourceIndex != null &&
+                  sourceIndex >= 0 &&
+                  sourceIndex < _objects.length) {
+                dependency.points[index] = _objects[sourceIndex].point;
+              }
+            }
+          }
+          _objectsVersion++;
+          _pointEditPointer = null;
+          _pointBeforeDrag = null;
+          _pointSceneBeforeDrag = null;
+          _constructionPointsBeforeDrag = null;
+          _pointDragAffectedIndices = null;
+          _pointWasSelected = false;
+          _pointMoved = false;
+          _pointDragApplied = false;
+        });
+      }
+    }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach(this);
+      _boundController = null;
+      _controlledObjectsAreFrozen = false;
+      final controller = widget.controller;
+      if (controller != null) {
+        final error = controller.attach(
+          this,
+          (objects, requestId) =>
+              _setObjectsFromController(controller, objects, requestId),
+        );
+        if (error != null) {
+          if (error.category == MathCanvasErrorCategory.alreadyAttached) {
+            _scheduleControllerAttachRetry(controller);
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && identical(widget.controller, controller)) {
+                controller.reportError(error);
+              }
+            });
+          }
+        } else {
+          _boundController = controller;
+          final hadObjects = controller.hasObjects;
+          if (!hadObjects) {
+            controller.seedObjects(_objects);
+            controller.publishInitialization(controller.objects);
+            setObjects(controller.objects, notify: false);
+          }
+          if (hadObjects) {
+            controller.requireCanvasAdoption();
+            // Replace the outgoing scene before parent post-frame callbacks can
+            // read relationship metadata and accidentally adopt it into this
+            // newly bound controller.
+            setObjects(controller.objects, notify: false);
+          }
+        }
+      }
+    }
     if (_currentTool != widget.currentTool) {
       setTool(widget.currentTool, notifyInstruction: false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1320,6 +1772,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   @override
   void dispose() {
+    _boundController?.detach(this);
     _construction = null;
     _focusNode.dispose();
     super.dispose();
@@ -2338,6 +2791,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     );
     if (index == null) return;
     var sceneChanged = false;
+    VoidCallback? beforeSceneCallbacks;
+    void instruction(String message, {bool afterSceneChange = false}) {
+      if (afterSceneChange) {
+        beforeSceneCallbacks = () => widget.onToolInstruction?.call(message);
+      } else {
+        widget.onToolInstruction?.call(message);
+      }
+    }
+
     switch (tool) {
       case ConstructionTool.deleteObject:
         _removeObjectAt(index, notify: false);
@@ -2383,13 +2845,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                   sceneChanged;
             }
           }
-          widget.onToolInstruction?.call(ToolInfo.all[tool]!.tooltip);
+          instruction(
+            ToolInfo.all[tool]!.tooltip,
+            afterSceneChange: sceneChanged,
+          );
         }
       case ConstructionTool.tangentLine:
       case ConstructionTool.polarDiameter:
         sceneChanged = _performConicLineAction(
           index,
           tangent: tool == ConstructionTool.tangentLine,
+          reportInstruction: instruction,
         );
       case ConstructionTool.intersectionCurve:
         if (_intersectionSourceIndex == null) {
@@ -2402,7 +2868,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           if (intersection != null) {
             sceneChanged = _appendCreatedObject(intersection, notify: false);
           }
-          widget.onToolInstruction?.call(ToolInfo.all[tool]!.tooltip);
+          instruction(
+            ToolInfo.all[tool]!.tooltip,
+            afterSceneChange: sceneChanged,
+          );
         }
       case ConstructionTool.copyStyle:
         if (_styleSourceIndex == null) {
@@ -2423,7 +2892,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             sceneChanged = true;
           }
           _styleSourceIndex = null;
-          widget.onToolInstruction?.call(ToolInfo.all[tool]!.tooltip);
+          instruction(
+            ToolInfo.all[tool]!.tooltip,
+            afterSceneChange: sceneChanged,
+          );
         }
       case ConstructionTool.attachDetachPoint:
         if (_attachmentPointIndex != null) {
@@ -2449,7 +2921,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               _objectsVersion++;
             });
             sceneChanged = true;
-            widget.onToolInstruction?.call('点已附着到对象');
+            instruction('点已附着到对象', afterSceneChange: true);
           }
         } else if (_objects[index].type == Object3DType.point) {
           if (_pointAttachments.containsKey(index)) {
@@ -2458,7 +2930,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               _objectsVersion++;
             });
             sceneChanged = true;
-            widget.onToolInstruction?.call('点已脱离对象');
+            instruction('点已脱离对象', afterSceneChange: true);
           } else if (_attachmentPointIndex == null) {
             _attachmentPointIndex = index;
             widget.onToolInstruction?.call('再点击要附着到的对象');
@@ -2473,11 +2945,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         break;
     }
     if (sceneChanged) {
-      _notifySceneChanged();
+      _notifySceneChanged(
+        source: MathCanvasChangeSource.user,
+        beforeSceneCallbacks: beforeSceneCallbacks,
+      );
     } else if (tool == ConstructionTool.copyStyle) {
       // Preserve the legacy interaction callback without reporting a scene
       // payload when style selection produces no geometry change.
-      _notifySceneChanged(includeSceneSnapshot: false);
+      _notifySceneChanged(
+        includeSceneSnapshot: false,
+        source: MathCanvasChangeSource.user,
+      );
     }
   }
 
@@ -2499,19 +2977,32 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           )
         : object;
     if (widget.onObjectCreated != null) {
-      widget.onObjectCreated!(labelled);
+      final previousSource = _objectCallbackSource;
+      _objectCallbackSource = MathCanvasChangeSource.user;
+      try {
+        widget.onObjectCreated!(labelled);
+      } finally {
+        _objectCallbackSource = previousSource;
+      }
       return false;
     } else {
       setState(() {
         _objects.add(labelled);
         _objectsVersion++;
       });
-      if (notify) _notifySceneChanged();
+      if (notify) {
+        _notifySceneChanged(source: MathCanvasChangeSource.user);
+      }
       return true;
     }
   }
 
-  bool _performConicLineAction(int index, {required bool tangent}) {
+  bool _performConicLineAction(
+    int index, {
+    required bool tangent,
+    required void Function(String message, {bool afterSceneChange})
+    reportInstruction,
+  }) {
     final sourceIndex = _conicSourceIndex;
     final isPolarDiameter = _currentTool == ConstructionTool.polarDiameter;
     if (sourceIndex == null) {
@@ -2566,11 +3057,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           : '请选择曲线平面内能确定有限极线的点';
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: _error(message)));
-      widget.onToolInstruction?.call(ToolInfo.all[_currentTool]!.tooltip);
+      reportInstruction(ToolInfo.all[_currentTool]!.tooltip);
       return false;
     }
     final sceneChanged = _appendCreatedObject(line, notify: false);
-    widget.onToolInstruction?.call(ToolInfo.all[_currentTool]!.tooltip);
+    reportInstruction(
+      ToolInfo.all[_currentTool]!.tooltip,
+      afterSceneChange: sceneChanged,
+    );
     return sceneChanged;
   }
 
@@ -4518,7 +5012,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     return sphereSphereIntersectionCurve(first, second);
   }
 
-  void _removeObjectAt(int index, {bool notify = true}) {
+  void _removeObjectAt(
+    int index, {
+    bool notify = true,
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+  }) {
     final hadSelection =
         _selectedObjectIndex != null || _selectedPointIndex != null;
     setState(() {
@@ -4601,13 +5099,20 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       }
       _objectsVersion++;
     });
-    if (notify && hadSelection) {
-      final selectedIndex = _selectedPointIndex ?? _selectedObjectIndex;
-      widget.onSelectionChanged?.call(
-        selectedIndex == null ? null : _objects[selectedIndex],
+    if (notify) {
+      _notifySceneChanged(
+        source: source,
+        beforeSceneCallbacks: hadSelection
+            ? () {
+                final selectedIndex =
+                    _selectedPointIndex ?? _selectedObjectIndex;
+                widget.onSelectionChanged?.call(
+                  selectedIndex == null ? null : _objects[selectedIndex],
+                );
+              }
+            : null,
       );
     }
-    if (notify) _notifySceneChanged();
   }
 
   bool _wouldCreateAttachmentCycle(int pointIndex, int targetIndex) {
@@ -4764,6 +5269,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             showEdges: original.showEdges,
             visible: original.visible,
           );
+          if (_pointEditPointer != null) {
+            _pointDragAffectedIndices?.add(solidIndex);
+          }
           changed.add(solidIndex);
         }
       }
@@ -4780,6 +5288,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           );
           if (position != point.point) {
             _objects[solidIndex] = point.copyWith(point: position);
+            if (_pointEditPointer != null) {
+              _pointDragAffectedIndices?.add(solidIndex);
+            }
             changed.add(solidIndex);
           }
         }
@@ -5049,16 +5560,103 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   bool _cancelPointDrag() {
+    _liveController();
     var rolledBack = false;
     if (_pointDragApplied &&
         _pointBeforeDrag != null &&
         _selectedPointIndex != null) {
-      _objects[_selectedPointIndex!] = _pointBeforeDrag!;
-      _propagateConstructionAndAttachmentMoves(_selectedPointIndex!);
+      final committedObjects = _boundController?.objects;
+      if (committedObjects != null) {
+        _objects
+          ..clear()
+          ..addAll(committedObjects);
+        _boundController!.markCanvasAdopted();
+        for (final dependency in _constructionDependencies.values) {
+          for (
+            var index = 0;
+            index < dependency.sourcePointIndices.length;
+            index++
+          ) {
+            final sourceIndex = dependency.sourcePointIndices[index];
+            if (sourceIndex != null &&
+                sourceIndex >= 0 &&
+                sourceIndex < _objects.length) {
+              dependency.points[index] = _objects[sourceIndex].point;
+            }
+          }
+        }
+      } else {
+        final originalScene = _pointSceneBeforeDrag;
+        if (originalScene != null) {
+          for (final index in _pointDragAffectedIndices ?? const <int>{}) {
+            if (index < 0 ||
+                index >= originalScene.length ||
+                index >= _objects.length) {
+              continue;
+            }
+            final original = originalScene[index];
+            final current = _objects[index];
+            final dependencyTool = _constructionDependencies[index]?.tool;
+            final isMeasurement = const {
+              ConstructionTool.distance,
+              ConstructionTool.area,
+              ConstructionTool.angle,
+            }.contains(dependencyTool);
+            final presentationUnchanged =
+                original.documentId == current.documentId &&
+                original.formulaRowId == current.formulaRowId &&
+                original.detachedFormulaRowId == current.detachedFormulaRowId &&
+                original.color == current.color &&
+                original.opacity == current.opacity &&
+                original.edgeWidth == current.edgeWidth &&
+                original.showEdges == current.showEdges &&
+                (isMeasurement || original.label == current.label) &&
+                (isMeasurement ||
+                    original.generatedLabelSource ==
+                        current.generatedLabelSource) &&
+                original.visible == current.visible &&
+                original.transformOrigin == current.transformOrigin;
+            _objects[index] = presentationUnchanged
+                ? original
+                : original.copyWith(
+                    documentId: current.documentId,
+                    formulaRowId: current.formulaRowId,
+                    detachedFormulaRowId: current.detachedFormulaRowId,
+                    color: current.color,
+                    opacity: current.opacity,
+                    edgeWidth: current.edgeWidth,
+                    showEdges: current.showEdges,
+                    label: isMeasurement ? original.label : current.label,
+                    generatedLabelSource: isMeasurement
+                        ? original.generatedLabelSource
+                        : current.generatedLabelSource,
+                    visible: current.visible,
+                    transformOrigin: current.transformOrigin,
+                  );
+          }
+          final dependencyPoints = _constructionPointsBeforeDrag;
+          if (dependencyPoints != null) {
+            for (final entry in dependencyPoints.entries) {
+              final dependency = _constructionDependencies[entry.key];
+              if (dependency != null) {
+                dependency.points
+                  ..clear()
+                  ..addAll(entry.value);
+              }
+            }
+          }
+        } else {
+          _objects[_selectedPointIndex!] = _pointBeforeDrag!;
+          _propagateConstructionAndAttachmentMoves(_selectedPointIndex!);
+        }
+      }
       _objectsVersion++;
       rolledBack = true;
     }
     _pointBeforeDrag = null;
+    _pointSceneBeforeDrag = null;
+    _constructionPointsBeforeDrag = null;
+    _pointDragAffectedIndices = null;
     _pointEditPointer = null;
     _pointMoved = false;
     _pointDragApplied = false;
@@ -5078,7 +5676,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _constStartPoint = null;
         _constructionPreview = null;
       });
-      if (sceneRolledBack) _notifySceneChanged();
+      if (sceneRolledBack) {
+        _notifySceneChanged(source: MathCanvasChangeSource.user);
+      }
       return;
     }
     _multiTouch = false;
@@ -5105,6 +5705,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           if (!_pointWasSelected) _pointDragMode = PointDragMode.plane;
           _pointEditPointer = event.pointer;
           _pointBeforeDrag = _objects[hit];
+          _pointSceneBeforeDrag = List<Object3D>.of(_objects);
+          _pointDragAffectedIndices = {hit};
+          _constructionPointsBeforeDrag = {
+            for (final entry in _constructionDependencies.entries)
+              entry.key: List<Point3D>.of(entry.value.points),
+          };
           _pointMoved = false;
           _pointDragApplied = false;
           _suppressScale = true;
@@ -5217,6 +5823,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _objectsVersion++;
         if (position != start) _pointDragApplied = true;
       });
+      if (_pointDragApplied) _boundController?.requireCanvasAdoption();
       return;
     }
     if (event.pointer != _mousePointer || _lastMousePosition == null) return;
@@ -5244,10 +5851,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               : PointDragMode.plane;
         }
         _pointBeforeDrag = null;
+        _pointSceneBeforeDrag = null;
+        _constructionPointsBeforeDrag = null;
+        _pointDragAffectedIndices = null;
         _pointEditPointer = null;
         _pointDragApplied = false;
       });
-      if (sceneChanged) _notifySceneChanged();
+      if (sceneChanged) {
+        _notifySceneChanged(source: MathCanvasChangeSource.user);
+      }
       widget.onViewportChange?.call();
     }
     if (event.pointer != _mousePointer) return;
@@ -5273,7 +5885,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _constStartPoint = null;
       _constructionPreview = null;
     });
-    if (sceneRolledBack) _notifySceneChanged();
+    if (sceneRolledBack) {
+      _notifySceneChanged(source: MathCanvasChangeSource.user);
+    }
     _onPointerUp(event);
   }
 
@@ -6255,11 +6869,31 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             ),
           );
           if (widget.onObjectCreated != null) {
+            final objectVersionBeforeCallback = _objectsVersion;
             _completingConstruction = true;
+            Object? callbackError;
+            StackTrace? callbackStack;
             try {
               widget.onObjectCreated!(obj);
+            } catch (error, stack) {
+              callbackError = error;
+              callbackStack = stack;
             } finally {
               _completingConstruction = false;
+            }
+            if (callbackError != null) {
+              final controller = _boundController;
+              if (_objectsVersion != objectVersionBeforeCallback) {
+                final revision = controller?.adoptObjects(
+                  _objects,
+                  source: MathCanvasChangeSource.user,
+                  deferNotification: true,
+                );
+                controller?.publishAdoptedObjects(revision);
+              } else {
+                controller?.adoptObjectDocumentMetadata(_objects);
+              }
+              Error.throwWithStackTrace(callbackError, callbackStack!);
             }
           } else {
             setState(() {
@@ -6267,7 +6901,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               _objectsVersion++;
             });
           }
-          final objectIndex = _objects.indexOf(obj);
+          final objectIndex = _objects.indexWhere(
+            (object) => object.documentId == obj.documentId,
+          );
           if (objectIndex >= 0 &&
               _constructionPointSources.any((index) => index != null)) {
             _constructionDependencies[objectIndex] = _SolidSourceDependency(
@@ -6286,9 +6922,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
               polygonSides: widget.polygonSides,
             );
           }
+          VoidCallback? selectionCallback;
           if (_currentTool == ConstructionTool.point ||
               _currentTool == ConstructionTool.pointOnObject) {
-            final index = _objects.indexOf(obj);
+            final index = _objects.indexWhere(
+              (object) => object.documentId == obj.documentId,
+            );
             if (index >= 0) {
               setState(() {
                 _selectedPointIndex = index;
@@ -6297,10 +6936,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                   _pointAttachments[index] = pointOnObjectTargetIndex;
                 }
               });
-              widget.onSelectionChanged?.call(obj);
+              selectionCallback = () =>
+                  widget.onSelectionChanged?.call(_objects[index]);
             }
           }
-          _notifySceneChanged();
+          _notifySceneChanged(
+            source: MathCanvasChangeSource.user,
+            beforeSceneCallbacks: selectionCallback,
+          );
         }
         _construction = ConstructionState(
           tool: _currentTool,
@@ -6666,12 +7309,23 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                             labelResolver: widget.labelResolver,
                             dialogBuilder: widget.dialogBuilder,
                             onColorChanged: (color) =>
-                                updateSelectedObjectStyle(color: color),
+                                _updateSelectedObjectStyle(
+                                  color: color,
+                                  source: MathCanvasChangeSource.user,
+                                ),
                             onEdgeWidthChanged: (width) =>
-                                updateSelectedObjectStyle(edgeWidth: width),
+                                _updateSelectedObjectStyle(
+                                  edgeWidth: width,
+                                  source: MathCanvasChangeSource.user,
+                                ),
                             onShowEdgesChanged: (showEdges) =>
-                                updateSelectedObjectStyle(showEdges: showEdges),
-                            onDelete: deleteSelectedObject,
+                                _updateSelectedObjectStyle(
+                                  showEdges: showEdges,
+                                  source: MathCanvasChangeSource.user,
+                                ),
+                            onDelete: () => _deleteSelectedObject(
+                              source: MathCanvasChangeSource.user,
+                            ),
                           ),
                         ),
                       ),
