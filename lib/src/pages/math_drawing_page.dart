@@ -153,9 +153,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   /// Close the built-in keyboard when the host hides the editor.
   void dismissKeyboard() {
-    _focusRequest++;
-    _focusAfterLoad = null;
-    if (_keyboardVisible) _dismissKeyboard();
+    if (_keyboardVisible || _activeFormula?.webEditorActive == true) {
+      _dismissKeyboard();
+    } else {
+      _focusRequest++;
+      _focusAfterLoad = null;
+    }
   }
 
   bool get _isDirty =>
@@ -400,6 +403,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setMode(bool mathematical, _FormulaState formula) {
+    _activeFormula?.cancelPendingClipboardCommands();
+    _focusRequest++;
+    _focusAfterLoad = null;
     if (mathematical) {
       _editorActivation++;
     } else if (_activeFormula != formula &&
@@ -434,7 +440,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _openMathKeyboard(_FormulaState formula) {
     _setMode(true, formula);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(formula.editorKey.currentState?.activate());
+      bool current() =>
+          mounted &&
+          _mathMode &&
+          _activeFormula == formula &&
+          _keyboardVisible &&
+          _isWorkspaceRouteCurrent;
+      if (current()) {
+        unawaited(
+          formula.editorKey.currentState?.focusInput(isCurrent: current),
+        );
+      }
     });
   }
 
@@ -466,7 +482,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _activateFormula(_FormulaState formula) {
     if (!_mathMode) return;
     final activation = ++_editorActivation;
-    if (_activeFormula != formula) _activeFormula?.webEditorActive = false;
+    final previous = _activeFormula;
+    if (previous != null && previous != formula) {
+      // Each retained WebView has its own document and focus. Queue blur
+      // after any edit that can still focus the previous MathLive field.
+      previous.webEditorActive = false;
+      final editor = previous.editorKey.currentState;
+      if (editor != null && !editor.inputPausedForOpen) {
+        unawaited(editor.dismiss(isCurrent: () => _activeFormula != previous));
+      }
+    }
     final editor = formula.editorKey.currentState;
     if (editor?.supportsStructuredEditing == true &&
         !editor!.inputPausedForOpen) {
@@ -488,11 +513,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _changeActiveFormula(_FormulaState? formula) {
     final previous = _activeFormula;
-    if (formula != previous) _focusAfterLoad = null;
+    if (formula == previous) return;
+    _focusAfterLoad = null;
+    previous?.cancelPendingClipboardCommands();
     _activeFormula = formula;
-    if (previous != null && previous != formula && _activeOpenPauses != null) {
-      previous.cancelPendingClipboardCommands();
-    }
   }
 
   Future<bool> _flushEditors({
@@ -2234,6 +2258,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _dismissKeyboard() {
+    _activeFormula?.cancelPendingClipboardCommands();
+    _focusRequest++;
     _focusAfterLoad = null;
     if (_activeEditor case final editor?) unawaited(_dismissEditor(editor));
     setState(() => _keyboardVisible = false);
@@ -2971,10 +2997,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void addAndFocusFormula() {
     _addFormula();
     final row = _formulas.last;
+    final activation = _editorActivation;
     final request = ++_focusRequest;
     bool current() =>
         mounted &&
         request == _focusRequest &&
+        (activation == _editorActivation || _activeFormula == row) &&
+        _formulas.isNotEmpty &&
         _formulas.last == row &&
         _isWorkspaceRouteCurrent;
     WidgetsBinding.instance.addPostFrameCallback((_) async {

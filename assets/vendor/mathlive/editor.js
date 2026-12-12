@@ -326,7 +326,7 @@
   function blurForOpen() {
     if (composingRevision === revision) return;
     if (field.hasFocus()) openBlurPending = true;
-    field.blur();
+    blurFromHost();
   }
   function setOpenPaused(paused) {
     if (paused && composingRevision === revision) {
@@ -405,7 +405,7 @@
       ) {
         return snapshot();
       }
-      field.focus();
+      focusFromHost();
       field.executeCommand('deleteBackward');
       return snapshot();
     },
@@ -429,7 +429,7 @@
       ) {
         return snapshot();
       }
-      field.focus();
+      focusFromHost();
       field.insert(value, {format:'latex', selectionMode:'placeholder'});
       return snapshot();
     },
@@ -445,10 +445,10 @@
       return openPaused && latestPauseToken === token && !pauseRetired;
     },
     setOpenPaused,
-    activate() { if (!field.inert) field.focus(); return snapshot(); },
+    activate() { if (!field.inert) focusFromHost(); return snapshot(); },
     blur(forOpen = false) {
       if (forOpen) blurForOpen();
-      else field.blur();
+      else blurFromHost();
       return snapshot();
     },
     theme(ink, accent) {
@@ -457,7 +457,7 @@
     },
     command(kind, value) {
       if (field.readOnly) return snapshot();
-      field.focus();
+      focusFromHost();
       if (kind === 'insert') field.insert(value, {format:'latex', selectionMode:'placeholder'});
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
@@ -473,17 +473,41 @@
     observeChanges();
     send('input');
   });
+  // MathLive defers focusing its keyboard sink. Keep the host's intent
+  // until the DOM event arrives, even if a different row has taken over.
+  let pendingFocusAction = null;
+  function focusFromHost() {
+    if (!field.hasFocus() || pendingFocusAction === 'blur') {
+      pendingFocusAction = 'focus';
+    }
+    field.focus();
+  }
+  function blurFromHost() {
+    field.blur();
+    pendingFocusAction = field.hasFocus() ? 'blur' : null;
+  }
   field.addEventListener('focus', () => {
+    if (pendingFocusAction === 'blur') {
+      queueMicrotask(() => {
+        if (pendingFocusAction === 'blur') blurFromHost();
+      });
+      return;
+    }
     openBlurPending = false;
-    send('focus');
+    if (!pendingFocusAction) send('focus');
+    pendingFocusAction = null;
   });
   field.addEventListener('blur', () => {
+    pendingFocusAction = null;
     const type = openBlurPending ? 'open-blur' : 'blur';
     openBlurPending = false;
     send(type);
   });
   field.addEventListener('pointerdown', event => {
-    if (event.button === 0) send('tap');
+    if (event.button === 0) {
+      pendingFocusAction = null;
+      send('tap');
+    }
   });
   field.addEventListener('selection-change', () => send('selection'));
   field.addEventListener('move-out', event => event.preventDefault());
