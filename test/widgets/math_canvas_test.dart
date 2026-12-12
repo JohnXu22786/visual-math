@@ -578,14 +578,17 @@ void main() {
       (tester) async {
         final key = GlobalKey<MathCanvasState>();
         final errors = <String>[];
-        var ready = false;
+        final events = <String>[];
         await tester.pumpWidget(
           MaterialApp(
             home: MathCanvas(
               key: key,
               initialExpression: 'x ^^ 2',
-              onError: errors.add,
-              onReady: () => ready = true,
+              onError: (message) {
+                errors.add(message);
+                events.add('error');
+              },
+              onReady: () => events.add('ready'),
             ),
           ),
         );
@@ -593,7 +596,7 @@ void main() {
 
         expect(errors, hasLength(1));
         expect(errors.single, isNotEmpty);
-        expect(ready, isTrue);
+        expect(events, ['error', 'ready']);
         await key.currentState!.setExpression('x', null);
         expect(key.currentState!.curvePoints, isNotEmpty);
       },
