@@ -1493,7 +1493,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                               constraints: BoxConstraints(
                                                 minWidth: constraints.maxWidth,
                                               ),
-                                              child: Center(
+                                              child: Align(
+                                                alignment: Alignment.centerLeft,
                                                 child: Padding(
                                                   padding: const EdgeInsets.all(
                                                     8,
