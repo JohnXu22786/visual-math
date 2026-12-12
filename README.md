@@ -15,7 +15,7 @@ Add the package to your app's `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  visual_math: ^0.2.2
+  visual_math: ^0.2.3
 ```
 
 Then resolve dependencies with `flutter pub get`. Import the public library:
