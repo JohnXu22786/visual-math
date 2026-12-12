@@ -10,6 +10,7 @@ class _SettingsDestination extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    this.releaseFetcher,
   });
 
   final MathDrawingStorage documentStorage;
@@ -20,6 +21,7 @@ class _SettingsDestination extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<bool> onLanguageChanged;
   final ValueChanged<bool> onMathematicalModeChanged;
+  final Future<GithubReleaseInfo> Function()? releaseFetcher;
 
   @override
   State<_SettingsDestination> createState() => _SettingsDestinationState();
@@ -34,6 +36,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   void initState() {
     super.initState();
     _refreshMathematicalMode();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkForUpdates(silent: true);
+    });
   }
 
   @override
@@ -365,22 +370,28 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     ),
   );
 
-  Future<void> _checkForUpdates() async {
+  Future<void> _checkForUpdates({bool silent = false}) async {
+    if (_checkingForUpdates) return;
     setState(() => _checkingForUpdates = true);
     try {
-      final release = await fetchLatestRelease();
+      final release = await (widget.releaseFetcher ?? fetchLatestRelease)();
       if (!mounted) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
-        await _showUpdateDialog(release);
-      } else {
+        final skipped =
+            silent && await _isVersionSkipped(release.version);
+        if (!mounted) return;
+        if (!skipped) {
+          await _showUpdateDialog(release);
+        }
+      } else if (!silent) {
         _showMessage(
           widget.isEnglish ? 'You are using the latest version.' : '当前已是最新版本。',
         );
       }
     } catch (error) {
       debugPrint('Visual Math update check failed: $error');
-      if (mounted) {
+      if (mounted && !silent) {
         _showMessage(
           widget.isEnglish
               ? 'Could not check for updates. Please try again later.'
@@ -389,6 +400,17 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       }
     } finally {
       if (mounted) setState(() => _checkingForUpdates = false);
+    }
+  }
+
+  Future<bool> _isVersionSkipped(String version) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      return preferences.getString('visual_math_skipped_update_version') ==
+          version;
+    } on Object catch (error) {
+      debugPrint('Visual Math skipped-version preference unavailable: $error');
+      return false;
     }
   }
 
