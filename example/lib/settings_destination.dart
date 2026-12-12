@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-class _SettingsDestination extends StatefulWidget {
-  const _SettingsDestination({
+class SettingsDestination extends StatefulWidget {
+  const SettingsDestination({
     required this.documentStorage,
     required this.isEnglish,
     required this.isActive,
@@ -22,10 +22,10 @@ class _SettingsDestination extends StatefulWidget {
   final ValueChanged<bool> onMathematicalModeChanged;
 
   @override
-  State<_SettingsDestination> createState() => _SettingsDestinationState();
+  State<SettingsDestination> createState() => _SettingsDestinationState();
 }
 
-class _SettingsDestinationState extends State<_SettingsDestination> {
+class _SettingsDestinationState extends State<SettingsDestination> {
   static const _mathModeKey = 'math_drawing_mathematical_input';
   bool _checkingForUpdates = false;
   GithubReleaseInfo? _latestRelease;
@@ -37,7 +37,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   @override
-  void didUpdateWidget(_SettingsDestination oldWidget) {
+  void didUpdateWidget(SettingsDestination oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) _refreshMathematicalMode();
   }
@@ -62,6 +62,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
+              _settingHeader(
+                Icons.translate,
+                isEnglish ? 'Language' : '语言',
+                isEnglish ? 'Select display language' : '选择显示语言',
+                theme,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('中文')),
+                    ButtonSegment(value: true, label: Text('English')),
+                  ],
+                  selected: {isEnglish},
+                  onSelectionChanged: (selection) =>
+                      widget.onLanguageChanged(selection.first),
+                ),
+              ),
+              const Divider(height: 1),
               _settingHeader(
                 Icons.palette_outlined,
                 isEnglish ? 'Appearance' : '外观',
@@ -90,26 +109,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       widget.onThemeModeChanged(selection.first),
                 ),
               ),
-              const Divider(height: 1),
-              _settingHeader(
-                Icons.translate,
-                isEnglish ? 'Language' : '语言',
-                isEnglish ? 'Select display language' : '选择显示语言',
-                theme,
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('中文')),
-                    ButtonSegment(value: true, label: Text('English')),
-                  ],
-                  selected: {isEnglish},
-                  onSelectionChanged: (selection) =>
-                      widget.onLanguageChanged(selection.first),
-                ),
-              ),
-              const Divider(height: 1),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Input' : '输入'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
               _settingHeader(
                 Icons.functions,
                 isEnglish ? 'Math input' : '数学输入',
@@ -134,7 +142,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       widget.onMathematicalModeChanged(selection.first),
                 ),
               ),
-              const Divider(height: 1),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Developer' : '开发者'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
               ListTile(
                 leading: Icon(Icons.code, color: theme.colorScheme.primary),
                 title: Text(isEnglish ? 'Developer examples' : '开发者示例'),

@@ -309,7 +309,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         mathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
       ),
-      _SettingsDestination(
+      SettingsDestination(
         documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
