@@ -169,7 +169,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tester.tap(find.widgetWithText(TextButton, 'New drawing'));
+    await tester.tap(find.byTooltip('New drawing'));
     await tester.pumpAndSettle();
     await saveAndReturn('First drawing');
     expect(storage.files.keys, ['First drawing']);

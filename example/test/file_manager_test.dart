@@ -105,6 +105,64 @@ void setScreen(WidgetTester tester, Size size) {
 
 void main() {
   testWidgets(
+    'Files restores creation after the last selected drawing disappears',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': 'en',
+      });
+      setScreen(tester, const Size(390, 844));
+      final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
+      await tester.pumpWidget(buildTestExampleApp(storage));
+      await pumpStartupToWorkspace(tester);
+      await tester.tap(find.text('Files'));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Alpha'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      await tester.tap(find.text('Draw'));
+      await tester.pumpAndSettle();
+      storage.items.clear();
+      await tester.tap(find.text('Files'));
+      await tester.pumpAndSettle();
+      expect(find.text('No saved drawings yet'), findsOneWidget);
+      expect(find.byTooltip('New drawing').hitTestable(), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+
+  for (final en in [false, true]) {
+    testWidgets('compact Files clears a failed search en=$en', (tester) async {
+      setScreen(tester, const Size(240, 640));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FilesPage(documentStorage: storage, isEnglish: en),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final create = find.byTooltip(en ? 'New drawing' : '新建绘图');
+      expect(tester.getSize(create), const Size.square(48));
+      await tester.tap(find.byTooltip(en ? 'More' : '更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(en ? 'Grid view' : '网格视图'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SliverGrid), findsOneWidget);
+      await tester.enterText(find.byType(SearchBar), 'missing');
+      await tester.pumpAndSettle();
+      expect(find.text('Alpha'), findsNothing);
+      await tester.tap(find.byTooltip(en ? 'Clear search' : '清除搜索'));
+      await tester.pumpAndSettle();
+      expect(find.text('Alpha').hitTestable(), findsOneWidget);
+      expect(
+        tester.widget<SearchBar>(find.byType(SearchBar)).controller!.text,
+        isEmpty,
+      );
+    });
+  }
+
+  testWidgets(
     'startup warning leaves room for view switching and source focus',
     (tester) async {
       SharedPreferences.setMockInitialValues({
@@ -551,12 +609,29 @@ void main() {
     await tap(find.text('Rename'));
     await tester.enterText(find.byType(TextFormField), 'B');
     await tap(find.text('OK'));
+    await tap(find.byTooltip('File actions'));
+    await tap(find.text('Copy'));
+    await tap(find.text('OK'));
+    expect(find.widgetWithText(ListTile, 'B copy'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'B'),
+        matching: find.text('Editing'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Editing'), findsOneWidget);
     await tap(find.text('B'));
     expect(controller.snapshot!.formulas.single.rawExpression, 'x+7');
     await tap(find.byTooltip('Save drawing'));
     expect(storage.items['B']!.drawing.formulas.single.rawExpression, 'x+7');
     await tap(find.text('Files'));
-    await tap(find.byTooltip('File actions'));
+    await tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'B'),
+        matching: find.byTooltip('File actions'),
+      ),
+    );
     await tap(find.text('Delete'));
     await tap(find.widgetWithText(TextButton, 'Delete'));
     await tap(find.text('Draw'));
@@ -710,7 +785,9 @@ void main() {
       MaterialApp(home: FilesPage(documentStorage: storage)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('网格视图'));
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('网格视图'));
     await tester.pumpAndSettle();
     expect(find.text(name).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -908,9 +985,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Select all'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(SearchBar), 'Beta');
-    await tester.pumpAndSettle();
-    expect(find.text('Gamma'), findsNothing);
 
     final deleteSelected = find.text('Delete selected');
     final confirmDelete = find.widgetWithText(TextButton, 'Delete');
@@ -929,10 +1003,7 @@ void main() {
     expect(storage.deleteAttempts, ['Alpha', 'Beta', 'Gamma']);
     expect(storage.items.keys, ['Beta']);
     expect(find.text('1 selected'), findsOneWidget);
-    expect(
-      find.text('Some drawings may not have been deleted.'),
-      findsOneWidget,
-    );
+    expect(find.text('Could not delete 1 of 3 drawings.'), findsOneWidget);
 
     storage.unavailable = false;
     await tester.tap(deleteSelected);
@@ -946,6 +1017,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(storage.deleteAttempts, ['Alpha', 'Beta', 'Gamma', 'Beta']);
     expect(storage.items, isEmpty);
+    expect(find.text('No saved drawings yet'), findsOneWidget);
     expect(find.byTooltip('Cancel selection'), findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 
@@ -969,10 +1041,15 @@ void main() {
       tester.getCenter(find.text('Alpha')).dy,
       lessThan(tester.getCenter(find.text('Beta')).dy),
     );
-    await tester.tap(find.byTooltip('Sort by name'));
+    await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
     await tester.tap(
-      find.widgetWithText(CheckedPopupMenuItem<bool>, 'Name descending'),
+      find.ancestor(
+        of: find.text('Name descending'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is CheckedPopupMenuItem,
+        ),
+      ),
     );
     await tester.pumpAndSettle();
     expect(
@@ -986,7 +1063,9 @@ void main() {
     expect(find.text('Beta'), findsOneWidget);
     await tester.enterText(find.byType(SearchBar), '');
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Grid view'));
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Grid view'));
     await tester.pumpAndSettle();
     expect(find.byType(SliverGrid), findsOneWidget);
 
@@ -1052,12 +1131,19 @@ void main() {
     await tester.enterText(find.byType(SearchBar), 'Beta');
     await tester.pumpAndSettle();
     expect(find.text('Alpha'), findsNothing);
+    expect(find.text('Delete selected'), findsNothing);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Delete selected'));
     await tester.pumpAndSettle();
     final confirmation = find.byType(AlertDialog);
     expect(
       find.descendant(of: confirmation, matching: find.text('Alpha')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(of: confirmation, matching: find.text('Beta')),
@@ -1065,9 +1151,10 @@ void main() {
     );
     await tester.tap(find.widgetWithText(TextButton, 'Delete'));
     await tester.pumpAndSettle();
-    expect(storage.items, isEmpty);
-    await tester.enterText(find.byType(SearchBar), '');
+    expect(storage.items.keys, ['Alpha']);
+    expect(find.text('No matching drawings'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Clear search'));
     await tester.pumpAndSettle();
-    expect(find.text('No saved drawings yet'), findsOneWidget);
+    expect(find.text('Alpha'), findsOneWidget);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 }

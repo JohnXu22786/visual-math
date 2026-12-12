@@ -402,6 +402,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       _DrawingFileManager(
         key: _files,
         openDrawing: _open,
+        editingName: () => _editor.currentState?.documentName,
         fileChanged: (name, replacement) =>
             _editor.currentState?.fileChanged(name, replacement),
         documentStorage: widget.documentStorage,
