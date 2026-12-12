@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
-import 'package:visual_math_example/main.dart';
 
 import 'startup_test_utils.dart';
 
