@@ -95,6 +95,7 @@ enum ToolGroup {
     ToolGroup.basic => const [
       ConstructionTool.move,
       ConstructionTool.point,
+      ConstructionTool.deleteObject,
       ConstructionTool.pyramid,
       ConstructionTool.cube,
       ConstructionTool.sphere,

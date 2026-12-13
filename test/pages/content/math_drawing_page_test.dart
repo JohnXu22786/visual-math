@@ -134,6 +134,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeView, ViewMode.mode3D);
   });
+  testWidgets('3D picker selection survives rotation across page layouts', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: const MathWorkspaceOptions(
+          show2D: false,
+          initialView: ViewMode.mode3D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(320, 600);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
+      ConstructionTool.deleteObject,
+    );
+    expect(
+      find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('returning to a formula blurs the newest retained editor', (
     tester,
   ) async {

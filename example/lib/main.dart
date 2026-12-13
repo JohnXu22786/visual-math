@@ -943,6 +943,7 @@ String englishWorkspaceLabel(String source) =>
       '定积分与面积': 'Definite integral and area',
       '完成': 'Done',
       '关闭': 'Close',
+      '选择工具': 'Choose tool',
       '暂不支持此语法，请切换源码':
           'This syntax is not supported yet. Switch to source mode.',
       '撤销修改': 'Undo changes',

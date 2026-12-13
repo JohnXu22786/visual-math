@@ -87,6 +87,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   late final TabController _tabController;
   final GlobalKey<MathCanvasState> _canvasKey = GlobalKey();
   final GlobalKey<MathCanvas3DState> _canvas3DKey = GlobalKey();
+  final GlobalKey _math3DToolbarKey = GlobalKey();
   final GlobalKey<MathFormulaFieldState> _fallbackEditorKey = GlobalKey();
 
   late ViewMode _currentView;
@@ -4974,6 +4975,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       widget.options.threeDToolsBuilder,
       widget.options.show3DTools
           ? Math3DToolbar(
+              key: _math3DToolbarKey,
               activeTool: _current3DTool,
               polygonSides: _polygonSides,
               labelResolver: widget.options.presentation.labels.resolve,
