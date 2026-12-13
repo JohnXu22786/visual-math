@@ -52,6 +52,25 @@ void main() {
     expect(find.byTooltip('End tool and return to Move'), findsOneWidget);
   });
 
+  testWidgets('compact Move retains explicit host instructions', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            instruction: 'Host hint',
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Host hint'), findsOneWidget);
+  });
+
   testWidgets('move tool does not show a persistent instruction row', (
     tester,
   ) async {

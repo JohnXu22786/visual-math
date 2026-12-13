@@ -297,6 +297,9 @@ class _SolidSourceDependency {
 }
 
 enum _ViewAction {
+  fit,
+  zoomIn,
+  zoomOut,
   toggleAxes,
   togglePlane,
   toggleGrid,
@@ -6373,6 +6376,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _handleViewAction(_ViewAction action) {
     switch (action) {
+      case _ViewAction.fit:
+        fitToView();
+      case _ViewAction.zoomIn:
+        zoomIn();
+      case _ViewAction.zoomOut:
+        zoomOut();
       case _ViewAction.toggleAxes:
         toggleAxes();
       case _ViewAction.togglePlane:
@@ -6528,10 +6537,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       builder: (context, constraints) {
         _canvasWidth = constraints.maxWidth;
         _canvasHeight = constraints.maxHeight;
-        // Keep the settings target clear when three controls no longer
-        // fit below it. Very narrow panes can scroll the horizontal strip.
+        // Leave the middle of a very short canvas free for orbit gestures.
         final horizontalControls = constraints.maxHeight < 200;
-        final shareSettingsRow = constraints.maxHeight < 104;
+        final zoomInMenu =
+            constraints.maxHeight < 104 ||
+            (horizontalControls && constraints.maxWidth < 152);
 
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures
@@ -6691,7 +6701,24 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                         tooltip: _label('3D 视图设置'),
                         icon: const Icon(Icons.settings, size: 21),
                         onSelected: _handleViewAction,
-                        itemBuilder: (_) => _viewMenuItems(),
+                        itemBuilder: (_) => [
+                          if (zoomInMenu) ...[
+                            PopupMenuItem(
+                              value: _ViewAction.fit,
+                              child: Text(_label('缩放至适合')),
+                            ),
+                            PopupMenuItem(
+                              value: _ViewAction.zoomIn,
+                              child: Text(_label('放大')),
+                            ),
+                            PopupMenuItem(
+                              value: _ViewAction.zoomOut,
+                              child: Text(_label('缩小')),
+                            ),
+                            const PopupMenuDivider(),
+                          ],
+                          ..._viewMenuItems(),
+                        ],
                         style: IconButton.styleFrom(
                           fixedSize: const Size(40, 40),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -6699,45 +6726,35 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                       ),
                     ),
                   ),
-                  Positioned(
-                    right: shareSettingsRow ? 56 : 8,
-                    bottom: 8,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth:
-                            (constraints.maxWidth -
-                                    (shareSettingsRow ? 64 : 16))
-                                .clamp(0.0, double.infinity),
-                      ),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Flex(
-                          direction: horizontalControls
-                              ? Axis.horizontal
-                              : Axis.vertical,
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: horizontalControls ? 4 : 0,
-                          children: [
-                            _floatingControl(
-                              icon: Icons.filter_center_focus,
-                              tooltip: _label('缩放至适合'),
-                              onPressed: fitToView,
-                            ),
-                            _floatingControl(
-                              icon: Icons.zoom_in,
-                              tooltip: _label('放大'),
-                              onPressed: zoomIn,
-                            ),
-                            _floatingControl(
-                              icon: Icons.zoom_out,
-                              tooltip: _label('缩小'),
-                              onPressed: zoomOut,
-                            ),
-                          ],
-                        ),
+                  if (!zoomInMenu)
+                    Positioned(
+                      right: 8,
+                      bottom: 8,
+                      child: Flex(
+                        direction: horizontalControls
+                            ? Axis.horizontal
+                            : Axis.vertical,
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: horizontalControls ? 4 : 0,
+                        children: [
+                          _floatingControl(
+                            icon: Icons.filter_center_focus,
+                            tooltip: _label('缩放至适合'),
+                            onPressed: fitToView,
+                          ),
+                          _floatingControl(
+                            icon: Icons.zoom_in,
+                            tooltip: _label('放大'),
+                            onPressed: zoomIn,
+                          ),
+                          _floatingControl(
+                            icon: Icons.zoom_out,
+                            tooltip: _label('缩小'),
+                            onPressed: zoomOut,
+                          ),
+                        ],
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

@@ -302,13 +302,12 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                   ),
                 ],
               ),
-            if (widget.activeTool != ConstructionTool.move)
+            if (widget.activeTool != ConstructionTool.move ||
+                widget.instruction?.isNotEmpty == true)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
                   '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                 ),
               ),

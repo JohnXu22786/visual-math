@@ -448,6 +448,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('very short 3D canvas keeps settings and menu zoom accessible', (
+    tester,
+  ) async {
+    await setViewport(tester, const Size(360, 250));
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialShowWebView: false,
+          options: const MathWorkspaceOptions(initialView: ViewMode.mode3D),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(MathFormulaField).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    final settings = find.byTooltip('3D 视图设置');
+    expect(settings.hitTestable(), findsOneWidget);
+    final before = controller.snapshot!.camera3D.distance;
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放大'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot!.camera3D.distance, lessThan(before));
+  });
+
   testWidgets('3D settings and zoom remain reachable on short phones', (
     tester,
   ) async {
