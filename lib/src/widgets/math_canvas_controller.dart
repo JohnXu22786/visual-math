@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:math' as dart_math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import '../models/math_expression.dart';
 import '../models/math_3d_object.dart';
+import '../models/math_3d_scene.dart';
 
 bool _sameConic(Conic3D? first, Conic3D? second) {
   if (identical(first, second)) return true;
@@ -406,10 +410,128 @@ class MathCanvasController extends _CanvasController<String?> {
 
 /// Controller contract for a 3D [MathCanvas3D].
 class MathCanvas3DController extends _CanvasController<List<Object3D>> {
+  int _changeNotificationDepth = 0;
+  MathCanvasChange<List<Object3D>>? _lastDispatchedChange;
+
+  @override
+  void notifyListeners() {
+    final change = lastChange;
+    final isChangeDispatch = !identical(change, _lastDispatchedChange);
+    _lastDispatchedChange = change;
+    if (isChangeDispatch) _changeNotificationDepth++;
+    try {
+      super.notifyListeners();
+    } finally {
+      if (isChangeDispatch) _changeNotificationDepth--;
+    }
+  }
+
   List<Object3D> _objects = const [];
   List<Object3D> _objectSource = const [];
   List<Object3D>? _pendingObjects;
   bool _hasObjects = false;
+  Camera3D _camera = const Camera3D();
+  Camera3D _committedCamera = const Camera3D();
+  bool _hasCamera = false;
+  bool _hasCommittedCamera = false;
+  ProjectionType _projectionType = ProjectionType.parallel;
+  ProjectionType _committedProjectionType = ProjectionType.parallel;
+  bool _hasProjectionType = false;
+  bool _hasCommittedProjectionType = false;
+  Object3D? _selectedObject;
+  Object3D? _selectedPoint;
+  int? _selectedObjectIndex;
+  int? _selectedPointIndex;
+  int _cameraRequestId = 0;
+  int _projectionRequestId = 0;
+  Camera3D? _pendingCameraValue;
+  Completer<MathCanvasResult<void>>? _pendingCameraCompletion;
+  int? _pendingCameraRequestId;
+  ProjectionType? _pendingProjectionValue;
+  Completer<MathCanvasResult<void>>? _pendingProjectionCompletion;
+  int? _pendingProjectionRequestId;
+  Future<MathCanvasResult<void>> Function(Camera3D, int requestId)? _setCamera;
+  Future<MathCanvasResult<void>> Function(ProjectionType, int requestId)?
+  _setProjectionType;
+  Camera3D get camera => _camera;
+  Camera3D get committedCamera =>
+      _hasCommittedCamera ? _committedCamera : _camera;
+  bool isLatestCameraRequest(int requestId) =>
+      !isDisposed && requestId == _cameraRequestId;
+  bool get hasCamera => _hasCamera;
+  ProjectionType get projectionType => _projectionType;
+  ProjectionType get committedProjectionType =>
+      _hasCommittedProjectionType ? _committedProjectionType : _projectionType;
+  bool isLatestProjectionRequest(int requestId) =>
+      !isDisposed && requestId == _projectionRequestId;
+  bool get hasProjectionType => _hasProjectionType;
+  Object3D? get selectedObject => _selectedObject?.immutableCopy();
+  Object3D? get selectedPoint => _selectedPoint?.immutableCopy();
+  Object3D? get selection => selectedPoint ?? selectedObject;
+  int? selectedObjectIndexIn(List<Object3D> objects) => _selectionIndex(
+    _selectedObject,
+    objects,
+    preferredIndex: _selectedObjectIndex,
+  );
+  int? selectedPointIndexIn(List<Object3D> objects) => _selectionIndex(
+    _selectedPoint,
+    objects,
+    requiredType: Object3DType.point,
+    preferredIndex: _selectedPointIndex,
+  );
+
+  /// Whether [candidate] is the uniquely retained selected occurrence.
+  bool retainsSelection(Object3D candidate, {bool pointSelection = false}) {
+    final selected = pointSelection ? _selectedPoint : _selectedObject;
+    final selectedIndex = pointSelection
+        ? _selectedPointIndex
+        : _selectedObjectIndex;
+    if (selected == null || selectedIndex == null) return false;
+    final exactMatchingIndices = <int>[];
+    final matchingIndices = <int>[];
+    for (var index = 0; index < _objects.length; index++) {
+      if (_sameObject(_objects[index], candidate)) {
+        exactMatchingIndices.add(index);
+      }
+      if (_sameObjectIgnoringDocumentId(_objects[index], candidate)) {
+        matchingIndices.add(index);
+      }
+    }
+    if (_sameObject(selected, candidate) &&
+        exactMatchingIndices.length == 1 &&
+        exactMatchingIndices.single == selectedIndex) {
+      return true;
+    }
+    return _sameObjectIgnoringDocumentId(selected, candidate) &&
+        matchingIndices.length == 1 &&
+        matchingIndices.single == selectedIndex;
+  }
+
+  /// Finds the sole object in [objects] that corresponds to [candidate].
+  int? uniqueObjectIndex(Object3D candidate, List<Object3D> objects) {
+    List<int> matchingIndices(bool ignoreDocumentId) => [
+      for (var index = 0; index < objects.length; index++)
+        if (ignoreDocumentId
+            ? _sameObjectIgnoringDocumentId(objects[index], candidate)
+            : _sameObject(objects[index], candidate))
+          index,
+    ];
+
+    final exactMatches = matchingIndices(false);
+    if (exactMatches.length == 1) return exactMatches.single;
+    if (exactMatches.isNotEmpty) return null;
+    final metadataMatches = matchingIndices(true);
+    return metadataMatches.length == 1 ? metadataMatches.single : null;
+  }
+
+  bool _sameObjectIgnoringDocumentId(Object3D first, Object3D second) =>
+      _sameObject(first.copyWith(documentId: second.documentId), second);
+
+  /// Whether [replacement] differs from [original] only by its document ID.
+  bool isDocumentMetadataCopy(Object3D original, Object3D replacement) =>
+      original.documentId.isEmpty &&
+      replacement.documentId.isNotEmpty &&
+      _sameObjectIgnoringDocumentId(original, replacement);
   bool _canvasNeedsAdoption = false;
   int _revision = 0;
   int _requestId = 0;
@@ -453,13 +575,53 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
       for (final object in current)
         if (object.documentId.isNotEmpty) object.documentId: object,
     };
+    final idCounts = <String, int>{};
+    for (final object in current) {
+      if (object.documentId.isNotEmpty) {
+        idCounts.update(
+          object.documentId,
+          (count) => count + 1,
+          ifAbsent: () => 1,
+        );
+      }
+    }
     return List<Object3D>.unmodifiable([
       for (var index = 0; index < incoming.length; index++)
         (() {
           final object = incoming[index];
-          final existing = object.documentId.isNotEmpty
+          final atIndex = index < current.length ? current[index] : null;
+          final losesSelectedOccurrence =
+              index == _selectedObjectIndex || index == _selectedPointIndex;
+          final matchingCurrentCount = losesSelectedOccurrence
+              ? current
+                    .where((candidate) => _sameObject(candidate, object))
+                    .length
+              : 0;
+          final matchingIncomingCount = losesSelectedOccurrence
+              ? incoming
+                    .where((candidate) => _sameObject(candidate, object))
+                    .length
+              : 0;
+          final ambiguousOccurrenceRemoved =
+              matchingCurrentCount > 1 &&
+              matchingIncomingCount < matchingCurrentCount;
+          Object3D? existing;
+          if (atIndex != null &&
+              !ambiguousOccurrenceRemoved &&
+              _sameObject(atIndex, object)) {
+            existing = atIndex;
+          } else if (object.documentId.isNotEmpty &&
+              idCounts[object.documentId] == 1) {
+            final byUniqueId = byId[object.documentId];
+            if (byUniqueId != null && _sameObject(byUniqueId, object)) {
+              existing = byUniqueId;
+            }
+          }
+          existing ??= object.documentId.isEmpty
+              ? atIndex
+              : idCounts[object.documentId] == 1
               ? byId[object.documentId]
-              : (index < current.length ? current[index] : null);
+              : null;
           if (existing != null && _sameObject(existing, object)) {
             return freezeUnchanged ? existing.immutableCopy() : existing;
           }
@@ -480,6 +642,11 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
 
   /// Seed a declarative initial scene without emitting a host change event.
   void seedObjects(List<Object3D> objects) {
+    final error = validateObjects(objects);
+    if (error != null) {
+      reportError(error);
+      return;
+    }
     if (!isDisposed && !_hasObjects) {
       _objects = List<Object3D>.unmodifiable(
         objects.map((object) => object.immutableCopy()),
@@ -489,18 +656,649 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     }
   }
 
+  /// Validate scene geometry before adopting it into the controller.
+  static MathCanvasError? validateObjects(List<Object3D> objects) {
+    bool finitePoint(Point3D point) =>
+        point.x.isFinite && point.y.isFinite && point.z.isFinite;
+    bool finiteVector(Vector3D vector) =>
+        vector.x.isFinite && vector.y.isFinite && vector.z.isFinite;
+
+    for (var index = 0; index < objects.length; index++) {
+      final object = objects[index];
+      var valid = object.opacity.isFinite && object.edgeWidth.isFinite;
+      switch (object.type) {
+        case Object3DType.point:
+          valid = valid && finitePoint(object.point);
+        case Object3DType.line:
+          valid =
+              valid && finitePoint(object.pointA) && finitePoint(object.pointB);
+        case Object3DType.plane:
+          valid =
+              valid &&
+              object.planeA.isFinite &&
+              object.planeB.isFinite &&
+              object.planeC.isFinite &&
+              object.planeD.isFinite &&
+              (object.planeA != 0 || object.planeB != 0 || object.planeC != 0);
+        case Object3DType.surface:
+        case Object3DType.polyhedron:
+          valid =
+              valid &&
+              object.vertices.every(finitePoint) &&
+              object.indices.length % 3 == 0 &&
+              object.indices.every(
+                (meshIndex) =>
+                    meshIndex >= 0 && meshIndex < object.vertices.length,
+              ) &&
+              object.normals.every(finiteVector);
+        case Object3DType.curve:
+          valid =
+              valid &&
+              object.vertices.every(finitePoint) &&
+              object.curveStarts.every(
+                (start) => start > 0 && start < object.vertices.length,
+              ) &&
+              object.curveStarts.toSet().length == object.curveStarts.length &&
+              object.curveStarts.asMap().entries.every(
+                (entry) =>
+                    entry.key == 0 ||
+                    object.curveStarts[entry.key - 1] < entry.value,
+              ) &&
+              (object.conic == null || _validConic(object.conic!));
+        case Object3DType.sphere:
+          valid =
+              valid &&
+              finitePoint(object.sphereCenter) &&
+              object.sphereRadius.isFinite;
+        case Object3DType.vector:
+          valid =
+              valid && finitePoint(object.point) && finiteVector(object.vector);
+      }
+      if (!valid) {
+        return MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Scene object at index $index contains invalid geometry.',
+          field: 'objects[$index]',
+        );
+      }
+    }
+    return null;
+  }
+
+  static bool _validConic(Conic3D conic) =>
+      conic.origin.x.isFinite &&
+      conic.origin.y.isFinite &&
+      conic.origin.z.isFinite &&
+      conic.axisU.x.isFinite &&
+      conic.axisU.y.isFinite &&
+      conic.axisU.z.isFinite &&
+      conic.axisV.x.isFinite &&
+      conic.axisV.y.isFinite &&
+      conic.axisV.z.isFinite &&
+      conic.quadraticX.isFinite &&
+      conic.quadraticXY.isFinite &&
+      conic.quadraticY.isFinite &&
+      conic.linearX.isFinite &&
+      conic.linearY.isFinite &&
+      conic.constant.isFinite;
+
+  void seedCamera(Camera3D camera) {
+    if (isDisposed || _hasCamera) return;
+    if (!_validCamera(camera)) {
+      reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Camera values must be finite, distance must be positive, and position must differ from target.',
+          field: 'camera',
+        ),
+      );
+      return;
+    }
+    _camera = _normalizeCommittedCamera(camera);
+    _committedCamera = _camera;
+    _hasCamera = true;
+    _hasCommittedCamera = true;
+  }
+
+  void seedProjectionType(ProjectionType type) {
+    if (isDisposed || _hasProjectionType) return;
+    _projectionType = type;
+    _committedProjectionType = type;
+    _hasProjectionType = true;
+    _hasCommittedProjectionType = true;
+  }
+
+  static bool _validCamera(Camera3D camera, {double minimumDistance = 0.1}) {
+    if (!camera.distance.isFinite ||
+        camera.distance <= 0 ||
+        !camera.theta.isFinite ||
+        !camera.phi.isFinite ||
+        !camera.target.x.isFinite ||
+        !camera.target.y.isFinite ||
+        !camera.target.z.isFinite) {
+      return false;
+    }
+    final normalized = Camera3D(
+      target: camera.target,
+      distance: camera.distance.clamp(minimumDistance, double.maxFinite),
+      theta: camera.theta,
+      phi: camera.phi
+          .clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49)
+          .toDouble(),
+    );
+    final position = normalized.position;
+    return position.x.isFinite &&
+        position.y.isFinite &&
+        position.z.isFinite &&
+        position != normalized.target &&
+        normalized.viewMatrix().every((value) => value.isFinite);
+  }
+
+  static Camera3D _snapshotCamera(Camera3D camera) => Camera3D(
+    target: Point3D(camera.target.x, camera.target.y, camera.target.z),
+    distance: camera.distance,
+    theta: camera.theta,
+    phi: camera.phi,
+  );
+
+  static Camera3D _normalizeCamera(Camera3D camera) => Camera3D(
+    target: Point3D(camera.target.x, camera.target.y, camera.target.z),
+    distance: camera.distance.clamp(0.25, double.maxFinite).toDouble(),
+    theta: camera.theta,
+    phi: camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49).toDouble(),
+  );
+
+  static Camera3D _normalizeCommittedCamera(Camera3D camera) => Camera3D(
+    target: Point3D(camera.target.x, camera.target.y, camera.target.z),
+    distance: camera.distance.clamp(0.1, double.maxFinite).toDouble(),
+    theta: camera.theta,
+    phi: camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49).toDouble(),
+  );
+
+  Future<MathCanvasResult<void>> setCamera(Camera3D camera) async {
+    if (isDisposed) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.disposed,
+          'Controller has been disposed.',
+        ),
+      );
+    }
+    if (!_validCamera(camera, minimumDistance: 0.25)) {
+      const error = MathCanvasError(
+        MathCanvasErrorCategory.invalidInput,
+        'Camera values must be finite, distance must be positive, and position must differ from target.',
+        field: 'camera',
+      );
+      reportError(error);
+      return const MathCanvasResult.failure(error);
+    }
+    final requestedRaw = _snapshotCamera(camera);
+    final requested = _normalizeCamera(camera);
+    if (_pendingCameraCompletion != null &&
+        _pendingCameraRequestId == _cameraRequestId &&
+        _pendingCameraValue != null &&
+        _sameCamera(_pendingCameraValue!, requested)) {
+      return await _pendingCameraCompletion!.future;
+    }
+    if (_hasCamera &&
+        (_sameCamera(_camera, requestedRaw) ||
+            _sameCamera(_camera, requested))) {
+      return const MathCanvasResult.success(null);
+    }
+
+    final requestId = ++_cameraRequestId;
+    _camera = requested;
+    _hasCamera = true;
+    final setter = _setCamera;
+    final completion = setter == null
+        ? null
+        : Completer<MathCanvasResult<void>>();
+    if (completion != null) {
+      unawaited(
+        completion.future.then<void>(
+          (_) {},
+          onError: (Object _, StackTrace __) {},
+        ),
+      );
+      _pendingCameraValue = requested;
+      _pendingCameraCompletion = completion;
+      _pendingCameraRequestId = requestId;
+    }
+    try {
+      if (setter != null) {
+        final result = await setter(requested, requestId);
+        if (!result.isSuccess) {
+          if (requestId == _cameraRequestId) _restoreCommittedCamera();
+          completion!.complete(result);
+          return result;
+        }
+      }
+      if (requestId != _cameraRequestId || isDisposed) {
+        const success = MathCanvasResult<void>.success(null);
+        completion?.complete(success);
+        return success;
+      }
+      _camera = requested;
+      _hasCamera = true;
+      _committedCamera = requested;
+      _hasCommittedCamera = true;
+      _emit(objects, MathCanvasChangeSource.host);
+      const success = MathCanvasResult<void>.success(null);
+      completion?.complete(success);
+      return success;
+    } catch (error, stackTrace) {
+      if (requestId == _cameraRequestId) _restoreCommittedCamera();
+      completion?.completeError(error, stackTrace);
+      rethrow;
+    } finally {
+      if (identical(_pendingCameraCompletion, completion)) {
+        _pendingCameraCompletion = null;
+        _pendingCameraValue = null;
+        _pendingCameraRequestId = null;
+      }
+    }
+  }
+
+  Future<MathCanvasResult<void>> setProjectionType(ProjectionType type) async {
+    if (isDisposed) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.disposed,
+          'Controller has been disposed.',
+        ),
+      );
+    }
+    if (_pendingProjectionCompletion != null &&
+        _pendingProjectionRequestId == _projectionRequestId &&
+        _pendingProjectionValue == type) {
+      return await _pendingProjectionCompletion!.future;
+    }
+    if (_hasProjectionType && _projectionType == type) {
+      return const MathCanvasResult.success(null);
+    }
+
+    final requestId = ++_projectionRequestId;
+    _projectionType = type;
+    _hasProjectionType = true;
+    final setter = _setProjectionType;
+    final completion = setter == null
+        ? null
+        : Completer<MathCanvasResult<void>>();
+    if (completion != null) {
+      unawaited(
+        completion.future.then<void>(
+          (_) {},
+          onError: (Object _, StackTrace __) {},
+        ),
+      );
+      _pendingProjectionValue = type;
+      _pendingProjectionCompletion = completion;
+      _pendingProjectionRequestId = requestId;
+    }
+    try {
+      if (setter != null) {
+        final result = await setter(type, requestId);
+        if (!result.isSuccess) {
+          if (requestId == _projectionRequestId) {
+            _restoreCommittedProjectionType();
+          }
+          completion!.complete(result);
+          return result;
+        }
+      }
+      if (requestId != _projectionRequestId || isDisposed) {
+        const success = MathCanvasResult<void>.success(null);
+        completion?.complete(success);
+        return success;
+      }
+      _projectionType = type;
+      _hasProjectionType = true;
+      _committedProjectionType = type;
+      _hasCommittedProjectionType = true;
+      _emit(objects, MathCanvasChangeSource.host);
+      const success = MathCanvasResult<void>.success(null);
+      completion?.complete(success);
+      return success;
+    } catch (error, stackTrace) {
+      if (requestId == _projectionRequestId) {
+        _restoreCommittedProjectionType();
+      }
+      completion?.completeError(error, stackTrace);
+      rethrow;
+    } finally {
+      if (identical(_pendingProjectionCompletion, completion)) {
+        _pendingProjectionCompletion = null;
+        _pendingProjectionValue = null;
+        _pendingProjectionRequestId = null;
+      }
+    }
+  }
+
+  void adoptCamera(Camera3D camera, {required MathCanvasChangeSource source}) {
+    if (isDisposed) return;
+    if (!_validCamera(camera)) {
+      reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Camera values must be finite, distance must be positive, and position must differ from target.',
+          field: 'camera',
+        ),
+      );
+      return;
+    }
+    final next = _normalizeCommittedCamera(camera);
+    final pendingHostRequest =
+        _pendingCameraCompletion != null &&
+        _pendingCameraRequestId == _cameraRequestId;
+    final changed = source == MathCanvasChangeSource.user
+        ? !_hasCommittedCamera ||
+              !_sameCamera(_committedCamera, next) ||
+              pendingHostRequest
+        : !_hasCamera || !_sameCamera(_camera, next);
+    _camera = next;
+    _committedCamera = next;
+    _hasCommittedCamera = true;
+    _hasCamera = true;
+    if (changed) {
+      _cameraRequestId++;
+      _emit(objects, source);
+    }
+  }
+
+  bool _sameCamera(Camera3D first, Camera3D second) =>
+      _samePoint(first.target, second.target) &&
+      _sameDouble(first.distance, second.distance) &&
+      _sameDouble(first.theta, second.theta) &&
+      _sameDouble(first.phi, second.phi);
+
+  void adoptProjectionType(
+    ProjectionType type, {
+    required MathCanvasChangeSource source,
+  }) {
+    if (isDisposed) return;
+    final pendingHostRequest =
+        _pendingProjectionCompletion != null &&
+        _pendingProjectionRequestId == _projectionRequestId;
+    final changed = source == MathCanvasChangeSource.user
+        ? !_hasCommittedProjectionType ||
+              _committedProjectionType != type ||
+              pendingHostRequest
+        : !_hasProjectionType || _projectionType != type;
+    _projectionType = type;
+    _committedProjectionType = type;
+    _hasCommittedProjectionType = true;
+    _hasProjectionType = true;
+    if (changed) {
+      _projectionRequestId++;
+      _emit(objects, source);
+    }
+  }
+
+  void _restoreCommittedCamera() {
+    _camera = _committedCamera;
+    _hasCamera = _hasCommittedCamera;
+  }
+
+  void _restoreCommittedProjectionType() {
+    _projectionType = _committedProjectionType;
+    _hasProjectionType = _hasCommittedProjectionType;
+  }
+
+  void adoptSelection(
+    Object3D? object,
+    Object3D? point, {
+    required MathCanvasChangeSource source,
+    bool notify = true,
+    int? selectedObjectIndex,
+    int? selectedPointIndex,
+  }) {
+    if (isDisposed) return;
+    if (point?.type != Object3DType.point) point = null;
+    var nextObjectIndex = object == null
+        ? null
+        : selectedObjectIndex ??
+              _selectionIndexForAdoption(
+                object,
+                _selectedObject,
+                _selectedObjectIndex,
+                _objects,
+              );
+    var nextPointIndex = point == null
+        ? null
+        : selectedPointIndex ??
+              _selectionIndexForAdoption(
+                point,
+                _selectedPoint,
+                _selectedPointIndex,
+                _objects,
+                requiredType: Object3DType.point,
+              );
+    if (selectedObjectIndex != null) {
+      nextObjectIndex = _validatedSelectionIndex(
+        object,
+        selectedObjectIndex,
+        _objects,
+      );
+    }
+    if (selectedPointIndex != null) {
+      nextPointIndex = _validatedSelectionIndex(
+        point,
+        selectedPointIndex,
+        _objects,
+        requiredType: Object3DType.point,
+      );
+    }
+    if (object != null && nextObjectIndex == null) object = null;
+    if (point != null && nextPointIndex == null) point = null;
+    if (object == null) nextObjectIndex = null;
+    if (point == null) nextPointIndex = null;
+    final sameObject = _sameNullableObject(_selectedObject, object);
+    final samePoint = _sameNullableObject(_selectedPoint, point);
+    if (sameObject &&
+        samePoint &&
+        _selectedObjectIndex == nextObjectIndex &&
+        _selectedPointIndex == nextPointIndex) {
+      return;
+    }
+    _selectedObject = object?.immutableCopy();
+    _selectedPoint = point?.immutableCopy();
+    _selectedObjectIndex = nextObjectIndex;
+    _selectedPointIndex = nextPointIndex;
+    if (notify) _emit(objects, source);
+  }
+
+  int? _selectionIndexForAdoption(
+    Object3D value,
+    Object3D? previousValue,
+    int? previousIndex,
+    List<Object3D> objects, {
+    Object3DType? requiredType,
+  }) {
+    bool compatible(Object3D object) =>
+        requiredType == null || object.type == requiredType;
+    for (var index = 0; index < objects.length; index++) {
+      if (compatible(objects[index]) && identical(objects[index], value)) {
+        return index;
+      }
+    }
+    if (previousValue != null &&
+        previousIndex != null &&
+        previousIndex >= 0 &&
+        previousIndex < objects.length &&
+        compatible(objects[previousIndex]) &&
+        _sameObject(previousValue, value) &&
+        _sameObject(objects[previousIndex], previousValue)) {
+      return previousIndex;
+    }
+    final matchingIndices = <int>[];
+    for (var index = 0; index < objects.length; index++) {
+      if (compatible(objects[index]) && _sameObject(objects[index], value)) {
+        matchingIndices.add(index);
+      }
+    }
+    return matchingIndices.length == 1 ? matchingIndices.single : null;
+  }
+
+  int? _validatedSelectionIndex(
+    Object3D? value,
+    int index,
+    List<Object3D> objects, {
+    Object3DType? requiredType,
+  }) {
+    if (value == null || index < 0 || index >= objects.length) return null;
+    final object = objects[index];
+    if (requiredType != null && object.type != requiredType) return null;
+    return _sameObject(object, value) ? index : null;
+  }
+
+  bool _sameNullableObject(Object3D? first, Object3D? second) => first == null
+      ? second == null
+      : second != null && _sameObject(first, second);
+
+  int? _selectionIndex(
+    Object3D? selection,
+    List<Object3D> objects, {
+    Object3DType? requiredType,
+    List<Object3D>? previousObjects,
+    int? preferredIndex,
+  }) {
+    if (selection == null) return null;
+    bool compatible(Object3D object) =>
+        requiredType == null || object.type == requiredType;
+    final previousMatches = (previousObjects ?? _objects).where(
+      (object) => compatible(object) && _sameObject(object, selection),
+    );
+    final currentMatches = objects.where(
+      (object) => compatible(object) && _sameObject(object, selection),
+    );
+    // Structurally identical occurrences cannot be distinguished after one
+    // disappears if the retained selection's exact instance is unknown.
+    if (previousMatches.length > 1 &&
+        currentMatches.length < previousMatches.length) {
+      return null;
+    }
+    if (preferredIndex != null &&
+        preferredIndex >= 0 &&
+        preferredIndex < objects.length &&
+        compatible(objects[preferredIndex]) &&
+        _sameObject(objects[preferredIndex], selection)) {
+      return preferredIndex;
+    }
+    if (preferredIndex != null) {
+      final previousMatches = (previousObjects ?? _objects).where(
+        (object) => compatible(object) && _sameObject(object, selection),
+      );
+      // If several anonymous objects were structurally identical, losing the
+      // selected occurrence cannot be repaired by choosing its old sibling.
+      // This also applies when the old slot remains occupied by a different
+      // object after the scene is replaced.
+      if (previousMatches.length > 1) return null;
+    }
+    if (currentMatches.length > 1 && preferredIndex == null) return null;
+    if (currentMatches.isNotEmpty) {
+      return objects.indexWhere(
+        (object) => compatible(object) && _sameObject(object, selection),
+      );
+    }
+    if (selection.documentId.isEmpty) return null;
+    final previousIdMatches = (previousObjects ?? _objects).where(
+      (object) =>
+          compatible(object) && object.documentId == selection.documentId,
+    );
+    if (previousIdMatches.length != 1) return null;
+    final matchingIdIndices = <int>[];
+    for (var index = 0; index < objects.length; index++) {
+      final object = objects[index];
+      if (compatible(object) && object.documentId == selection.documentId) {
+        matchingIdIndices.add(index);
+      }
+    }
+    return matchingIdIndices.length == 1 ? matchingIdIndices.single : null;
+  }
+
+  void _reconcileSelection(
+    List<Object3D> objects, {
+    required List<Object3D> previousObjects,
+  }) {
+    int? find(Object3D? selected, int? preferredIndex) {
+      final index = _selectionIndex(
+        selected,
+        objects,
+        previousObjects: previousObjects,
+        preferredIndex: preferredIndex,
+      );
+      return index;
+    }
+
+    final selectedObjectIndex = find(_selectedObject, _selectedObjectIndex);
+    final selectedPointIndex = _selectionIndex(
+      _selectedPoint,
+      objects,
+      requiredType: Object3DType.point,
+      previousObjects: previousObjects,
+      preferredIndex: _selectedPointIndex,
+    );
+    _selectedObject = selectedObjectIndex == null
+        ? null
+        : objects[selectedObjectIndex].immutableCopy();
+    _selectedPoint = selectedPointIndex == null
+        ? null
+        : objects[selectedPointIndex].immutableCopy();
+    _selectedObjectIndex = selectedObjectIndex;
+    _selectedPointIndex = selectedPointIndex;
+  }
+
   /// Update generated document IDs without superseding a pending scene write.
   void adoptObjectDocumentMetadata(
     List<Object3D> objects, {
     bool deferForCanvasCommit = false,
   }) {
     if (isDisposed || deferForCanvasCommit) return;
+    final inputError = validateObjects(objects);
+    if (inputError != null) {
+      reportError(inputError);
+      return;
+    }
+    if (objects.length != _objects.length ||
+        List.generate(objects.length, (index) => index).any(
+          (index) => !_sameObject(
+            objects[index].copyWith(documentId: _objects[index].documentId),
+            _objects[index],
+          ),
+        )) {
+      reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Document metadata adoption may only change document IDs.',
+          field: 'objects',
+        ),
+      );
+      return;
+    }
+    final selectedObjectIndex = selectedObjectIndexIn(_objects);
+    final selectedPointIndex = selectedPointIndexIn(_objects);
     final snapshot = List<Object3D>.unmodifiable(
       objects.map((object) => object.immutableCopy()),
     );
     if (_sameObjects(snapshot, _objects)) return;
     _noteCanvasCommit();
     _objects = snapshot;
+    _selectedObject =
+        selectedObjectIndex != null &&
+            selectedObjectIndex >= 0 &&
+            selectedObjectIndex < _objects.length
+        ? _objects[selectedObjectIndex].immutableCopy()
+        : null;
+    _selectedPoint =
+        selectedPointIndex != null &&
+            selectedPointIndex >= 0 &&
+            selectedPointIndex < _objects.length &&
+            _objects[selectedPointIndex].type == Object3DType.point
+        ? _objects[selectedPointIndex].immutableCopy()
+        : null;
+    _selectedObjectIndex = _selectedObject == null ? null : selectedObjectIndex;
+    _selectedPointIndex = _selectedPoint == null ? null : selectedPointIndex;
     _objectSource = _objects;
     _hasObjects = true;
     // Metadata changes are observable host updates, but must not advance the
@@ -508,7 +1306,13 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     // A deferred scene notification already covers this snapshot; let its
     // publisher retain the original host or user source.
     if (_pendingAdoptedRevision != _revision) {
-      _emit(_objects, MathCanvasChangeSource.host);
+      if (_changeNotificationDepth > 0 && lastChange != null) {
+        final change = MathCanvasChange(_objects, lastChange!.source);
+        _lastChange = change;
+        _lastDispatchedChange = change;
+      } else {
+        _emit(_objects, MathCanvasChangeSource.host);
+      }
     }
   }
 
@@ -520,6 +1324,11 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     bool preserveCanvasNeedsAdoption = false,
   }) {
     if (isDisposed) return null;
+    final inputError = validateObjects(objects);
+    if (inputError != null) {
+      reportError(inputError);
+      return null;
+    }
     _noteCanvasCommit();
     // Invalidate pending controller writes even when the legacy value is equal.
     _requestId++;
@@ -529,9 +1338,11 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
       _hasObjects = true;
       return null;
     }
+    final previousObjects = _objects;
     _objects = List<Object3D>.unmodifiable(
       objects.map((object) => object.immutableCopy()),
     );
+    _reconcileSelection(_objects, previousObjects: previousObjects);
     _objectSource = _objects;
     _hasObjects = true;
     if (!preserveCanvasNeedsAdoption) _canvasNeedsAdoption = false;
@@ -565,6 +1376,11 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
         ),
       );
     }
+    final inputError = validateObjects(objects);
+    if (inputError != null) {
+      reportError(inputError);
+      return MathCanvasResult.failure(inputError);
+    }
     final snapshot = List<Object3D>.unmodifiable(
       objects.map((object) => object.immutableCopy()),
     );
@@ -588,9 +1404,11 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     if (_revision != revision || _sameObjects(snapshot, _objects)) {
       return const MathCanvasResult.success(null);
     }
+    final previousObjects = _objects;
     _objects = List<Object3D>.unmodifiable(
       snapshot.map((object) => object.immutableCopy()),
     );
+    _reconcileSelection(_objects, previousObjects: previousObjects);
     _objectSource = _objects;
     _hasObjects = true;
     _revision++;
@@ -607,24 +1425,40 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
   MathCanvasError? attach(
     Object canvas,
     Future<MathCanvasResult<void>> Function(List<Object3D>, int requestId)
-    setter,
-  ) {
+    setter, {
+    Future<MathCanvasResult<void>> Function(Camera3D, int requestId)?
+    cameraSetter,
+    Future<MathCanvasResult<void>> Function(ProjectionType, int requestId)?
+    projectionSetter,
+  }) {
     final error = _canAttach(canvas);
     if (error != null) return error;
     _attached(canvas);
     _setObjects = setter;
+    _setCamera = cameraSetter;
+    _setProjectionType = projectionSetter;
     return null;
   }
 
   void detach(Object canvas) {
     final wasAttached = identical(_canvas, canvas);
     _detached(canvas);
-    if (wasAttached) _setObjects = null;
+    if (wasAttached) {
+      _cameraRequestId++;
+      _projectionRequestId++;
+      _restoreCommittedCamera();
+      _restoreCommittedProjectionType();
+      _setObjects = null;
+      _setCamera = null;
+      _setProjectionType = null;
+    }
   }
 
   @override
   void dispose() {
     _setObjects = null;
+    _setCamera = null;
+    _setProjectionType = null;
     super.dispose();
   }
 }
