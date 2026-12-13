@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:math' as dart_math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
@@ -10,6 +12,7 @@ import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
+import 'math_canvas_controller.dart';
 
 /// Callback types for canvas → parent communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, double>> points);
@@ -36,6 +39,9 @@ typedef OnError = void Function(String message);
 class MathCanvas extends StatefulWidget {
   /// Optional initial expression to plot, such as `x^2` or `sin(x)`.
   final String? initialExpression;
+
+  /// Optional host-owned controller for dynamic expression updates.
+  final MathCanvasController? controller;
 
   /// Called after the canvas has initialized and can accept updates.
   final OnReady? onReady;
@@ -80,6 +86,7 @@ class MathCanvas extends StatefulWidget {
   const MathCanvas({
     super.key,
     this.initialExpression,
+    this.controller,
     this.onReady,
     this.onCoordinateUpdate,
     this.onViewportChange,
@@ -120,6 +127,11 @@ class _GraphPoint {
 /// The state class for [MathCanvas], exposing methods that can be
 /// called from the parent widget to control the canvas.
 class MathCanvasState extends State<MathCanvas> {
+  MathCanvasController? _boundController;
+  bool _controllerInitialError = false;
+  bool _initialSetupCompleted = false;
+  String? _initialExpression;
+  int _formulaStateVersion = 0;
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
   // Viewport state (math coordinates)
   double _xMin = -10;
@@ -131,12 +143,14 @@ class MathCanvasState extends State<MathCanvas> {
 
   // Formula state (multi-formula support)
   final List<_FormulaCurve> _formulaCurves = [];
+  final List<FormulaEntry> _formulaEntries = [];
   final Set<String> _enabledFormulas = {};
   final Set<String> _initializedFormulaKeys = {};
   List<_GraphPoint> _characteristicPoints = [];
 
   // Gesture state
   Offset? _lastFocalPoint;
+  bool _gestureViewportPending = false;
   double? _lastScale;
   bool _isReady = false;
   bool _showZeros = false;
@@ -165,42 +179,1032 @@ class MathCanvasState extends State<MathCanvas> {
   bool _hasCanvasDimensions = false;
   double _canvasWidth = 1;
   double _canvasHeight = 1;
+  bool _hasControllerViewportToAdopt = false;
+  int? _viewportFormulaReplayVersion;
+  set _controllerViewportReplayWillRenderFormulas(bool pending) {
+    _viewportFormulaReplayVersion = pending ? _formulaStateVersion : null;
+  }
+
+  bool _controllerAttachRetryPending = false;
+  int _coordinateCallbackDepth = 0;
+  (double, double, double, double)? _requestedViewportOverride;
 
   @override
   void initState() {
     super.initState();
+    _initialExpression = widget.initialExpression?.isEmpty == true
+        ? null
+        : widget.initialExpression;
+    final controller = widget.controller;
+    final attached = controller == null ? null : _attachController(controller);
+    if (attached != null) {
+      if (attached.category == MathCanvasErrorCategory.alreadyAttached &&
+          controller != null) {
+        _controllerAttachRetryPending = true;
+        _scheduleControllerAttachRetry(
+          controller,
+          validateInitialExpression: true,
+        );
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(widget.controller, controller)) {
+            controller?.reportError(attached);
+            widget.onError?.call(attached.message);
+          }
+        });
+      }
+    } else if (controller != null) {
+      _boundController = controller;
+      if (controller.hasViewportToAdopt) {
+        _hasControllerViewportToAdopt = true;
+        _controllerViewportReplayWillRenderFormulas =
+            controller.hasFormulas ||
+            controller.expression != null ||
+            _initialExpression != null;
+        controller.requireViewportAdoption();
+      }
+    }
+    final boundController = _boundController;
+    final initialViewportRequestGeneration =
+        boundController?.viewportRequestGeneration;
+    if (boundController != null && !boundController.hasExpression) {
+      final seedError = boundController.seedExpression(_initialExpression);
+      if (seedError != null) {
+        _controllerInitialError = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(_boundController, boundController)) {
+            boundController.reportError(seedError);
+            widget.onError?.call(seedError.message);
+          }
+        });
+      }
+    } else if (boundController != null &&
+        _initialExpression != null &&
+        boundController.expression != _initialExpression) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_boundController, boundController)) {
+          boundController.reportError(
+            const MathCanvasError(
+              MathCanvasErrorCategory.invalidInput,
+              'initialExpression conflicts with the controller expression.',
+              field: 'initialExpression',
+            ),
+          );
+          widget.onError?.call(
+            'initialExpression conflicts with the controller expression.',
+          );
+        }
+      });
+    }
     // Defer initial setup to next frame to avoid setState during parent build
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (widget.initialExpression != null &&
-          widget.initialExpression!.isNotEmpty) {
-        final expr = MathExpression.fromInput(widget.initialExpression!);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _controllerAttachRetryPending) return;
+      final initialController = _boundController;
+      final initialViewport = initialController?.viewport;
+      if (initialController != null &&
+          _hasControllerViewportToAdopt &&
+          initialViewport != null &&
+          initialController.viewportRequestGeneration ==
+              initialViewportRequestGeneration) {
+        initialController.requireViewportAdoption();
+        final viewportResult = await initialController.setViewport(
+          initialViewport.requestedXMin,
+          initialViewport.requestedYMin,
+          initialViewport.requestedXMax,
+          initialViewport.requestedYMax,
+        );
+        if (!mounted || !identical(_boundController, initialController)) return;
+        if (viewportResult.isSuccess) {
+          _hasControllerViewportToAdopt = false;
+        } else {
+          _recordActualViewport(initialController);
+        }
+      } else if (initialController != null &&
+          initialController.viewportRequestGeneration !=
+              initialViewportRequestGeneration) {
+        final supersedingViewportResult = await initialController
+            .waitForPendingViewportWrites();
+        if (!mounted || !identical(_boundController, initialController)) {
+          return;
+        }
+        final currentViewport = initialController.viewport;
+        if (supersedingViewportResult?.isSuccess == false &&
+            initialViewport != null &&
+            currentViewport != null &&
+            currentViewport.requestedXMin == initialViewport.requestedXMin &&
+            currentViewport.requestedYMin == initialViewport.requestedYMin &&
+            currentViewport.requestedXMax == initialViewport.requestedXMax &&
+            currentViewport.requestedYMax == initialViewport.requestedYMax) {
+          initialController.requireViewportAdoption();
+          final replayResult = await initialController.setViewport(
+            initialViewport.requestedXMin,
+            initialViewport.requestedYMin,
+            initialViewport.requestedXMax,
+            initialViewport.requestedYMax,
+          );
+          if (!mounted || !identical(_boundController, initialController)) {
+            return;
+          }
+          if (replayResult.isSuccess) {
+            _hasControllerViewportToAdopt = false;
+          } else {
+            _recordActualViewport(initialController);
+          }
+        } else {
+          _hasControllerViewportToAdopt = false;
+        }
+      }
+      final retainedFormulas = _boundController?.hasFormulas == true
+          ? _boundController!.formulas
+          : const <FormulaEntry>[];
+      if (_formulaStateVersion == 0 && _boundController?.hasFormulas == true) {
+        final controller = _boundController!;
+        final hadFormulaContent =
+            _formulaEntries.isNotEmpty || _formulaCurves.isNotEmpty;
+        await _replayControllerFormulas(
+          controller,
+          () => setFormulas(
+            retainedFormulas,
+            updateController: false,
+            notifyCoordinateUpdate: false,
+          ),
+        );
+        if (!mounted || !identical(_boundController, controller)) return;
+        // Initial replay starts at generation zero and commits exactly once.
+        // A newer write already delivered its own coordinate notification.
+        if (_formulaStateVersion != 1) {
+          await _completeInitialSetup();
+          return;
+        }
+        controller.markExpressionRendered(
+          controller.expression,
+          canSkipEqualWrite:
+              retainedFormulas.length == 1 &&
+              retainedFormulas.single.visible &&
+              retainedFormulas.single.isValid,
+        );
+        if (retainedFormulas.isNotEmpty || hadFormulaContent) {
+          _notifyReplayedCoordinates(controller);
+        }
+        await _completeInitialSetup();
+        return;
+      }
+      final initialExpression = _boundController?.hasExpression == true
+          ? _boundController!.expression
+          : _initialExpression;
+      if (_formulaStateVersion == 0 &&
+          initialExpression != null &&
+          initialExpression.isNotEmpty) {
+        final expr = MathExpression.fromInput(initialExpression);
         if (expr.isValid) {
           final formula = FormulaEntry(
-            rawExpression: widget.initialExpression!,
+            rawExpression: initialExpression,
             parsed: expr,
             color: formulaPalette[0],
             autoColor: true,
-            identity: 'initial:${widget.initialExpression}',
+            identity: 'initial:$initialExpression',
           );
+          _formulaEntries
+            ..clear()
+            ..add(formula);
           _initializeNewFormulaSettings([formula]);
           _formulaCurves.add(
             _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
           );
-          widget.onCoordinateUpdate?.call(curvePoints);
-        } else {
+          _boundController?.markExpressionRendered(
+            initialExpression,
+            canSkipEqualWrite: true,
+          );
+          Object? callbackError;
+          StackTrace? callbackStack;
+          try {
+            _notifyCoordinateUpdate();
+          } catch (error, stack) {
+            callbackError = error;
+            callbackStack = stack;
+          }
+          if (!mounted) {
+            if (callbackError != null) {
+              FlutterError.reportError(
+                FlutterErrorDetails(
+                  exception: callbackError,
+                  stack: callbackStack,
+                  library: 'visual_math',
+                ),
+              );
+            }
+            return;
+          }
+          await _completeInitialSetup();
+          if (callbackError != null) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: callbackError,
+                stack: callbackStack,
+                library: 'visual_math',
+              ),
+            );
+          }
+          return;
+        } else if (!_controllerInitialError) {
           widget.onError?.call(expr.parseError ?? '表达式错误');
         }
       }
-      if (!mounted) return;
-      if (!_isReady) {
-        setState(() {
-          _characteristicPoints = _findCharacteristicPoints();
-          _isReady = true;
-        });
-        widget.onReady?.call();
-      }
+      await _completeInitialSetup();
     });
+  }
+
+  Future<void> _completeInitialSetup() async {
+    if (!mounted) return;
+    final controllerAtStart = _boundController;
+    await controllerAtStart?.waitForPendingWrites();
+    if (!mounted || !identical(_boundController, controllerAtStart)) return;
+    _initialSetupCompleted = true;
+    final controller = _boundController;
+    if (controller != null && !_hasControllerViewportToAdopt) {
+      controller.recordViewport(
+        requestedViewport,
+        visibleBounds,
+        notify: false,
+        invalidatePending: false,
+      );
+    }
+    if (controller?.hasExpression == true) {
+      controller!.markExpressionRendered(
+        controller.expression,
+        canSkipEqualWrite: _canSkipEqualControllerWrite,
+      );
+    }
+    if (!_isReady) {
+      setState(() {
+        _characteristicPoints = _findCharacteristicPoints();
+        _isReady = true;
+      });
+      if (controller?.hasExpression == true) {
+        controller!.publishInitialization(controller.expression);
+      }
+      await controller?.waitForPendingWrites();
+      if (!mounted || !identical(_boundController, controller)) return;
+      if (controller?.hasExpression == true) {
+        controller!.markExpressionRendered(
+          controller.expression,
+          canSkipEqualWrite: _canSkipEqualControllerWrite,
+        );
+      }
+      widget.onReady?.call();
+    }
+  }
+
+  Future<MathCanvasResult<void>> _setExpressionFromController(
+    MathCanvasController controller,
+    String? expression,
+    int requestId,
+  ) async {
+    if (!mounted ||
+        !identical(_boundController, controller) ||
+        !controller.isLatestExpressionRequest(requestId)) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas is no longer attached to this controller.',
+        ),
+      );
+    }
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      final completion = Completer<MathCanvasResult<void>>();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (mounted &&
+            identical(_boundController, controller) &&
+            controller.isLatestExpressionRequest(requestId)) {
+          try {
+            await setExpression(expression ?? '', null);
+            completion.complete(const MathCanvasResult.success(null));
+          } catch (error) {
+            completion.complete(
+              MathCanvasResult.failure(
+                MathCanvasError(
+                  MathCanvasErrorCategory.renderFailure,
+                  'Unable to render expression: $error',
+                  field: 'expression',
+                ),
+              ),
+            );
+          }
+        } else if (mounted &&
+            identical(_boundController, controller) &&
+            !controller.isDisposed) {
+          completion.complete(const MathCanvasResult.success(null));
+        } else {
+          completion.complete(
+            const MathCanvasResult.failure(
+              MathCanvasError(
+                MathCanvasErrorCategory.notReady,
+                'Canvas detached before the expression was committed.',
+              ),
+            ),
+          );
+        }
+      });
+      return completion.future;
+    }
+    if (expression == null) {
+      await setExpression('', null);
+      return const MathCanvasResult.success(null);
+    }
+    final parsed = MathExpression.fromInput(expression);
+    if (!parsed.isValid) {
+      return MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          parsed.parseError ?? 'Expression is invalid.',
+          field: 'expression',
+        ),
+      );
+    }
+    await setExpression(expression, null);
+    if (!mounted ||
+        !identical(_boundController, controller) ||
+        controller.isDisposed) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas detached before the expression was committed.',
+        ),
+      );
+    }
+    return const MathCanvasResult.success(null);
+  }
+
+  MathCanvasError? _attachController(MathCanvasController controller) =>
+      controller.attach(
+        this,
+        (expression, requestId) =>
+            _setExpressionFromController(controller, expression, requestId),
+        setFormulas: (formulas, requestId) async {
+          return _setFormulasFromController(controller, formulas, requestId);
+        },
+        setViewport: (xMin, yMin, xMax, yMax, requestId) =>
+            _setViewportFromController(
+              controller,
+              xMin,
+              yMin,
+              xMax,
+              yMax,
+              requestId,
+            ),
+        resetView: (requestId) =>
+            _resetViewFromController(controller, requestId),
+        onError: (message) {
+          void deliver() {
+            if (mounted &&
+                identical(controller, _boundController) &&
+                !controller.isDisposed) {
+              _notifyControllerError(message);
+            }
+          }
+
+          if (WidgetsBinding.instance.schedulerPhase ==
+              SchedulerPhase.persistentCallbacks) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => deliver());
+          } else {
+            deliver();
+          }
+        },
+        isInCoordinateCallback: () => _coordinateCallbackDepth > 0,
+      );
+
+  bool _isCurrentControllerRequest(
+    MathCanvasController controller,
+    int requestId, {
+    bool formula = false,
+    bool viewport = false,
+  }) =>
+      mounted &&
+      identical(_boundController, controller) &&
+      (formula
+          ? controller.isLatestFormulaRequest(requestId)
+          : viewport
+          ? controller.isLatestViewportRequest(requestId)
+          : controller.isLatestExpressionRequest(requestId));
+
+  MathCanvasResult<void> _notReadyResult() => const MathCanvasResult.failure(
+    MathCanvasError(
+      MathCanvasErrorCategory.notReady,
+      'Canvas is no longer attached to this controller.',
+    ),
+  );
+
+  Future<MathCanvasResult<void>> _setViewportFromController(
+    MathCanvasController controller,
+    double xMin,
+    double yMin,
+    double xMax,
+    double yMax,
+    int requestId,
+  ) async {
+    Future<MathCanvasResult<void>> commit() async {
+      if (!_isCurrentControllerRequest(controller, requestId, viewport: true)) {
+        return _notReadyResult();
+      }
+      final suppressCoordinateUpdate =
+          _hasControllerViewportToAdopt &&
+          _viewportFormulaReplayVersion == _formulaStateVersion;
+      final applied = await _setViewport(
+        xMin,
+        yMin,
+        xMax,
+        yMax,
+        notifyCoordinateUpdate: !suppressCoordinateUpdate,
+        controllerOperation: true,
+      );
+      if (!mounted || !identical(controller, _boundController))
+        return _notReadyResult();
+      if (applied && requestedViewport != (xMin, yMin, xMax, yMax))
+        return _notReadyResult();
+      if (!applied) {
+        return const MathCanvasResult.failure(
+          MathCanvasError(
+            MathCanvasErrorCategory.invalidInput,
+            'Viewport bounds exceed the supported range.',
+            field: 'viewport',
+          ),
+        );
+      }
+      _hasControllerViewportToAdopt = false;
+      _controllerViewportReplayWillRenderFormulas = false;
+      return const MathCanvasResult.success(null);
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      return commit();
+    }
+    final completion = Completer<MathCanvasResult<void>>();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!_isCurrentControllerRequest(controller, requestId, viewport: true)) {
+        completion.complete(
+          mounted && identical(_boundController, controller)
+              ? const MathCanvasResult.success(null)
+              : _notReadyResult(),
+        );
+        return;
+      }
+      await _settleControllerCompletion(completion, commit, field: 'viewport');
+    });
+    return completion.future;
+  }
+
+  Future<MathCanvasResult<void>> _resetViewFromController(
+    MathCanvasController controller,
+    int requestId,
+  ) async {
+    Future<MathCanvasResult<void>> commit() async {
+      if (!_isCurrentControllerRequest(controller, requestId, viewport: true)) {
+        return _notReadyResult();
+      }
+      await _resetView(controllerOperation: true);
+      return mounted &&
+              identical(controller, _boundController) &&
+              requestedViewport == (-10.0, -10.0, 10.0, 10.0)
+          ? const MathCanvasResult.success(null)
+          : _notReadyResult();
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      return commit();
+    }
+    final completion = Completer<MathCanvasResult<void>>();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!_isCurrentControllerRequest(controller, requestId, viewport: true)) {
+        completion.complete(
+          mounted && identical(_boundController, controller)
+              ? const MathCanvasResult.success(null)
+              : _notReadyResult(),
+        );
+        return;
+      }
+      await _settleControllerCompletion(completion, commit, field: 'viewport');
+    });
+    return completion.future;
+  }
+
+  Future<MathCanvasResult<void>> _setFormulasFromController(
+    MathCanvasController controller,
+    List<FormulaEntry> formulas,
+    int requestId,
+  ) async {
+    if (!_isCurrentControllerRequest(controller, requestId, formula: true)) {
+      return _notReadyResult();
+    }
+    Future<MathCanvasResult<void>> commit() async {
+      final previousFormulaVersion = _formulaStateVersion;
+      try {
+        await setFormulas(formulas, updateController: false);
+        return const MathCanvasResult.success(null);
+      } catch (error, stack) {
+        if (_formulaStateVersion != previousFormulaVersion) {
+          final failure = MathCanvasError(
+            MathCanvasErrorCategory.callbackFailure,
+            'Coordinate callback failed: $error',
+            field: 'onCoordinateUpdate',
+          );
+          controller.reportError(failure);
+          _notifyControllerError(failure.message);
+          FlutterError.reportError(
+            FlutterErrorDetails(
+              exception: error,
+              stack: stack,
+              library: 'visual_math',
+            ),
+          );
+          return const MathCanvasResult.success(null);
+        }
+        final failure = MathCanvasError(
+          MathCanvasErrorCategory.renderFailure,
+          'Unable to render formulas: $error',
+          field: 'formulas',
+        );
+        controller.reportError(failure);
+        _notifyControllerError(failure.message);
+        return MathCanvasResult.failure(failure);
+      }
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      return commit();
+    }
+    final completion = Completer<MathCanvasResult<void>>();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!_isCurrentControllerRequest(controller, requestId, formula: true)) {
+        completion.complete(
+          mounted && identical(_boundController, controller)
+              ? const MathCanvasResult.success(null)
+              : _notReadyResult(),
+        );
+        return;
+      }
+      await _settleControllerCompletion(completion, commit, field: 'formulas');
+    });
+    return completion.future;
+  }
+
+  void _reportStateInputError(String message, String field) {
+    _boundController?.reportError(
+      MathCanvasError(
+        MathCanvasErrorCategory.invalidInput,
+        message,
+        field: field,
+      ),
+    );
+    if (_boundController != null) {
+      _notifyControllerError(message);
+    } else {
+      widget.onError?.call(message);
+    }
+  }
+
+  void _notifyControllerError(String message) {
+    try {
+      widget.onError?.call(message);
+    } catch (_) {
+      // User error reporting must not strand a controller operation.
+    }
+  }
+
+  void _notifyReplayedCoordinates(MathCanvasController controller) {
+    if (!mounted || !identical(_boundController, controller)) return;
+    try {
+      _notifyCoordinateUpdate();
+    } catch (error, stack) {
+      final failure = MathCanvasError(
+        MathCanvasErrorCategory.callbackFailure,
+        'onCoordinateUpdate callback failed: $error',
+        field: 'onCoordinateUpdate',
+      );
+      controller.reportError(failure);
+      _notifyControllerError(failure.message);
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'visual_math',
+        ),
+      );
+    }
+  }
+
+  Future<bool> _replayControllerFormulas(
+    MathCanvasController controller,
+    Future<void> Function() replay,
+  ) async {
+    try {
+      await replay();
+      return true;
+    } catch (error, stack) {
+      final failure = MathCanvasError(
+        MathCanvasErrorCategory.renderFailure,
+        'Unable to replay controller formulas: $error',
+        field: 'formulas',
+      );
+      controller.reportError(failure);
+      _notifyControllerError(failure.message);
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'visual_math',
+        ),
+      );
+      return false;
+    }
+  }
+
+  Future<void> _settleControllerCompletion(
+    Completer<MathCanvasResult<void>> completion,
+    Future<MathCanvasResult<void>> Function() operation, {
+    required String field,
+  }) async {
+    try {
+      completion.complete(await operation());
+    } catch (error) {
+      completion.complete(
+        MathCanvasResult.failure(
+          MathCanvasError(
+            MathCanvasErrorCategory.renderFailure,
+            'Controller operation failed: $error',
+            field: field,
+          ),
+        ),
+      );
+    }
+  }
+
+  void _notifyCoordinateUpdate() {
+    final callback = widget.onCoordinateUpdate;
+    if (callback == null) return;
+    _coordinateCallbackDepth++;
+    try {
+      callback(_coordinateSnapshot());
+    } finally {
+      _coordinateCallbackDepth--;
+    }
+  }
+
+  void _scheduleControllerAttachRetry(
+    MathCanvasController controller, {
+    bool validateInitialExpression = false,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !identical(widget.controller, controller)) return;
+      if (_boundController != null || controller.isDisposed) {
+        _controllerAttachRetryPending = false;
+        return;
+      }
+      final error = _attachController(controller);
+      if (error != null) {
+        _controllerAttachRetryPending = false;
+        controller.reportError(error);
+        widget.onError?.call(error.message);
+        return;
+      }
+      _boundController = controller;
+      var replayedFormulas = false;
+      final hadFormulaContent =
+          _formulaEntries.isNotEmpty || _formulaCurves.isNotEmpty;
+      final beforeViewport = _formulaStateVersion;
+      final savedViewport = controller.viewport;
+      if (savedViewport == null || !controller.hasViewportToAdopt) {
+        controller.recordViewport(
+          requestedViewport,
+          visibleBounds,
+          notify: false,
+          invalidatePending: false,
+        );
+      } else {
+        _hasControllerViewportToAdopt = true;
+        _controllerViewportReplayWillRenderFormulas =
+            controller.hasFormulas || controller.expression != null;
+        controller.requireViewportAdoption();
+        final result = await controller.setViewport(
+          savedViewport.requestedXMin,
+          savedViewport.requestedYMin,
+          savedViewport.requestedXMax,
+          savedViewport.requestedYMax,
+        );
+        if (!mounted || !identical(_boundController, controller)) return;
+        if (result.isSuccess) {
+          _hasControllerViewportToAdopt = false;
+        } else {
+          _recordActualViewport(controller);
+        }
+      }
+      await controller.waitForPendingWrites();
+      if (!mounted || !identical(_boundController, controller)) return;
+      if (_formulaStateVersion != beforeViewport) {
+        _controllerAttachRetryPending = false;
+        await _completeInitialSetup();
+        return;
+      }
+      if (!controller.hasFormulas) {
+        final expressionToSeed = _expressionForController();
+        final seedError =
+            _formulaEntries.isNotEmpty &&
+                _formulaEntries.every((formula) => formula.isValid)
+            ? controller.seedFormulas(
+                _formulaEntries,
+                canSkipEqualWrite: _canSkipEqualControllerWrite,
+              )
+            : controller.seedExpression(
+                expressionToSeed,
+                canSkipEqualWrite: _canSkipEqualControllerWrite,
+              );
+        if (seedError != null) {
+          _controllerInitialError = true;
+          controller.reportError(seedError);
+          _notifyControllerError(seedError.message);
+          _controllerAttachRetryPending = false;
+          await _completeInitialSetup();
+          return;
+        }
+        if (controller.hasFormulas) {
+          replayedFormulas = await _replayControllerFormulas(
+            controller,
+            () => setFormulas(
+              controller.formulas,
+              updateController: false,
+              notifyCoordinateUpdate: false,
+            ),
+          );
+        } else if (controller.expression != null) {
+          replayedFormulas = await _replayControllerFormulas(
+            controller,
+            () => setExpression(
+              controller.expression!,
+              null,
+              notifyCoordinateUpdate: false,
+            ),
+          );
+        }
+      } else {
+        if (validateInitialExpression &&
+            _initialExpression != null &&
+            controller.expression != _initialExpression) {
+          final formulaStateVersion = _formulaStateVersion;
+          const conflict = MathCanvasError(
+            MathCanvasErrorCategory.invalidInput,
+            'initialExpression conflicts with the controller expression.',
+            field: 'initialExpression',
+          );
+          controller.reportError(conflict);
+          _notifyControllerError(conflict.message);
+          if (_formulaStateVersion != formulaStateVersion) {
+            _controllerAttachRetryPending = false;
+            await _completeInitialSetup();
+            return;
+          }
+        }
+        if (controller.hasFormulas) {
+          replayedFormulas = await _replayControllerFormulas(
+            controller,
+            () => setFormulas(
+              controller.formulas,
+              updateController: false,
+              notifyCoordinateUpdate: false,
+            ),
+          );
+        } else if (controller.expression != null ||
+            _formulaEntries.isNotEmpty) {
+          replayedFormulas = await _replayControllerFormulas(
+            controller,
+            () => setExpression(
+              controller.expression ?? '',
+              null,
+              notifyCoordinateUpdate: false,
+            ),
+          );
+        } else {
+          controller.markExpressionRendered(
+            null,
+            canSkipEqualWrite: _canSkipEqualControllerWrite,
+          );
+          controller.markCanvasAdopted();
+        }
+      }
+      await controller.waitForPendingWrites();
+      if (!mounted || !identical(_boundController, controller)) return;
+      final versionBeforePublish = _formulaStateVersion;
+      controller.publishInitialization(controller.expression);
+      _controllerAttachRetryPending = false;
+      if (replayedFormulas &&
+          versionBeforePublish == _formulaStateVersion &&
+          (controller.formulas.isNotEmpty || hadFormulaContent)) {
+        _notifyReplayedCoordinates(controller);
+      }
+      await _completeInitialSetup();
+    });
+  }
+
+  @override
+  void didUpdateWidget(MathCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach(this);
+      _boundController = null;
+      final controller = widget.controller;
+      if (controller != null) {
+        final error = _attachController(controller);
+        if (error != null) {
+          if (error.category == MathCanvasErrorCategory.alreadyAttached) {
+            _scheduleControllerAttachRetry(controller);
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && identical(widget.controller, controller)) {
+                controller.reportError(error);
+                widget.onError?.call(error.message);
+              }
+            });
+          }
+        } else {
+          _boundController = controller;
+          final savedViewport = controller.viewport;
+          if (savedViewport == null || !controller.hasViewportToAdopt) {
+            controller.recordViewport(
+              requestedViewport,
+              visibleBounds,
+              notify: false,
+              invalidatePending: false,
+            );
+          } else {
+            _hasControllerViewportToAdopt = true;
+            controller.requireViewportAdoption();
+          }
+          final currentExpression = _expressionForController();
+          final hadExpression =
+              controller.hasFormulas || controller.hasExpression;
+          var shouldReplayFormulas = hadExpression;
+          final attachFormulaGeneration = controller.formulaRequestGeneration;
+          final attachViewportGeneration = controller.viewportRequestGeneration;
+          if (!hadExpression) {
+            final seedError =
+                _formulaEntries.isNotEmpty &&
+                    _formulaEntries.every((formula) => formula.isValid)
+                ? controller.seedFormulas(
+                    _formulaEntries,
+                    canSkipEqualWrite: _canSkipEqualControllerWrite,
+                  )
+                : controller.seedExpression(
+                    currentExpression,
+                    canSkipEqualWrite: _canSkipEqualControllerWrite,
+                  );
+            if (seedError == null) {
+              controller.publishInitialization(controller.expression);
+              shouldReplayFormulas =
+                  controller.hasFormulas && controller.formulas.isNotEmpty;
+            } else {
+              _controllerInitialError = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && identical(_boundController, controller)) {
+                  controller.reportError(seedError);
+                  widget.onError?.call(seedError.message);
+                }
+              });
+            }
+          }
+          final needsViewportReplay = _hasControllerViewportToAdopt;
+          _controllerViewportReplayWillRenderFormulas = shouldReplayFormulas;
+          if (shouldReplayFormulas || _hasControllerViewportToAdopt) {
+            if (shouldReplayFormulas) controller.requireCanvasAdoption();
+            WidgetsBinding.instance.addPostFrameCallback((_) async {
+              if (mounted &&
+                  identical(_boundController, controller) &&
+                  !controller.isDisposed) {
+                final viewport = controller.viewport;
+                if (viewport != null &&
+                    (needsViewportReplay ||
+                        controller.viewportRequestGeneration !=
+                            attachViewportGeneration)) {
+                  final replaying =
+                      controller.viewportRequestGeneration ==
+                      attachViewportGeneration;
+                  var result = replaying
+                      ? await controller.setViewport(
+                          viewport.requestedXMin,
+                          viewport.requestedYMin,
+                          viewport.requestedXMax,
+                          viewport.requestedYMax,
+                        )
+                      : await controller.waitForPendingViewportWrites();
+                  if (!mounted || !identical(_boundController, controller)) {
+                    return;
+                  }
+                  if (needsViewportReplay &&
+                      !replaying &&
+                      result?.isSuccess == false &&
+                      controller.viewport?.requestedXMin ==
+                          viewport.requestedXMin &&
+                      controller.viewport?.requestedYMin ==
+                          viewport.requestedYMin &&
+                      controller.viewport?.requestedXMax ==
+                          viewport.requestedXMax &&
+                      controller.viewport?.requestedYMax ==
+                          viewport.requestedYMax) {
+                    controller.requireViewportAdoption();
+                    result = await controller.setViewport(
+                      viewport.requestedXMin,
+                      viewport.requestedYMin,
+                      viewport.requestedXMax,
+                      viewport.requestedYMax,
+                    );
+                    if (!mounted || !identical(_boundController, controller)) {
+                      return;
+                    }
+                  }
+                  if (result?.isSuccess == true) {
+                    _hasControllerViewportToAdopt = false;
+                  } else if (result?.isSuccess == false) {
+                    _recordActualViewport(controller);
+                  } else {
+                    _hasControllerViewportToAdopt = false;
+                  }
+                }
+                if (!shouldReplayFormulas ||
+                    controller.formulaRequestGeneration !=
+                        attachFormulaGeneration) {
+                  return;
+                }
+                if (controller.hasFormulas) {
+                  final hadFormulaContent =
+                      _formulaEntries.isNotEmpty || _formulaCurves.isNotEmpty;
+                  final replayed = await _replayControllerFormulas(
+                    controller,
+                    () => setFormulas(
+                      controller.formulas,
+                      updateController: false,
+                      notifyCoordinateUpdate: false,
+                    ),
+                  );
+                  if (!mounted ||
+                      !identical(_boundController, controller) ||
+                      controller.formulaRequestGeneration !=
+                          attachFormulaGeneration) {
+                    return;
+                  }
+                  if (!replayed) return;
+                  controller.markExpressionRendered(
+                    controller.expression,
+                    canSkipEqualWrite:
+                        controller.formulas.length == 1 &&
+                        controller.formulas.single.visible &&
+                        controller.formulas.single.isValid,
+                  );
+                  controller.markCanvasAdopted();
+                  if (controller.formulas.isNotEmpty || hadFormulaContent) {
+                    _notifyReplayedCoordinates(controller);
+                  }
+                } else if (controller.expression != null ||
+                    _formulaEntries.isNotEmpty) {
+                  final replayed = await _replayControllerFormulas(
+                    controller,
+                    () => setExpression(
+                      controller.expression ?? '',
+                      null,
+                      notifyCoordinateUpdate: false,
+                    ),
+                  );
+                  if (mounted &&
+                      identical(_boundController, controller) &&
+                      controller.formulaRequestGeneration ==
+                          attachFormulaGeneration &&
+                      replayed) {
+                    controller.markExpressionRendered(
+                      controller.expression,
+                      canSkipEqualWrite: _canSkipEqualControllerWrite,
+                    );
+                    controller.markCanvasAdopted();
+                    _notifyReplayedCoordinates(controller);
+                  }
+                } else {
+                  controller.markExpressionRendered(
+                    null,
+                    canSkipEqualWrite: _canSkipEqualControllerWrite,
+                  );
+                  controller.markCanvasAdopted();
+                }
+              }
+            });
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _boundController?.detach(this);
+    super.dispose();
   }
 
   // ==================================================================
@@ -208,9 +1212,85 @@ class MathCanvasState extends State<MathCanvas> {
   // ==================================================================
 
   /// Set all formulas to plot (replaces any existing formulas).
-  Future<void> setFormulas(List<FormulaEntry> newFormulas) async {
-    final formulas = _withStableFormulaIdentities(newFormulas);
+  Future<void> setFormulas(
+    List<FormulaEntry> newFormulas, {
+    bool updateController = true,
+    bool notifyCoordinateUpdate = true,
+  }) async {
+    final validated = <FormulaEntry>[];
+    for (var index = 0; index < newFormulas.length; index++) {
+      final formula = newFormulas[index];
+      if (formula.rawExpression.trim().isEmpty) {
+        _reportStateInputError(
+          'Expression is empty.',
+          'formulas[$index].expression',
+        );
+        return;
+      }
+      final providedParameters = <String, double>{
+        ...?formula.parsed?.parameterValues,
+        ...formula.parameterValues,
+      };
+      if ((formula.parsed?.parameterValues.values.any(
+                (value) => !value.isFinite,
+              ) ??
+              false) ||
+          providedParameters.values.any((value) => !value.isFinite)) {
+        _reportStateInputError(
+          'Parameter values must be finite.',
+          'formulas[$index].parameters',
+        );
+        return;
+      }
+      final retainedParameters = <String, double>{
+        ...?formula.parsed?.explicitParameterValues,
+        ...formula.parameterValues,
+      };
+      final effectiveParameters = <String, double>{
+        ...?formula.parsed?.parameterValues,
+        ...formula.parameterValues,
+      };
+      final parsed =
+          MathExpression.fromInput(
+            formula.rawExpression,
+            parameterValues: effectiveParameters,
+          ).withParameters(
+            effectiveParameters,
+            explicitParameterValues: retainedParameters,
+          );
+      if (!parsed.isValid) {
+        _reportStateInputError(
+          parsed.parseError ?? 'Expression is invalid.',
+          'formulas[$index].expression',
+        );
+        return;
+      }
+      validated.add(
+        formula
+            .copyWith(
+              parsed: parsed.immutableCopy(),
+              hiddenPlot3D: formula.hiddenPlot3D?.immutableCopy(),
+              parameterValues: Map.unmodifiable(retainedParameters),
+            )
+            .resolveDomainBounds(),
+      );
+    }
+    if (_boundController != null) {
+      for (var i = 0; i < validated.length; i++) {
+        if (validated[i].hasInvalidDomain) {
+          _reportStateInputError(
+            'Invalid domain endpoint.',
+            'formulas[$i].domain',
+          );
+          return;
+        }
+      }
+    }
+    final formulas = _withStableFormulaIdentities(validated);
     setState(() {
+      _formulaEntries
+        ..clear()
+        ..addAll(formulas);
       _initializeNewFormulaSettings(formulas);
       _formulaCurves
         ..clear()
@@ -223,10 +1303,21 @@ class MathCanvasState extends State<MathCanvas> {
         );
       _characteristicPoints = _findCharacteristicPoints();
     });
-    final allPoints = _formulaCurves
-        .expand((fc) => fc.polylines.expand((pl) => pl))
-        .toList();
-    widget.onCoordinateUpdate?.call(allPoints);
+    _formulaStateVersion++;
+    final adoptedRevision = updateController
+        ? _boundController?.adoptFormulas(
+            formulas,
+            canSkipEqualWrite: _canSkipEqualControllerWrite,
+            deferNotification: true,
+          )
+        : null;
+    try {
+      if (notifyCoordinateUpdate) {
+        _notifyCoordinateUpdate();
+      }
+    } finally {
+      _boundController?.publishAdoptedExpression(adoptedRevision);
+    }
   }
 
   List<FormulaEntry> _withStableFormulaIdentities(List<FormulaEntry> formulas) {
@@ -234,7 +1325,12 @@ class MathCanvasState extends State<MathCanvas> {
     final identified = <FormulaEntry>[];
     for (final formula in formulas) {
       if (formula.identity != null) {
-        identified.add(formula);
+        identified.add(
+          formula.copyWith(
+            parsed: formula.parsed?.immutableCopy(),
+            parameterValues: Map.unmodifiable(formula.parameterValues),
+          ),
+        );
         continue;
       }
       final signature = '${formula.rawExpression}:${formula.color.toARGB32()}';
@@ -244,10 +1340,36 @@ class MathCanvasState extends State<MathCanvas> {
         ifAbsent: () => 0,
       );
       identified.add(
-        formula.copyWith(identity: 'anonymous-formula:$signature:$occurrence'),
+        formula.copyWith(
+          identity: 'anonymous-formula:$signature:$occurrence',
+          parsed: formula.parsed?.immutableCopy(),
+          parameterValues: Map.unmodifiable(formula.parameterValues),
+        ),
       );
     }
     return identified;
+  }
+
+  String? _expressionForController() {
+    if (_formulaStateVersion == 0 && !_initialSetupCompleted) {
+      return _initialExpression;
+    }
+    return _formulaEntries.length == 1
+        ? (_formulaEntries.single.isValid
+              ? _formulaEntries.single.rawExpression
+              : null)
+        : null;
+  }
+
+  bool get _canSkipEqualControllerWrite {
+    if (_formulaStateVersion == 0 && !_initialSetupCompleted) {
+      return _initialExpression == null ||
+          MathExpression.fromInput(_initialExpression!).isValid;
+    }
+    if (_formulaEntries.isEmpty) return true;
+    return _formulaEntries.length == 1 &&
+        _formulaEntries.single.visible &&
+        _formulaEntries.single.isValid;
   }
 
   void _initializeNewFormulaSettings(Iterable<FormulaEntry> formulas) {
@@ -265,10 +1387,15 @@ class MathCanvasState extends State<MathCanvas> {
   /// Backward-compat: set a single expression.
   Future<void> setExpression(
     String expression,
-    Map<String, double>? parameters,
-  ) async {
+    Map<String, double>? parameters, {
+    bool notifyCoordinateUpdate = true,
+  }) async {
     if (expression.isEmpty) {
-      await setFormulas([]);
+      await setFormulas([], notifyCoordinateUpdate: notifyCoordinateUpdate);
+      return;
+    }
+    if (parameters?.values.any((value) => !value.isFinite) == true) {
+      _reportStateInputError('Parameter values must be finite.', 'parameters');
       return;
     }
     final parsed = MathExpression.fromInput(
@@ -276,7 +1403,7 @@ class MathCanvasState extends State<MathCanvas> {
       parameterValues: parameters ?? {},
     );
     if (!parsed.isValid) {
-      widget.onError?.call(parsed.parseError ?? '表达式错误');
+      _reportStateInputError(parsed.parseError ?? '表达式错误', 'expression');
       return;
     }
     final formula = FormulaEntry(
@@ -286,11 +1413,72 @@ class MathCanvasState extends State<MathCanvas> {
       autoColor: true,
       parameterValues: parameters ?? {},
     );
-    await setFormulas([formula]);
+    await setFormulas([
+      formula,
+    ], notifyCoordinateUpdate: notifyCoordinateUpdate);
   }
 
+  /// Update one or more parameter values on the current formulas.
+  /// Invalid values leave the previously rendered formulas intact.
+  Future<void> setParameters(Map<String, double> parameters) async {
+    if (parameters.values.any((value) => !value.isFinite)) {
+      _reportStateInputError('Parameter values must be finite.', 'parameters');
+      return;
+    }
+    final controller = _boundController;
+    if (controller != null &&
+        !controller.isDisposed &&
+        (controller.hasFormulas || _formulaEntries.isEmpty)) {
+      await controller.setParameters(parameters);
+      return;
+    }
+    final updated = <FormulaEntry>[];
+    for (final formula in _formulaEntries) {
+      final parsed = formula.parsed;
+      if (parsed == null) {
+        updated.add(formula);
+        continue;
+      }
+      final values = <String, double>{
+        ..._currentParameterValues(formula),
+        ...parameters,
+      };
+      updated.add(
+        formula.copyWith(
+          parsed: parsed.withParameters(
+            values,
+            explicitParameterValues: {
+              ...parsed.explicitParameterValues,
+              ...formula.parameterValues,
+              ...parameters,
+            },
+          ),
+          parameterValues: {...formula.parameterValues, ...parameters},
+        ),
+      );
+    }
+    for (var i = 0; i < updated.length; i++) {
+      if (updated[i].resolveDomainBounds().hasInvalidDomain) {
+        _reportStateInputError(
+          'Invalid domain endpoint.',
+          'formulas[$i].domain',
+        );
+        return;
+      }
+    }
+    await setFormulas(updated);
+  }
+
+  /// Update one parameter on every current formula that uses it.
+  Future<void> setParameter(String name, double value) =>
+      setParameters({name: value});
+
   /// Reset the viewport to the default bounds.
-  Future<void> resetView() async {
+  Future<void> resetView() => _resetView(controllerOperation: false);
+
+  Future<void> _resetView({required bool controllerOperation}) async {
+    _requestedViewportOverride = null;
+    _boundController?.markViewportForAdoption();
     setState(() {
       _xMin = -10;
       _yMin = -10;
@@ -304,8 +1492,50 @@ class MathCanvasState extends State<MathCanvas> {
       }
       _characteristicPoints = _findCharacteristicPoints();
     });
-    widget.onCoordinateUpdate?.call(curvePoints);
-    _notifyViewportChange();
+    _notifyCommittedViewportCallbacks(
+      notifyCoordinateUpdate:
+          !controllerOperation ||
+          !_hasControllerViewportToAdopt ||
+          _viewportFormulaReplayVersion != _formulaStateVersion,
+      controllerOperation: controllerOperation,
+    );
+  }
+
+  void _notifyCommittedViewportCallbacks({
+    required bool notifyCoordinateUpdate,
+    bool controllerOperation = false,
+  }) {
+    void deliver(String callbackField, VoidCallback callback) {
+      try {
+        callback();
+      } catch (error, stack) {
+        if (!controllerOperation) rethrow;
+        final failure = MathCanvasError(
+          MathCanvasErrorCategory.callbackFailure,
+          '$callbackField callback failed: $error',
+          field: callbackField,
+        );
+        _boundController?.reportError(failure);
+        _notifyControllerError(failure.message);
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'visual_math',
+          ),
+        );
+      }
+    }
+
+    try {
+      deliver(
+        'onViewportChange',
+        () => _notifyViewportChange(controllerOperation: controllerOperation),
+      );
+    } finally {
+      if (notifyCoordinateUpdate && mounted)
+        deliver('onCoordinateUpdate', _notifyCoordinateUpdate);
+    }
   }
 
   /// Fit the plotted formulas into the current canvas.
@@ -395,6 +1625,7 @@ class MathCanvasState extends State<MathCanvas> {
       fittedYMax = centerY + fittedYRange / 2;
     }
     setState(() {
+      _requestedViewportOverride = null;
       _xMin = fittedXMin;
       _yMin = fittedYMin;
       _xMax = fittedXMax;
@@ -404,8 +1635,12 @@ class MathCanvasState extends State<MathCanvas> {
         ..addAll(fittedCurves);
       _resampleAll();
     });
-    widget.onCoordinateUpdate?.call(curvePoints);
-    _notifyViewportChange();
+    _recordControllerViewport(MathCanvasChangeSource.user);
+    _notifyCoordinateUpdate();
+    _notifyViewportChange(
+      source: MathCanvasChangeSource.user,
+      recordController: false,
+    );
   }
 
   /// Zoom toward the canvas center by one toolbar step.
@@ -424,8 +1659,12 @@ class MathCanvasState extends State<MathCanvas> {
     final point = focalPoint ?? Offset(_canvasWidth / 2, _canvasHeight / 2);
     if (!_applyZoom(factor, point, point)) return;
     setState(_resampleAll);
-    widget.onCoordinateUpdate?.call(curvePoints);
-    _notifyViewportChange();
+    _recordControllerViewport(MathCanvasChangeSource.user);
+    _notifyCoordinateUpdate();
+    _notifyViewportChange(
+      source: MathCanvasChangeSource.user,
+      recordController: false,
+    );
   }
 
   // Keep enough precision in both axes for later zoom-out operations to
@@ -483,6 +1722,7 @@ class MathCanvasState extends State<MathCanvas> {
     _xMax = xMax;
     _yMin = yMin;
     _yMax = yMax;
+    _requestedViewportOverride = null;
     return true;
   }
 
@@ -495,8 +1735,28 @@ class MathCanvasState extends State<MathCanvas> {
     double xMin,
     double yMin,
     double xMax,
-    double yMax,
-  ) async {
+    double yMax, {
+    bool notifyCoordinateUpdate = true,
+  }) async {
+    await _setViewport(
+      xMin,
+      yMin,
+      xMax,
+      yMax,
+      notifyCoordinateUpdate: notifyCoordinateUpdate,
+      controllerOperation: false,
+    );
+  }
+
+  Future<bool> _setViewport(
+    double xMin,
+    double yMin,
+    double xMax,
+    double yMax, {
+    required bool controllerOperation,
+    bool notifyCoordinateUpdate = true,
+  }) async {
+    final requestedBounds = (xMin, yMin, xMax, yMax);
     if (!xMin.isFinite ||
         !yMin.isFinite ||
         !xMax.isFinite ||
@@ -505,13 +1765,31 @@ class MathCanvasState extends State<MathCanvas> {
         yMax <= yMin ||
         !(xMax - xMin).isFinite ||
         !(yMax - yMin).isFinite) {
-      return;
+      _reportStateInputError(
+        'Viewport bounds must be finite with positive spans.',
+        'viewport',
+      );
+      return false;
     }
     if (_hasCanvasDimensions && _canvasWidth > 0 && _canvasHeight > 0) {
       final aspect = _canvasWidth / _canvasHeight;
+      final xRange = xMax - xMin;
       final yCenter = yMin + (yMax - yMin) / 2;
-      final yRange = (xMax - xMin) / aspect;
-      if (yCenter - yRange / 2 >= yCenter + yRange / 2) {
+      var yRange = xRange / aspect;
+      if (!aspect.isFinite ||
+          aspect <= 0 ||
+          !yCenter.isFinite ||
+          !yRange.isFinite ||
+          yRange <= 0) {
+        _reportStateInputError(
+          'Viewport bounds exceed the supported range.',
+          'viewport',
+        );
+        return false;
+      }
+      var adjustedYMin = yCenter - yRange / 2;
+      var adjustedYMax = yCenter + yRange / 2;
+      if (adjustedYMin >= adjustedYMax) {
         // Expand the horizontal range when the requested vertical center
         // cannot represent an aspect-corrected span at the requested scale.
         final minimumRange = dart_math.max(
@@ -527,12 +1805,32 @@ class MathCanvasState extends State<MathCanvas> {
             !adjustedMax.isFinite ||
             adjustedMax <= adjustedMin ||
             !(adjustedMax - adjustedMin).isFinite) {
-          return;
+          _reportStateInputError(
+            'Viewport bounds exceed the supported range.',
+            'viewport',
+          );
+          return false;
         }
         xMin = adjustedMin;
         xMax = adjustedMax;
+        yRange = (xMax - xMin) / aspect;
+        adjustedYMin = yCenter - yRange / 2;
+        adjustedYMax = yCenter + yRange / 2;
+      }
+      if (!yRange.isFinite ||
+          yRange <= 0 ||
+          !adjustedYMin.isFinite ||
+          !adjustedYMax.isFinite ||
+          adjustedYMax <= adjustedYMin ||
+          !(adjustedYMax - adjustedYMin).isFinite) {
+        _reportStateInputError(
+          'Viewport bounds exceed the supported range.',
+          'viewport',
+        );
+        return false;
       }
     }
+    _boundController?.markViewportForAdoption();
     setState(() {
       _xMin = xMin;
       _yMin = yMin;
@@ -546,8 +1844,12 @@ class MathCanvasState extends State<MathCanvas> {
       }
       _characteristicPoints = _findCharacteristicPoints();
     });
-    widget.onCoordinateUpdate?.call(curvePoints);
-    _notifyViewportChange();
+    _requestedViewportOverride = requestedBounds;
+    _notifyCommittedViewportCallbacks(
+      notifyCoordinateUpdate: notifyCoordinateUpdate,
+      controllerOperation: controllerOperation,
+    );
+    return true;
   }
 
   /// Vertical center in math coordinates, independent of canvas dimensions.
@@ -559,9 +1861,56 @@ class MathCanvasState extends State<MathCanvas> {
     return (_xMin, yMin, _xMax, yMax);
   }
 
-  void _notifyViewportChange() {
+  /// Requested bounds before aspect-ratio adjustment of the visible y range.
+  (double xMin, double yMin, double xMax, double yMax) get requestedViewport =>
+      _requestedViewportOverride ?? (_xMin, _yMin, _xMax, _yMax);
+
+  void _recordActualViewport(MathCanvasController controller) {
+    controller.recordViewport(
+      requestedViewport,
+      visibleBounds,
+      notify: false,
+      invalidatePending: false,
+    );
+    controller.markViewportAdopted();
+    _hasControllerViewportToAdopt = false;
+  }
+
+  (double, double, double, double)? _lastViewportCallback;
+  void _notifyViewportChange({
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+    bool notifyController = true,
+    bool controllerOperation = false,
+    bool recordController = true,
+  }) {
     final (xMin, yMin, xMax, yMax) = viewport;
+    if (recordController) {
+      _recordControllerViewport(
+        source,
+        notify: notifyController,
+        invalidatePending: notifyController && !controllerOperation,
+      );
+    }
+    if (!mounted || viewport != (xMin, yMin, xMax, yMax)) return;
+    if (!notifyController && _lastViewportCallback == viewport) return;
+    _lastViewportCallback = viewport;
     widget.onViewportChange?.call(xMin, yMin, xMax, yMax);
+  }
+
+  void _recordControllerViewport(
+    MathCanvasChangeSource source, {
+    bool notify = true,
+    bool invalidatePending = true,
+  }) {
+    if (invalidatePending || source == MathCanvasChangeSource.host && notify)
+      _gestureViewportPending = false;
+    _boundController?.recordViewport(
+      requestedViewport,
+      visibleBounds,
+      source: source,
+      notify: notify,
+      invalidatePending: invalidatePending,
+    );
   }
 
   /// Get visible graph bounds, including the aspect-ratio-adjusted y range.
@@ -571,14 +1920,24 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   /// Get all current curve points (from all formulas).
-  List<Map<String, double>> get curvePoints =>
-      _formulaCurves.expand((fc) => fc.polylines.expand((pl) => pl)).toList();
+  List<Map<String, double>> get curvePoints => List.unmodifiable(
+    _formulaCurves
+        .expand((fc) => fc.polylines.expand((pl) => pl))
+        .map((point) => Map<String, double>.unmodifiable(point)),
+  );
+
+  List<Map<String, double>> _coordinateSnapshot() => [
+    for (final point in curvePoints) Map<String, double>.of(point),
+  ];
 
   /// Get the sampled line segments for each formula.
-  List<List<Map<String, double>>> get curveSegments => [
+  List<List<Map<String, double>>> get curveSegments => List.unmodifiable([
     for (final formula in _formulaCurves)
-      for (final segment in formula.polylines) segment,
-  ];
+      for (final segment in formula.polylines)
+        List<Map<String, double>>.unmodifiable(
+          segment.map((point) => Map<String, double>.unmodifiable(point)),
+        ),
+  ]);
 
   // ==================================================================
   // Build helpers for painter
@@ -1005,10 +2364,12 @@ class MathCanvasState extends State<MathCanvas> {
 
   void _onScaleStart(ScaleStartDetails details) {
     _lastFocalPoint = details.localFocalPoint;
+    _gestureViewportPending = false;
     _lastScale = 1.0;
   }
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
+    final beforeGesture = viewport;
     final focalPoint = details.localFocalPoint;
     final scale = details.scale;
     var nextFocalPoint = focalPoint;
@@ -1080,6 +2441,7 @@ class MathCanvasState extends State<MathCanvas> {
         );
       }
       setState(() {
+        _requestedViewportOverride = null;
         _xMin = xMin;
         _xMax = xMax;
         _yMin = yMin;
@@ -1106,6 +2468,10 @@ class MathCanvasState extends State<MathCanvas> {
       );
     }
 
+    if (beforeGesture != viewport) {
+      _recordControllerViewport(MathCanvasChangeSource.user, notify: false);
+      _gestureViewportPending = true;
+    }
     _lastFocalPoint = nextFocalPoint;
     _lastScale = scale;
   }
@@ -1117,9 +2483,13 @@ class MathCanvasState extends State<MathCanvas> {
     setState(() {
       _resampleAll();
     });
-    final allPoints = curvePoints;
-    widget.onCoordinateUpdate?.call(allPoints);
-    _notifyViewportChange();
+    if (_gestureViewportPending)
+      _recordControllerViewport(MathCanvasChangeSource.user);
+    _notifyCoordinateUpdate();
+    _notifyViewportChange(
+      source: MathCanvasChangeSource.user,
+      recordController: false,
+    );
   }
 
   /// Resample all formulas at the current viewport (updates _formulaCurves).
@@ -1722,11 +3092,15 @@ class MathCanvasState extends State<MathCanvas> {
       '${formula.rawExpression}:${formula.color.toARGB32()}';
 
   bool _includesDomainX(FormulaEntry formula, double x) {
-    if (!formula.includeDomainMin &&
+    if (!(formula.domainStartExpression?.trim().isNotEmpty == true
+            ? formula.includeDomainStart
+            : formula.includeDomainMin) &&
         formula.domainMin != null &&
         x <= formula.domainMin!)
       return false;
-    if (!formula.includeDomainMax &&
+    if (!(formula.domainEndExpression?.trim().isNotEmpty == true
+            ? formula.includeDomainEnd
+            : formula.includeDomainMax) &&
         formula.domainMax != null &&
         x >= formula.domainMax!)
       return false;
@@ -1892,7 +3266,6 @@ class MathCanvasState extends State<MathCanvas> {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
-        final previousViewport = viewport;
         final dimensionsChanged =
             !_hasCanvasDimensions ||
             width != _canvasWidth ||
@@ -1923,15 +3296,17 @@ class MathCanvasState extends State<MathCanvas> {
             }
           }
         }
-        if (dimensionsChanged && viewport != previousViewport) {
+        if (dimensionsChanged) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _notifyViewportChange();
+            if (mounted && !_hasControllerViewportToAdopt) {
+              _notifyViewportChange(notifyController: false);
+            }
           });
         }
         if (dimensionsChanged && _formulaCurves.isNotEmpty) {
           _resampleAll();
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) widget.onCoordinateUpdate?.call(curvePoints);
+            if (mounted) _notifyCoordinateUpdate();
           });
         }
 
