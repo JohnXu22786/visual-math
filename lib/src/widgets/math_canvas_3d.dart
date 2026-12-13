@@ -332,6 +332,7 @@ class MathCanvas3D extends StatefulWidget {
   final On3DViewportChange? onViewportChange;
   final On3DObjectCreated? onObjectCreated;
   final On3DSceneChange? onSceneChanged;
+  final VoidCallback? onObjectVisibilityToggled;
 
   /// Called with the current scene after a user interaction or scene update.
   final ValueChanged<List<Object3D>>? onSceneUpdated;
@@ -361,6 +362,7 @@ class MathCanvas3D extends StatefulWidget {
     this.onViewportChange,
     this.onObjectCreated,
     this.onSceneChanged,
+    this.onObjectVisibilityToggled,
     this.onSceneUpdated,
     this.onSelectionChanged,
     this.onToolInstruction,
@@ -3432,6 +3434,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           );
           _objectsVersion++;
         });
+        beforeSceneCallbacks = widget.onObjectVisibilityToggled;
         sceneChanged = true;
       case ConstructionTool.volume:
         final volume = _objectVolume(_objects[index]);
@@ -7971,9 +7974,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _canvasHeight = constraints.maxHeight;
         // Leave the middle of a very short canvas free for orbit gestures.
         final horizontalControls = constraints.maxHeight < 200;
+        // Selection panels reserve space for a single column of controls.
+        final hasSelectionPanel =
+            selectedPoint != null ||
+            (_currentTool == ConstructionTool.move && selectedObject != null);
         final zoomInMenu =
             constraints.maxHeight < 104 ||
-            (horizontalControls && constraints.maxWidth < 152);
+            (horizontalControls &&
+                (constraints.maxWidth < 152 || hasSelectionPanel));
 
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures

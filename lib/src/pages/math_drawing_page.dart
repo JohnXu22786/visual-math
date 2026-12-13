@@ -94,6 +94,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   // 3D construction state
   ConstructionTool _current3DTool = ConstructionTool.move;
+  ConstructionTool? _toolBeforeObjectToggle;
   int _polygonSides = 6;
   String _toolInstruction = '';
 
@@ -878,6 +879,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setActiveTool(ConstructionTool tool) {
+    if (tool == ConstructionTool.showHideObject &&
+        _current3DTool != ConstructionTool.showHideObject) {
+      _toolBeforeObjectToggle = _current3DTool;
+    } else if (tool != ConstructionTool.showHideObject) {
+      _toolBeforeObjectToggle = null;
+    }
     setState(() {
       if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
@@ -927,6 +934,14 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _setScene3D(List<Object3D> objects) {
     _canvas3DKey.currentState?.setObjects(objects);
     _publish3DChange();
+  }
+
+  void _handle3DObjectVisibilityToggled() {
+    if (_current3DTool != ConstructionTool.showHideObject) return;
+    // A restored object-action mode has no transient tool to resume.
+    final previous = _toolBeforeObjectToggle ?? ConstructionTool.move;
+    _toolBeforeObjectToggle = null;
+    _setActiveTool(previous);
   }
 
   void _publish3DChange() {
@@ -1046,6 +1061,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     MathDrawingSnapshot snapshot, {
     bool markSaved = false,
   }) {
+    _toolBeforeObjectToggle = null;
     final request = ++_restoreRequest;
     if (_recordingRestoreBaseline) {
       // A superseded restore cannot establish the current drawing as saved.
@@ -2327,6 +2343,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
     widget.controller?.onViewChanged?.call(view);
   }
 
+  KeyEventResult _handle3DWorkspaceKeyEvent(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        _currentView == ViewMode.mode3D &&
+        _current3DTool != ConstructionTool.move) {
+      _setActiveTool(ConstructionTool.move);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   void _setFormulaExpression(int index, String expression) {
     if (index < 0 || index >= _formulas.length) return;
     final formula = _formulas[index];
@@ -2355,6 +2382,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _select3DTool(ConstructionTool tool) {
     if (ToolInfo.all[tool]!.behavior == ToolBehavior.command) {
       _canvas3DKey.currentState?.performToolCommand(tool);
+      if (tool == ConstructionTool.showHideLabels && mounted) setState(() {});
       return;
     }
     _setActiveTool(tool);
@@ -3526,11 +3554,14 @@ class MathDrawingPageState extends State<MathDrawingPage>
               )
             : const SizedBox.shrink();
         final selector = hasViewSelector
-            ? _workspaceRegion(
-                widget.options.viewSelectorBuilder,
-                widget.options.showViewSelector
-                    ? _buildTabBar(cs)
-                    : const SizedBox.shrink(),
+            ? Focus(
+                onKeyEvent: (_, event) => _handle3DWorkspaceKeyEvent(event),
+                child: _workspaceRegion(
+                  widget.options.viewSelectorBuilder,
+                  widget.options.showViewSelector
+                      ? _buildTabBar(cs)
+                      : const SizedBox.shrink(),
+                ),
               )
             : const SizedBox.shrink();
         Widget content;
@@ -4984,13 +5015,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ? null
                   : _currentToolInstruction(),
               instructionIsResolved: true,
-              onToolSelected: (tool) {
-                if (ToolInfo.all[tool]!.behavior == ToolBehavior.command) {
-                  _canvas3DKey.currentState?.performToolCommand(tool);
-                  return;
-                }
-                _setActiveTool(tool);
-              },
+              labelsVisible:
+                  _canvas3DKey.currentState?.showLabels ??
+                  _restoredSnapshot?.showLabels3D ??
+                  true,
+              onToolSelected: _select3DTool,
             )
           : const SizedBox.shrink(),
     );
@@ -5001,100 +5030,129 @@ class MathDrawingPageState extends State<MathDrawingPage>
             (widget.options.threeDToolsBuilder == null &&
                 bounds.maxHeight < 120 &&
                 bounds.maxWidth >= 260);
-        return Flex(
-          direction: sideBySide ? Axis.horizontal : Axis.vertical,
-          children: [
-            if (widget.options.show3DTools ||
-                widget.options.threeDToolsBuilder != null)
-              if (sideBySide)
-                Flexible(
-                  child: SingleChildScrollView(primary: false, child: tools),
-                )
-              else if (widget.options.threeDToolsBuilder != null)
-                tools
-              else
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: bounds.maxHeight * .45,
-                  ),
-                  child: SingleChildScrollView(primary: false, child: tools),
-                ),
-            // 3D canvas
-            Expanded(
-              child: Padding(
-                padding: widget.options.presentation.canvasInset3D,
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: cs.outlineVariant, width: 0.5),
-                    borderRadius: BorderRadius.circular(
-                      MathUiTokens.cornerRadius,
-                    ),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      MathUiTokens.cornerRadius,
-                    ),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: MathCanvas3D(
-                            key: _canvas3DKey,
-                            currentTool: _current3DTool,
-                            polygonSides: _polygonSides,
-                            allowTouchGestures: widget
-                                .options
-                                .presentation
-                                .interactionPolicy
-                                .allowTouchGestures,
-                            allowMouseGestures: widget
-                                .options
-                                .presentation
-                                .interactionPolicy
-                                .allowMouseGestures,
-                            labelResolver:
-                                widget.options.presentation.labels.resolve,
-                            constructionFallbackToEnglish: widget
-                                .options
-                                .presentation
-                                .labels
-                                .fallbackToEnglish,
-                            dialogBuilder:
-                                widget.options.presentation.buildDialog,
-                            errorBuilder:
-                                widget.options.presentation.errorBuilder,
-                            onViewportChange: _publish3DChange,
-                            onSceneChanged: _publish3DChange,
-                            onObjectCreated: (obj) {
-                              widget.controller?.onObjectCreated?.call(obj);
-                              _canvas3DKey.currentState?.setObjects([
-                                ...?_canvas3DKey.currentState?.objects,
-                                obj,
-                              ]);
-                            },
-                            onToolInstruction: (instruction) {
-                              setState(() => _toolInstruction = instruction);
-                            },
-                            onSelectionChanged: (object) => _notifyHost(
-                              () => widget.controller?.onSelectionChanged?.call(
-                                object,
+        return Focus(
+          autofocus:
+              _currentView == ViewMode.mode3D &&
+              (!_mathMode || !widget.options.showFormulaEditor),
+          onKeyEvent: (_, event) => _handle3DWorkspaceKeyEvent(event),
+          child: Builder(
+            builder: (regionContext) => Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => Focus.of(regionContext).requestFocus(),
+              child: Flex(
+                direction: sideBySide ? Axis.horizontal : Axis.vertical,
+                children: [
+                  if (widget.options.show3DTools ||
+                      widget.options.threeDToolsBuilder != null)
+                    if (sideBySide)
+                      Flexible(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: tools,
+                        ),
+                      )
+                    else if (widget.options.threeDToolsBuilder != null)
+                      tools
+                    else
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: bounds.maxHeight * .45,
+                        ),
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: tools,
+                        ),
+                      ),
+                  // 3D canvas
+                  Expanded(
+                    child: Padding(
+                      padding: widget.options.presentation.canvasInset3D,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: cs.outlineVariant,
+                            width: 0.5,
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            MathUiTokens.cornerRadius,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            MathUiTokens.cornerRadius,
+                          ),
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: MathCanvas3D(
+                                  key: _canvas3DKey,
+                                  currentTool: _current3DTool,
+                                  polygonSides: _polygonSides,
+                                  allowTouchGestures: widget
+                                      .options
+                                      .presentation
+                                      .interactionPolicy
+                                      .allowTouchGestures,
+                                  allowMouseGestures: widget
+                                      .options
+                                      .presentation
+                                      .interactionPolicy
+                                      .allowMouseGestures,
+                                  labelResolver: widget
+                                      .options
+                                      .presentation
+                                      .labels
+                                      .resolve,
+                                  constructionFallbackToEnglish: widget
+                                      .options
+                                      .presentation
+                                      .labels
+                                      .fallbackToEnglish,
+                                  dialogBuilder:
+                                      widget.options.presentation.buildDialog,
+                                  errorBuilder:
+                                      widget.options.presentation.errorBuilder,
+                                  onViewportChange: _publish3DChange,
+                                  onSceneChanged: _publish3DChange,
+                                  onObjectVisibilityToggled:
+                                      _handle3DObjectVisibilityToggled,
+                                  onObjectCreated: (obj) {
+                                    widget.controller?.onObjectCreated?.call(
+                                      obj,
+                                    );
+                                    _canvas3DKey.currentState?.setObjects([
+                                      ...?_canvas3DKey.currentState?.objects,
+                                      obj,
+                                    ]);
+                                  },
+                                  onToolInstruction: (instruction) {
+                                    setState(
+                                      () => _toolInstruction = instruction,
+                                    );
+                                  },
+                                  onSelectionChanged: (object) => _notifyHost(
+                                    () => widget.controller?.onSelectionChanged
+                                        ?.call(object),
+                                  ),
+                                  onReady: _syncController,
+                                ),
                               ),
-                            ),
-                            onReady: _syncController,
+                              Positioned.fill(
+                                child: _workspaceRegion(
+                                  widget.options.canvas3DOverlayBuilder,
+                                  const SizedBox.shrink(),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        Positioned.fill(
-                          child: _workspaceRegion(
-                            widget.options.canvas3DOverlayBuilder,
-                            const SizedBox.shrink(),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-          ],
+          ),
         );
       },
     );
