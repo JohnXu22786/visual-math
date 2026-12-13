@@ -1,8 +1,32 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  test(
+    'visible categories contain every tool exactly once with canonical groups',
+    () {
+      final grouped = [for (final group in ToolGroup.visible) ...group.tools];
+      expect(grouped.toSet(), ToolInfo.all.keys.toSet());
+      expect(grouped, hasLength(grouped.toSet().length));
+      for (final group in ToolGroup.visible) {
+        for (final tool in group.tools) {
+          expect(ToolInfo.all[tool]!.group, group, reason: '$tool');
+        }
+      }
+      expect(ToolGroup.visible, isNot(contains(ToolGroup.edit)));
+      expect(ToolGroup.basic.tools, [
+        ConstructionTool.move,
+        ConstructionTool.deleteObject,
+        ConstructionTool.showHideLabels,
+        ConstructionTool.showHideObject,
+        ConstructionTool.viewDirection,
+      ]);
+      expect(ToolGroup.points.tools.first, ConstructionTool.point);
+    },
+  );
   testWidgets('initially selected tool is visible in a narrow toolbar', (
     tester,
   ) async {
@@ -20,7 +44,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final tool = find.text('正多边形');
+    final tool = find.textContaining('正多边形');
     final rect = tester.getRect(tool);
     expect(rect.left, greaterThanOrEqualTo(0));
     expect(rect.right, lessThanOrEqualTo(390));
@@ -29,10 +53,7 @@ void main() {
   testWidgets('regular polygon controls resolve English chrome labels', (
     tester,
   ) async {
-    const translations = {
-      '边数：': 'Sides: ',
-      '结束工具，返回移动': 'End tool and return to Move',
-    };
+    const translations = {'边数：': 'Sides: '};
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -47,10 +68,29 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Sides: '), findsOneWidget);
-    expect(find.byTooltip('End tool and return to Move'), findsOneWidget);
+    expect(find.byTooltip('选择工具'), findsOneWidget);
   });
 
-  testWidgets('resolved instruction flag does not skip fallback tooltip', (
+  testWidgets('compact Move retains explicit host instructions', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            instruction: 'Host hint',
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Host hint'), findsOneWidget);
+  });
+
+  testWidgets('move tool does not show a persistent instruction row', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -67,16 +107,1009 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('en:拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图'), findsNothing);
+  });
+
+  testWidgets('compact picker browsing does not change tool until selected', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    var active = ConstructionTool.move;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) => setState(() => active = tool),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
     expect(
-      find.text('en:移动 · en:拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图'),
+      find.textContaining(ToolInfo.all[ConstructionTool.move]!.name),
       findsOneWidget,
     );
+    expect(find.byType(DropdownButton<ToolGroup>), findsNothing);
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.move);
+    final solidsCategory = find.text(ToolGroup.solids.label);
+    await tester.ensureVisible(solidsCategory);
+    await tester.tap(solidsCategory);
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.move);
+    expect(
+      find.text(ToolInfo.all[ConstructionTool.cube]!.name),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text(ToolInfo.all[ConstructionTool.cube]!.name));
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.cube);
+    expect(find.textContaining('立体图形 / 正六面体'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'unified row has no external shortcuts and long-press returns to Move',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      var active = ConstructionTool.cube;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Math3DToolbar(
+                activeTool: active,
+                onToolSelected: (tool) => setState(() => active = tool),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(IconButton), findsNothing);
+      expect(find.byType(OutlinedButton), findsOneWidget);
+      await tester.longPress(find.byType(OutlinedButton));
+      await tester.pumpAndSettle();
+      expect(active, ConstructionTool.move);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('compact trigger fully identifies long active tool names', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const labels = {
+      '圆(圆心, 法向量与半径)': 'Circle by center, normal, and radius',
+      '圆(圆心与点)': 'Circle by center and point',
+      '圆': 'Circles',
+    };
+    for (final size in [
+      const Size(320, 600),
+      const Size(360, 800),
+      const Size(480, 240),
+    ]) {
+      tester.view.physicalSize = size;
+      for (final tool in [
+        ConstructionTool.circleCenterNormalRadius,
+        ConstructionTool.circle,
+      ]) {
+        final name = labels[ToolInfo.all[tool]!.name]!;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  Math3DToolbar(
+                    activeTool: tool,
+                    onToolSelected: (_) {},
+                    labelResolver: (source) => labels[source] ?? source,
+                  ),
+                  const Expanded(child: ColoredBox(color: Colors.black12)),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(name),
+          findsOneWidget,
+          reason: '$size, $name',
+        );
+        final trigger = tester.getRect(find.byType(OutlinedButton));
+        final activeLabel = tester.getRect(find.text(name));
+        expect(activeLabel.left, greaterThanOrEqualTo(trigger.left));
+        expect(activeLabel.right, lessThanOrEqualTo(trigger.right));
+        expect(activeLabel.bottom, lessThanOrEqualTo(trigger.bottom));
+        final canvas = tester.getRect(
+          find.byWidgetPredicate(
+            (widget) => widget is ColoredBox && widget.color == Colors.black12,
+          ),
+        );
+        expect(canvas.height, greaterThan(100), reason: '$size');
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets('toolbar remains a single row at wide widths', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.segment,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(OutlinedButton), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.text('直线与多边形 / 线段'), findsOneWidget);
+    final triggerLabel = tester.widget<Text>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text && widget.textSpan?.toPlainText() == '直线与多边形 / 线段',
+      ),
+    );
+    expect(
+      triggerLabel.textSpan!.style!.color,
+      Theme.of(tester.element(find.byType(Math3DToolbar))).colorScheme.primary,
+    );
+    expect(triggerLabel.textSpan!.style!.fontWeight, FontWeight.w600);
+    expect(
+      (triggerLabel.textSpan! as TextSpan).children!.first.style!.color,
+      Theme.of(tester.element(find.byType(Math3DToolbar)))
+          .colorScheme
+          .onSurfaceVariant,
+    );
+    expect(
+      (triggerLabel.textSpan! as TextSpan).children!.first.style!.fontWeight,
+      FontWeight.normal,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('compact trigger keeps its tool name visible at breakpoints', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final width in [119.0, 120.0]) {
+      tester.view.physicalSize = Size(width, 320);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: width,
+              child: Math3DToolbar(
+                activeTool: ConstructionTool.move,
+                onToolSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final name = find.text(ToolInfo.all[ConstructionTool.move]!.name);
+      expect(name, findsOneWidget, reason: 'width=$width');
+      expect(
+        tester.renderObject<RenderParagraph>(name).didExceedMaxLines,
+        isFalse,
+        reason: 'tool name should not be ellipsized at width=$width',
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('picker selection updates the unified active row', (
+    tester,
+  ) async {
+    var active = ConstructionTool.move;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) => setState(() => active = tool),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.specialLines.label));
+    await tester.tap(find.text(ToolGroup.specialLines.label));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(ToolInfo.all[ConstructionTool.equalVector]!.name),
+    );
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.equalVector);
+    expect(find.text('特殊直线 / 相等向量'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('active tool uses its canonical category after picker closes', (
+    tester,
+  ) async {
+    var active = ConstructionTool.intersectionCurve;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) => setState(() => active = tool),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(find.text(ToolGroup.curves.label), findsOneWidget);
+    await tester.tap(find.text(ToolInfo.all[active]!.name));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('曲线 / ${ToolInfo.all[active]!.name}'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short landscape unified trigger keeps canvas room at 480x240', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 240);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const labels = {
+      '圆(圆心, 法向量与半径)': 'Circle by center, normal, and radius',
+      '圆': 'Circles',
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Math3DToolbar(
+                activeTool: ConstructionTool.circleCenterNormalRadius,
+                onToolSelected: (_) {},
+                labelResolver: (source) => labels[source] ?? source,
+              ),
+              const Expanded(child: ColoredBox(color: Colors.black12)),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final activeName = find.text(labels['圆(圆心, 法向量与半径)']!);
+    expect(tester.getRect(activeName).height, lessThanOrEqualTo(48));
+    expect(
+      tester
+          .getRect(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox && widget.color == Colors.black12,
+            ),
+          )
+          .height,
+      greaterThan(100),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wide toolbar still uses one outlined row', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(OutlinedButton), findsOneWidget);
+    expect(find.byType(TextButton), findsNothing);
+  });
+
+  testWidgets('compact picker can be cancelled and fits short landscape', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 240);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    var active = ConstructionTool.regularPolygon;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) => setState(() => active = tool),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            (widget.textSpan?.toPlainText() ?? widget.data ?? '').contains(
+              ToolInfo.all[active]!.name,
+            ),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(find.byType(Math3DToolbar)).bottom,
+      lessThanOrEqualTo(240),
+    );
+    await tester.tapAt(const Offset(470, 10));
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.regularPolygon);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker retains the chosen source group for overlapping tools', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    var active = ConstructionTool.move;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) => setState(() => active = tool),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.points.label));
+    await tester.tap(find.text(ToolGroup.points.label));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(ToolInfo.all[ConstructionTool.point]!.name).last,
+    );
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.point);
+
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final pointsChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.points.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(pointsChip.selected, isTrue);
+    expect(find.byTooltip('关闭'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.point);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('command selection leaves active tool group unchanged', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    var active = ConstructionTool.segment;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: active,
+              onToolSelected: (tool) {
+                if (tool != ConstructionTool.showHideLabels) {
+                  setState(() => active = tool);
+                }
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.basic.label));
+    await tester.tap(find.text(ToolGroup.basic.label));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
+    );
+    await tester.pumpAndSettle();
+    expect(active, ConstructionTool.segment);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.textSpan?.toPlainText().contains(
+                  '${ToolGroup.lines.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
+                ) ==
+                true,
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final linesChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.lines.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(linesChip.selected, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker opens at requested compact breakpoints', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final size in [
+      const Size(320, 600),
+      const Size(360, 800),
+      const Size(800, 360),
+      const Size(480, 240),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Math3DToolbar(
+              activeTool: ConstructionTool.move,
+              onToolSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('选择工具'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择工具'), findsOneWidget, reason: '$size');
+      expect(tester.takeException(), isNull, reason: '$size');
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('canceling browsing preserves the active tool category', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.solids.label));
+    await tester.tap(find.text(ToolGroup.solids.label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final solidsChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.solids.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(solidsChip.selected, isFalse);
+    final basicChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.basic.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(basicChip.selected, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker categories respond to vertical mouse wheel', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final categoryStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal,
+    );
+    final scrollableFinder = find
+        .descendant(of: categoryStrip, matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(scrollableFinder).position;
+    final before = position.pixels;
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(categoryStrip),
+        scrollDelta: const Offset(0, 180),
+      ),
+    );
+    await tester.pump();
+    expect(position.pixels, greaterThan(before));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker cards fit long localized tool names', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final toolNames = ToolInfo.all.values.map((info) => info.name).toSet();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+            labelResolver: (source) => toolNames.contains(source)
+                ? 'Perpendicular bisector plane with a very long localized label'
+                : source,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker presentation follows rotation while open', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final categoryStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal,
+    );
+    void expectSelectedGroupVisible() {
+      final viewport = tester.getRect(categoryStrip);
+      final selectedLabel = tester.getRect(
+        find.text(ToolGroup.solids.label).first,
+      );
+      expect(selectedLabel.left, greaterThanOrEqualTo(viewport.left));
+      expect(selectedLabel.right, lessThanOrEqualTo(viewport.right));
+    }
+
+    await tester.ensureVisible(find.text(ToolGroup.solids.label));
+    await tester.tap(find.text(ToolGroup.solids.label));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    var solidsChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.solids.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(solidsChip.selected, isTrue);
+    expectSelectedGroupVisible();
+
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    solidsChip = tester.widget<ChoiceChip>(
+      find
+          .ancestor(
+            of: find.text(ToolGroup.solids.label).first,
+            matching: find.byType(ChoiceChip),
+          )
+          .first,
+    );
+    expect(solidsChip.selected, isTrue);
+    expectSelectedGroupVisible();
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('category hover does not lock picker after rotation', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 360);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(3)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(ToolGroup.lines.label));
+    await tester.pumpAndSettle();
+    final categoryStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal,
+    );
+    await tester.sendEventToBinding(
+      PointerHoverEvent(position: tester.getCenter(categoryStrip)),
+    );
+    await tester.pump();
+
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
+    final contentStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.vertical,
+    );
+    final contentScrollable = tester.state<ScrollableState>(
+      find
+          .descendant(of: contentStrip.last, matching: find.byType(Scrollable))
+          .first,
+    );
+    expect(contentScrollable.position.maxScrollExtent, greaterThan(0));
+    final gridCenter = tester.getCenter(find.byType(Wrap).last);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: gridCenter,
+        scrollDelta: const Offset(0, 180),
+      ),
+    );
+    await tester.pump();
+    expect(contentScrollable.position.pixels, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker cards fit long names at large text scales', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final toolNames = ToolInfo.all.values.map((info) => info.name).toSet();
+    for (final textScale in [2.4, 3.0, 3.5]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Math3DToolbar(
+              activeTool: ConstructionTool.move,
+              onToolSelected: (_) {},
+              labelResolver: (source) => toolNames.contains(source)
+                  ? 'Perpendicular bisector plane with a very long localized label'
+                  : source,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('选择工具'));
+      await tester.pumpAndSettle();
+      final cardName = find.text(
+        'Perpendicular bisector plane with a very long localized label',
+      );
+      expect(cardName, findsWidgets);
+      expect(
+        MediaQuery.textScalerOf(tester.element(cardName.last)).scale(1),
+        closeTo(textScale, 0.01),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('short landscape large-text picker scrolls to tools', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 240);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final selected = <ConstructionTool>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(3),
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            viewPadding: const EdgeInsets.symmetric(vertical: 24),
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: selected.add,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final categoryStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal,
+    );
+    final categoryScrollable = tester.state<ScrollableState>(
+      find
+          .descendant(of: categoryStrip, matching: find.byType(Scrollable))
+          .first,
+    );
+    final contentStrip = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.vertical,
+    );
+    final contentScrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.descendant(
+              of: find.byType(Dialog),
+              matching: contentStrip,
+            ),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    contentScrollable.position.jumpTo(0);
+    await tester.pumpAndSettle();
+    final categoryCenter = tester.getCenter(categoryStrip);
+    await tester.sendEventToBinding(
+      PointerHoverEvent(position: categoryCenter),
+    );
+    await tester.pump();
+    final verticalOffset = contentScrollable.position.pixels;
+    final horizontalOffset = categoryScrollable.position.pixels;
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: categoryCenter,
+        scrollDelta: const Offset(0, 180),
+      ),
+    );
+    await tester.pump();
+    expect(
+      categoryScrollable.position.maxScrollExtent,
+      greaterThan(0),
+      reason: 'category strip must have horizontal overflow',
+    );
+    expect(
+      categoryScrollable.position.pixels,
+      greaterThan(horizontalOffset),
+      reason:
+          'category wheel did not move; vertical=${contentScrollable.position.pixels}, max=${categoryScrollable.position.maxScrollExtent}',
+    );
+    expect(contentScrollable.position.pixels, verticalOffset);
+
+    final deleteTool = find.text(
+      ToolInfo.all[ConstructionTool.deleteObject]!.name,
+    );
+    await tester.ensureVisible(deleteTool);
+    await tester.tap(deleteTool);
+    await tester.pumpAndSettle();
+    expect(selected, [ConstructionTool.deleteObject]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short landscape keeps the compact toolbar within the shell', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 360);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Math3DToolbar(
+                activeTool: ConstructionTool.move,
+                onToolSelected: (_) {},
+              ),
+              const Expanded(child: ColoredBox(color: Colors.black12)),
+            ],
+          ),
+        ),
+      ),
+    );
+    final toolbar = tester.getRect(find.byType(Math3DToolbar));
+    expect(toolbar.height, lessThanOrEqualTo(60));
+    expect(toolbar.bottom, lessThanOrEqualTo(360));
+    expect(
+      tester
+          .getRect(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox && widget.color == Colors.black12,
+            ),
+          )
+          .height,
+      greaterThan(250),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('standalone toolbar scrolls full large-text instructions', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 180);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const instruction = '选择一个顶点，然后创建一个正多边形并调整边数，直到完整说明全部显示为止。';
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(3)),
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Math3DToolbar(
+                    activeTool: ConstructionTool.regularPolygon,
+                    instruction: instruction,
+                    instructionIsResolved: true,
+                    onToolSelected: (_) {},
+                  ),
+                  const SizedBox(
+                    height: 80,
+                    child: ColoredBox(color: Colors.black12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final instructionWidget = tester.widget<Text>(find.text(instruction));
+    expect(instructionWidget.maxLines, isNull);
+    expect(instructionWidget.overflow, isNull);
+    final scrollable = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byType(Math3DToolbar),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(scrollable.position.maxScrollExtent, greaterThan(0));
+    expect(
+      tester
+          .getRect(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox && widget.color == Colors.black12,
+            ),
+          )
+          .height,
+      greaterThan(0),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('command feedback follows the current label resolver', (
     tester,
   ) async {
     var language = 'English';
+    var labelsVisible = true;
     final selected = <ConstructionTool>[];
     late StateSetter update;
     await tester.pumpWidget(
@@ -87,7 +1120,13 @@ void main() {
               update = setState;
               return Math3DToolbar(
                 activeTool: ConstructionTool.move,
-                onToolSelected: selected.add,
+                labelsVisible: labelsVisible,
+                onToolSelected: (tool) {
+                  selected.add(tool);
+                  if (tool == ConstructionTool.showHideLabels) {
+                    update(() => labelsVisible = !labelsVisible);
+                  }
+                },
                 labelResolver: (source) => '$language:$source',
               );
             },
@@ -95,23 +1134,91 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('English:编辑'));
+    await tester.tap(find.byTooltip('English:选择工具'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('English:切换场景中对象标签的显示'));
+    final labelToggle = find.text('English:隐藏标签');
+    await tester.tap(labelToggle);
     await tester.pump();
     expect(selected.last, ConstructionTool.showHideLabels);
-    expect(find.text('English:命令：English:切换场景中对象标签的显示'), findsOneWidget);
+    expect(find.text('English:命令：English:标签已隐藏'), findsOneWidget);
 
     update(() => language = 'French');
     await tester.pump();
-    expect(find.text('French:命令：French:切换场景中对象标签的显示'), findsOneWidget);
+    expect(find.text('French:命令：French:标签已隐藏'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('French:切换到标准等轴测视图'));
+    await tester.tap(find.byTooltip('French:选择工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('French:视图方向'));
     await tester.pump();
     expect(selected.last, ConstructionTool.viewDirection);
     expect(find.text('French:命令：French:切换到标准等轴测视图'), findsOneWidget);
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('French:命令：French:切换到标准等轴测视图'), findsNothing);
+  });
+
+  testWidgets('label feedback waits for host visibility confirmation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Math3DToolbar(
+            activeTool: ConstructionTool.move,
+            onToolSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
+    );
+    await tester.pump();
+    expect(find.text('命令：已请求切换标签显示'), findsOneWidget);
+    expect(find.text('命令：标签已隐藏'), findsNothing);
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
+      findsOneWidget,
+    );
+    expect(find.text('隐藏标签'), findsNothing);
+  });
+
+  testWidgets('changing tools cancels a pending label confirmation', (
+    tester,
+  ) async {
+    var active = ConstructionTool.move;
+    var labelsVisible = true;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return Math3DToolbar(
+                activeTool: active,
+                labelsVisible: labelsVisible,
+                onToolSelected: (_) {},
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('隐藏标签'));
+    await tester.pump();
+    expect(find.text('命令：已请求切换标签显示'), findsOneWidget);
+
+    update(() => active = ConstructionTool.segment);
+    await tester.pump();
+    update(() => labelsVisible = false);
+    await tester.pump();
+    expect(find.textContaining('命令：'), findsNothing);
   });
 
   testWidgets('view menu toggle labels are resolved once', (tester) async {
@@ -177,6 +1284,8 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.tap(find.byTooltip('选择工具'));
+      await tester.pumpAndSettle();
       final lineAndPolygonCategory = find.text('直线与多边形');
       await tester.ensureVisible(lineAndPolygonCategory);
       await tester.tap(lineAndPolygonCategory);
@@ -216,7 +1325,7 @@ void main() {
       update(() => sides = 3);
       await tester.pump();
       expect(key.currentState!.constructionPreview, isNull);
-      await tester.tap(find.byTooltip('结束工具，返回移动'));
+      await tester.longPress(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
       expect(key.currentState!.activeTool, ConstructionTool.move);
       expect(tester.takeException(), isNull);

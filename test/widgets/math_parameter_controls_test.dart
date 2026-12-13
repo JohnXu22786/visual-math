@@ -67,6 +67,63 @@ Future<void> withSemantics(
 }
 
 void main() {
+  testWidgets('parameter value, slider and tune action share one compact row', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      controls({
+        'A': MathParameter(value: .4, min: -1, max: 1, step: .2),
+      }, (_, __) {}),
+    );
+    final value = tester.getRect(find.widgetWithText(TextButton, 'A = 0.4'));
+    final slider = tester.getRect(find.byType(Slider));
+    final tune = tester.getRect(find.byTooltip('设置参数 A'));
+    final top = [
+      value.top,
+      slider.top,
+      tune.top,
+    ].reduce((a, b) => a < b ? a : b);
+    final bottom = [
+      value.bottom,
+      slider.bottom,
+      tune.bottom,
+    ].reduce((a, b) => a > b ? a : b);
+    expect(bottom - top, inInclusiveRange(44, 48));
+    expect(value.center.dy, closeTo(slider.center.dy, 4));
+    expect(tune.center.dy, closeTo(slider.center.dy, 4));
+    expect(tester.widget<Slider>(find.byType(Slider)).min, -1);
+    expect(tester.widget<Slider>(find.byType(Slider)).max, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow large-text parameter row adapts without overflow', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Scaffold(
+            body: ListView(
+              children: [
+                MathParameterControls(
+                  parameters: {'Long parameter name': MathParameter(value: .5)},
+                  onChanged: (_, __) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getRect(find.byType(Slider)).right, lessThanOrEqualTo(320));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'parameter accessibility announces exact typed values between ticks',
     (tester) async => withSemantics(tester, () async {

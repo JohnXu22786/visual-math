@@ -249,6 +249,10 @@ void main() {
         reason: 'The English 3D toolbar must translate ${info.tool} tooltip.',
       );
     }
+    expect(
+      englishWorkspaceLabel('已请求切换标签显示'),
+      'Label visibility change requested',
+    );
   });
 
   test('English workspace labels cover package-exposed UI sources', () {
@@ -283,6 +287,10 @@ void main() {
       '选择颜色',
       '透视投影',
       '全部显示',
+      '显示标签',
+      '隐藏标签',
+      '标签已显示',
+      '标签已隐藏',
       '关闭',
       '坐标轴',
       '完成',

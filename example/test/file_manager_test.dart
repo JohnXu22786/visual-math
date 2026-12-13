@@ -299,6 +299,14 @@ void main() {
     await tester.drag(canvas, const Offset(64, 0));
     await tester.pumpAndSettle();
     expect(controller.snapshot!.camera3D.theta, isNot(before));
+    final distance = controller.snapshot!.camera3D.distance;
+    await tester.tap(find.byTooltip('3D 视图设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('缩放至适合'), findsOneWidget);
+    expect(find.text('缩小'), findsOneWidget);
+    await tester.tap(find.text('放大'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot!.camera3D.distance, lessThan(distance));
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
   testWidgets('pending open blocks file commands on the previous drawing', (
     tester,
@@ -408,9 +416,10 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(480, 240);
     await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsNothing);
     expect(
       tester.getBottomLeft(find.byType(MathKeyboard)).dy,
-      lessThanOrEqualTo(tester.getTopLeft(find.byType(NavigationBar)).dy),
+      lessThanOrEqualTo(240),
     );
     void expectActiveRowVisible() {
       final field = find.byType(MathFormulaField).last;
@@ -451,6 +460,9 @@ void main() {
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
     await tester.tap(find.text('文件'));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();

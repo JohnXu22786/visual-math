@@ -99,6 +99,77 @@ jobs:
             echo "No standalone example widget tests are defined yet."
           fi
 
+  sdk-consumer:
+    name: Test standalone SDK consumer (Flutter ${{ matrix.flutter-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter-version: ['3.47.8', any]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ matrix.flutter-version }}
+          channel: stable
+          cache: true
+          pub-cache: true
+      - name: Resolve package dependencies
+        run: flutter pub get
+      - name: Resolve consumer dependencies
+        working-directory: examples/sdk_consumer
+        run: flutter pub get
+      - name: Analyze consumer
+        working-directory: examples/sdk_consumer
+        run: flutter analyze --fatal-warnings --fatal-infos
+      - name: Test consumer
+        working-directory: examples/sdk_consumer
+        run: flutter test
+
+  sdk-consumer-builds:
+    name: Build standalone SDK consumer (Web and Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          pub-cache: true
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: Generate temporary consumer host
+        env:
+          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
+        run: |
+          flutter create --project-name visual_math_sdk_consumer --platforms=web,linux "$HOST_DIR"
+          cp examples/sdk_consumer/lib/main.dart "$HOST_DIR/lib/main.dart"
+          cat > "$HOST_DIR/pubspec.yaml" <<EOF
+          name: visual_math_sdk_consumer
+          publish_to: none
+          environment:
+            sdk: '>=3.13.7 <4.0.0'
+            flutter: '>=3.47.8'
+          dependencies:
+            flutter:
+              sdk: flutter
+            visual_math:
+              path: $GITHUB_WORKSPACE
+          flutter:
+            uses-material-design: true
+          EOF
+          cd "$HOST_DIR"
+          flutter pub get
+      - name: Build consumer for Web and Linux
+        env:
+          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
+        run: |
+          cd "$HOST_DIR"
+          flutter build web --release
+          flutter build linux --release
+
   mathlive-bridge-test:
     name: Test MathLive JavaScript bridge
     runs-on: ubuntu-latest

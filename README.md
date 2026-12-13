@@ -150,6 +150,15 @@ graphKey.currentState?.setExpression('a*x + b', {
 });
 ```
 
+For controller based updates, create a `MathCanvasController` in host state and
+pass it to `MathCanvas(controller: controller)`. `setExpression` returns a typed
+`MathCanvasResult`; invalid input leaves the last valid plot in place. The
+controller can also hold its initial expression before the widget mounts, and
+exposes the committed expression and latest immutable change event. Use
+`MathCanvas3DController` in the same way for an immutable object list and
+`setObjects`. Controllers are host owned: detach or replace them with the widget
+as needed, and dispose them from the host that created them.
+
 For a 3D-only screen, use `MathCanvas3D()` in the same way. Its canvas
 supports the package's built-in pointer interactions; add `Math3DToolbar` or
 your own controls when the user needs construction tools. The two examples are
