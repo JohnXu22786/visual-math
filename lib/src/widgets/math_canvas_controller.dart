@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import '../models/math_expression.dart';
+import '../models/formula_entry.dart';
 import '../models/math_3d_object.dart';
 
 bool _sameConic(Conic3D? first, Conic3D? second) {
@@ -92,6 +95,12 @@ bool _sameObjects(List<Object3D> first, List<Object3D> second) =>
       (index) => index,
     ).every((index) => _sameObject(first[index], second[index]));
 
+FormulaEntry _snapshotFormula(FormulaEntry formula) => formula.copyWith(
+  parsed: formula.parsed?.immutableCopy(),
+  hiddenPlot3D: formula.hiddenPlot3D?.immutableCopy(),
+  parameterValues: Map.unmodifiable(formula.parameterValues),
+);
+
 /// The origin of a state change reported by a canvas controller.
 enum MathCanvasChangeSource { initialization, host, user }
 
@@ -101,6 +110,8 @@ enum MathCanvasErrorCategory {
   alreadyAttached,
   disposed,
   invalidInput,
+  renderFailure,
+  callbackFailure,
 }
 
 /// A typed error returned by a canvas controller operation.
@@ -135,6 +146,24 @@ class MathCanvasChange<T> {
   final MathCanvasChangeSource source;
 }
 
+/// Requested and aspect-corrected bounds for a 2D plot.
+@immutable
+class MathCanvasViewport {
+  const MathCanvasViewport({
+    required this.requestedXMin,
+    required this.requestedYMin,
+    required this.requestedXMax,
+    required this.requestedYMax,
+    required this.visibleXMin,
+    required this.visibleYMin,
+    required this.visibleXMax,
+    required this.visibleYMax,
+  });
+
+  final double requestedXMin, requestedYMin, requestedXMax, requestedYMax;
+  final double visibleXMin, visibleYMin, visibleXMax, visibleYMax;
+}
+
 /// Shared lifecycle and immutable change stream for canvas controllers.
 abstract class _CanvasController<T> extends ChangeNotifier {
   bool _disposed = false;
@@ -150,8 +179,9 @@ abstract class _CanvasController<T> extends ChangeNotifier {
   bool _initializationPublished = false;
 
   void publishInitialization(T value) {
-    if (_disposed || _initializationPublished || _canvasCommittedSinceAttach)
+    if (_disposed || _initializationPublished || _canvasCommittedSinceAttach) {
       return;
+    }
     _initializationPublished = true;
     _emit(value, MathCanvasChangeSource.initialization);
   }
@@ -229,23 +259,108 @@ abstract class _CanvasController<T> extends ChangeNotifier {
 
 /// Controller contract for a 2D [MathCanvas].
 class MathCanvasController extends _CanvasController<String?> {
+  Map<String, double> _orphanParameters = const {};
   String? _expression;
   bool _hasExpression = false;
   bool _canSkipEqualExpressionWrite = true;
   bool _canvasNeedsAdoption = false;
   int _revision = 0;
   int _requestId = 0;
+  int _formulaRequestId = 0;
+  int _viewportRequestId = 0;
   int? _pendingAdoptedRevision;
   MathCanvasChangeSource _pendingAdoptedSource = MathCanvasChangeSource.host;
+  List<FormulaEntry> _formulas = const [];
+  List<FormulaEntry>? _pendingFormulas;
+  Map<String, double> _pendingBindings = const {};
+  Map<String, double> get _writeBindings =>
+      _pendingFormulas == null ? _orphanParameters : _pendingBindings;
+  Completer<MathCanvasResult<void>>? _pendingFormulaCompletion;
+  bool _hasFormulas = false;
+  MathCanvasViewport? _viewport;
+  MathCanvasViewport? _pendingViewport;
+  Completer<MathCanvasResult<void>>? _pendingViewportCompletion;
+  Completer<MathCanvasResult<void>>? _pendingResetCompletion;
+  bool _pendingViewReset = false;
+  bool _canvasNeedsViewportAdoption = false;
+  bool _viewportShouldBeAdopted = false;
+  Future<MathCanvasResult<void>> Function(List<FormulaEntry>, int)?
+  _setFormulas;
+  Future<MathCanvasResult<void>> Function(double, double, double, double, int)?
+  _setViewport;
+  Future<MathCanvasResult<void>> Function(int)? _resetView;
+  ValueChanged<String>? _onError;
+  bool Function()? _isInCoordinateCallback;
   Future<MathCanvasResult<void>> Function(String? expression, int requestId)?
   _setExpression;
 
   /// Expression currently committed to the canvas, if any.
   String? get expression => _expression;
   bool get hasExpression => _hasExpression;
+  List<FormulaEntry> get formulas => List.unmodifiable(_formulas);
+  bool get hasFormulas => _hasFormulas;
+
+  @internal
+  Future<void> waitForPendingWrites() async {
+    do {
+      await waitForPendingFormulaWrites();
+      await waitForPendingViewportWrites();
+    } while (_pendingFormulaCompletion != null ||
+        _pendingViewportCompletion != null ||
+        _pendingResetCompletion != null);
+  }
+
+  Future<void> waitForPendingFormulaWrites() async {
+    while (_pendingFormulaCompletion != null) {
+      final pending = _pendingFormulaCompletion!.future;
+      await pending;
+    }
+  }
+
+  @internal
+  Future<MathCanvasResult<void>?> waitForPendingViewportWrites() async {
+    MathCanvasResult<void>? lastResult;
+    while (_pendingViewportCompletion != null ||
+        _pendingResetCompletion != null) {
+      final pending =
+          _pendingViewportCompletion?.future ?? _pendingResetCompletion!.future;
+      lastResult = await pending;
+    }
+    return lastResult;
+  }
+
+  Map<String, double> get parameters => Map.unmodifiable({
+    ..._orphanParameters,
+    for (final formula in _formulas) ...formula.parameterValues,
+    // A shared map on an unrelated row must not shadow a live binding.
+    for (final formula in _formulas)
+      for (final name in {
+        ...?formula.parsed?.parameters,
+        ..._domainParameterNames(formula),
+      })
+        name: _effectiveFormulaParameter(formula, name) ?? 1.0,
+  });
+  MathCanvasViewport? get viewport => _viewport;
   int get requestGeneration => _requestId;
   void requireCanvasAdoption() => _canvasNeedsAdoption = true;
   void markCanvasAdopted() => _canvasNeedsAdoption = false;
+  bool get hasViewportToAdopt => _viewportShouldBeAdopted;
+  int get formulaRequestGeneration => _formulaRequestId;
+  int get viewportRequestGeneration => _viewportRequestId;
+  void markViewportForAdoption() => _viewportShouldBeAdopted = true;
+  void markViewportAdopted() => _viewportShouldBeAdopted = false;
+  void requireViewportAdoption() => _canvasNeedsViewportAdoption = true;
+
+  @override
+  void publishInitialization(String? value) {
+    if (isDisposed || _initializationPublished) return;
+    if (_canvasCommittedSinceAttach && _lastChange == null) {
+      _initializationPublished = true;
+      _emit(value, MathCanvasChangeSource.initialization);
+      return;
+    }
+    super.publishInitialization(value);
+  }
 
   /// Record that a canvas has rendered the current expression successfully.
   void markExpressionRendered(
@@ -260,6 +375,10 @@ class MathCanvasController extends _CanvasController<String?> {
   /// Whether [requestId] still identifies the newest controller write.
   bool isLatestExpressionRequest(int requestId) =>
       !isDisposed && requestId == _requestId;
+  bool isLatestFormulaRequest(int requestId) =>
+      !isDisposed && requestId == _formulaRequestId;
+  bool isLatestViewportRequest(int requestId) =>
+      !isDisposed && requestId == _viewportRequestId;
 
   /// Seed an initial declarative value without emitting a change notification.
   MathCanvasError? seedExpression(
@@ -278,8 +397,98 @@ class MathCanvasController extends _CanvasController<String?> {
       _expression = expression;
       _hasExpression = true;
       _canSkipEqualExpressionWrite = canSkipEqualWrite;
+      _formulas = expression == null
+          ? const []
+          : [
+              _snapshotFormula(
+                _formulaFor(expression, parameters: _orphanParameters),
+              ),
+            ];
+      _hasFormulas = true;
       return null;
     }
+  }
+
+  /// Seed retained formula rows before a canvas is mounted.
+  MathCanvasError? seedFormulas(
+    List<FormulaEntry> formulas, {
+    bool canSkipEqualWrite = true,
+  }) {
+    if (isDisposed || _hasFormulas) return null;
+    final seeded = <FormulaEntry>[];
+    for (var i = 0; i < formulas.length; i++) {
+      final formula = formulas[i];
+      if (formula.rawExpression.trim().isEmpty) {
+        return MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Expression is empty.',
+          field: 'formulas[$i].expression',
+        );
+      }
+      if ((formula.parsed?.parameterValues.values.any(
+                (value) => !value.isFinite,
+              ) ??
+              false) ||
+          formula.parameterValues.values.any((value) => !value.isFinite)) {
+        return const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Parameter values must be finite.',
+          field: 'parameters',
+        );
+      }
+      final parameters = <String, double>{
+        ..._effectiveFormulaParameters(formula),
+      };
+      final expressionNames = _formulaParameterNames(formula);
+      final domainParameters = _domainParameterNames(formula);
+      final explicitParameters = <String, double>{
+        for (final entry in _orphanParameters.entries)
+          if (expressionNames.contains(entry.key) ||
+              domainParameters.contains(entry.key))
+            entry.key: entry.value,
+        ...?formula.parsed?.explicitParameterValues,
+        ...formula.parameterValues,
+      };
+      if (formula.rawExpression.isNotEmpty &&
+          parameters.values.any((value) => !value.isFinite)) {
+        return const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Parameter values must be finite.',
+          field: 'parameters',
+        );
+      }
+      final parsed = MathExpression.fromInput(
+        formula.rawExpression,
+        parameterValues: parameters,
+      ).withParameters(parameters, explicitParameterValues: explicitParameters);
+      if (!parsed.isValid) {
+        return MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          parsed.parseError ?? 'Expression is invalid.',
+          field: 'formulas[$i].expression',
+        );
+      }
+      final row = formula
+          .copyWith(parsed: parsed, parameterValues: explicitParameters)
+          .resolveDomainBounds();
+      if (row.hasInvalidDomain)
+        return MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Invalid domain endpoint.',
+          field: 'formulas[$i].domain',
+        );
+      seeded.add(row);
+    }
+    _formulas = List.unmodifiable(seeded.map(_snapshotFormula));
+    _retainFormulaParameters(_formulas, useEffectiveValues: true);
+    _hasFormulas = true;
+    final expression = _formulas.length == 1 && _formulas.single.isValid
+        ? _formulas.single.rawExpression
+        : null;
+    _expression = expression;
+    _hasExpression = true;
+    _canSkipEqualExpressionWrite = canSkipEqualWrite;
+    return null;
   }
 
   /// Synchronize a successful legacy State update with this controller.
@@ -292,7 +501,19 @@ class MathCanvasController extends _CanvasController<String?> {
     _noteCanvasCommit();
     // Any explicit legacy write supersedes work queued by an earlier controller call.
     _requestId++;
-    if (_expression == expression) {
+    _formulaRequestId = _requestId;
+    _pendingFormulas = null;
+    _pendingFormulaCompletion = null;
+    final adoptedFormulas = expression == null
+        ? const <FormulaEntry>[]
+        : [
+            _snapshotFormula(
+              _formulaFor(expression, parameters: _orphanParameters),
+            ),
+          ];
+    final formulasChanged =
+        !_hasFormulas || !_sameFormulaList(_formulas, adoptedFormulas);
+    if (_expression == expression && !formulasChanged) {
       _hasExpression = true;
       _canvasNeedsAdoption = false;
       if (_canSkipEqualExpressionWrite != canSkipEqualWrite) {
@@ -302,6 +523,51 @@ class MathCanvasController extends _CanvasController<String?> {
     }
     _expression = expression;
     _hasExpression = true;
+    _formulas = List.unmodifiable(adoptedFormulas);
+    _retainFormulaParameters(_formulas);
+    _hasFormulas = true;
+    _canvasNeedsAdoption = false;
+    _canSkipEqualExpressionWrite = canSkipEqualWrite;
+    _revision++;
+    if (deferNotification) {
+      _pendingAdoptedRevision = _revision;
+      _pendingAdoptedSource = MathCanvasChangeSource.host;
+    } else {
+      _pendingAdoptedRevision = null;
+      _emit(expression, MathCanvasChangeSource.host);
+    }
+    return _revision;
+  }
+
+  /// Synchronize all formula rows after a legacy State update.
+  int? adoptFormulas(
+    List<FormulaEntry> formulas, {
+    bool canSkipEqualWrite = true,
+    bool deferNotification = false,
+  }) {
+    if (isDisposed) return null;
+    final snapshot = List<FormulaEntry>.unmodifiable(
+      formulas.map(_snapshotFormula),
+    );
+    final expression = snapshot.length == 1 && snapshot.single.isValid
+        ? snapshot.single.rawExpression
+        : null;
+    final formulasChanged =
+        !_hasFormulas || !_sameFormulaList(_formulas, snapshot);
+    _requestId++;
+    _formulaRequestId = _requestId;
+    _pendingFormulas = null;
+    if (_expression == expression && !formulasChanged) {
+      _canSkipEqualExpressionWrite = canSkipEqualWrite;
+      _canvasNeedsAdoption = false;
+      return null;
+    }
+    _noteCanvasCommit();
+    _expression = expression;
+    _hasExpression = true;
+    _formulas = snapshot;
+    _retainFormulaParameters(snapshot, useEffectiveValues: true);
+    _hasFormulas = true;
     _canvasNeedsAdoption = false;
     _canSkipEqualExpressionWrite = canSkipEqualWrite;
     _revision++;
@@ -326,67 +592,937 @@ class MathCanvasController extends _CanvasController<String?> {
   }
 
   /// Set one expression. Before attachment, this updates the initial value.
-  Future<MathCanvasResult<void>> setExpression(String? expression) async {
+  Future<MathCanvasResult<void>> setExpression(
+    String? expression, {
+    Map<String, double> parameters = const {},
+  }) async {
     if (isDisposed) {
-      return const MathCanvasResult.failure(
-        MathCanvasError(
-          MathCanvasErrorCategory.disposed,
-          'Controller has been disposed.',
-        ),
+      return _disposedResult();
+    }
+    if (parameters.values.any((value) => !value.isFinite)) {
+      return _inputFailure('Parameter values must be finite.', 'parameters');
+    }
+    final normalizedExpression = expression?.isEmpty == true
+        ? null
+        : expression;
+    final callbackPending = _isInCoordinateCallback?.call() == true
+        ? (_pendingFormulas ?? _formulas)
+        : null;
+    final pendingParameters =
+        callbackPending != null &&
+            normalizedExpression != null &&
+            callbackPending.length == 1 &&
+            callbackPending.single.rawExpression == normalizedExpression
+        ? {
+            ...?callbackPending.single.parsed?.parameterValues,
+            ...callbackPending.single.parameterValues,
+          }
+        : const <String, double>{};
+    final effectiveParameters = Map<String, double>.unmodifiable({
+      ..._writeBindings,
+      ...pendingParameters,
+      ...parameters,
+    });
+    final parsed = normalizedExpression == null
+        ? null
+        : MathExpression.fromInput(
+            normalizedExpression,
+            parameterValues: effectiveParameters,
+          );
+    if (parsed != null && !parsed.isValid) {
+      return _inputFailure(
+        parsed.parseError ?? 'Expression is invalid.',
+        'expression',
       );
     }
-    if (expression != null && !MathExpression.fromInput(expression).isValid) {
+    final normalizedParameters = parsed == null
+        ? const <String, double>{}
+        : <String, double>{
+            ...parsed.parameterValues,
+            ..._writeBindings,
+            ...pendingParameters,
+            ...parameters,
+          };
+    if (_isInCoordinateCallback?.call() == true) {
+      final pending = _pendingFormulas;
+      if (pending != null &&
+          ((normalizedExpression == null && pending.isEmpty) ||
+              (normalizedExpression != null &&
+                  pending.length == 1 &&
+                  pending.single.rawExpression == normalizedExpression &&
+                  mapEquals(normalizedParameters, {
+                    ...?pending.single.parsed?.parameterValues,
+                    ..._orphanParameters,
+                    ...pending.single.parameterValues,
+                  })))) {
+        return const MathCanvasResult.success(null);
+      }
+      if (pending == null &&
+          _expression == normalizedExpression &&
+          _formulas.length == 1 &&
+          _formulas.single.rawExpression == normalizedExpression &&
+          mapEquals(normalizedParameters, {
+            ...?_formulas.single.parsed?.parameterValues,
+            ..._orphanParameters,
+            ..._formulas.single.parameterValues,
+          })) {
+        return const MathCanvasResult.success(null);
+      }
+    }
+    if (_hasExpression &&
+        _expression == normalizedExpression &&
+        _pendingFormulas == null &&
+        _pendingAdoptedRevision == _revision &&
+        _formulas.length == 1 &&
+        mapEquals(normalizedParameters, {
+          ...?_formulas.single.parsed?.parameterValues,
+          ..._orphanParameters,
+          ..._formulas.single.parameterValues,
+        })) {
+      return const MathCanvasResult.success(null);
+    }
+    final requestedFormulas = parsed == null
+        ? const <FormulaEntry>[]
+        : <FormulaEntry>[
+            _snapshotFormula(
+              FormulaEntry(
+                rawExpression: expression!,
+                identity:
+                    _formulas.length == 1 &&
+                        _formulas.single.rawExpression == expression &&
+                        _formulas.single.identity?.startsWith(
+                              'anonymous-formula:',
+                            ) ==
+                            true
+                    ? _formulas.single.identity
+                    : null,
+                parsed: parsed,
+                parameterValues: effectiveParameters,
+              ),
+            ),
+          ];
+    if (_pendingFormulas != null &&
+        _sameFormulaList(_pendingFormulas!, requestedFormulas)) {
+      final pending = _pendingFormulaCompletion?.future;
+      if (pending != null) return pending;
+      return const MathCanvasResult.success(null);
+    }
+    if (_pendingFormulas == null &&
+        _hasExpression &&
+        _expression == normalizedExpression &&
+        _canSkipEqualExpressionWrite &&
+        !_canvasNeedsAdoption &&
+        _formulas.length == 1 &&
+        _formulas.single.visible &&
+        _formulas.single.isValid &&
+        _sameFormulaList(_formulas, requestedFormulas)) {
+      return const MathCanvasResult.success(null);
+    }
+    if (parsed == null) return setFormulas(const []);
+    if (!_canSkipEqualExpressionWrite) _canvasNeedsAdoption = true;
+    return setFormulas(requestedFormulas);
+  }
+
+  /// Replace every formula. An empty list explicitly clears the plot.
+  Future<MathCanvasResult<void>> setFormulas(
+    List<FormulaEntry> formulas,
+  ) async {
+    if (isDisposed) return _disposedResult();
+    if (_pendingFormulas == null &&
+        _hasFormulas &&
+        !_canvasNeedsAdoption &&
+        _sameFormulaList(_formulas, formulas)) {
+      return const MathCanvasResult.success(null);
+    }
+    final retained = {..._writeBindings};
+    final validated = <FormulaEntry>[];
+    for (var i = 0; i < formulas.length; i++) {
+      final formula = formulas[i];
+      if (formula.rawExpression.trim().isEmpty) {
+        return _inputFailure('Expression is empty.', 'formulas[$i].expression');
+      }
+      if ((formula.parsed?.parameterValues.values.any(
+                (value) => !value.isFinite,
+              ) ??
+              false) ||
+          formula.parameterValues.values.any((value) => !value.isFinite)) {
+        return _inputFailure(
+          'Parameter values must be finite.',
+          'formulas[$i].parameters',
+        );
+      }
+      final parameters = <String, double>{
+        ...?formula.parsed?.parameterValues,
+        ...retained,
+        ...?formula.parsed?.explicitParameterValues,
+        ...formula.parameterValues,
+      };
+      final domainParameters = _domainParameterNames(formula);
+      final expressionNames = _formulaParameterNames(formula);
+      final explicitParameters = <String, double>{
+        for (final entry in retained.entries)
+          if (domainParameters.contains(entry.key) ||
+              expressionNames.contains(entry.key))
+            entry.key: entry.value,
+        ...?formula.parsed?.explicitParameterValues,
+        ...formula.parameterValues,
+      };
+      if (parameters.values.any((value) => !value.isFinite)) {
+        return _inputFailure(
+          'Parameter values must be finite.',
+          'formulas[$i].parameters',
+        );
+      }
+      final parsed = MathExpression.fromInput(
+        formula.rawExpression,
+        parameterValues: parameters,
+      ).withParameters(parameters, explicitParameterValues: explicitParameters);
+      if (!parsed.isValid) {
+        return _inputFailure(
+          parsed.parseError ?? 'Expression is invalid.',
+          'formulas[$i].expression',
+        );
+      }
+      final resolved = formula
+          .copyWith(
+            parsed: parsed.immutableCopy(),
+            parameterValues: explicitParameters,
+          )
+          .resolveDomainBounds();
+      if (resolved.hasInvalidDomain) {
+        return _inputFailure('Invalid domain endpoint.', 'formulas[$i].domain');
+      }
+      validated.add(resolved);
+    }
+    final snapshot = List<FormulaEntry>.unmodifiable(
+      validated.map(_snapshotFormula),
+    );
+    if (_pendingFormulas != null &&
+        _sameFormulaList(_pendingFormulas!, snapshot)) {
+      final pending = _pendingFormulaCompletion?.future;
+      if (pending != null) return pending;
+      return const MathCanvasResult.success(null);
+    }
+    if (_pendingFormulas == null &&
+        !_canvasNeedsAdoption &&
+        _hasFormulas &&
+        _sameFormulaList(_formulas, snapshot)) {
+      return const MathCanvasResult.success(null);
+    }
+    if (_setFormulas == null &&
+        _setExpression != null &&
+        snapshot.isNotEmpty &&
+        (snapshot.length != 1 ||
+            !_sameFormulaList(snapshot, [
+              _formulaFor(snapshot.single.rawExpression),
+            ]))) {
       return const MathCanvasResult.failure(
         MathCanvasError(
           MathCanvasErrorCategory.invalidInput,
-          'Expression is invalid.',
-          field: 'expression',
+          'This attached canvas only accepts plain expressions.',
+          field: 'formulas',
         ),
       );
     }
     final requestId = ++_requestId;
-    if (_hasExpression &&
-        _expression == expression &&
-        _canSkipEqualExpressionWrite &&
-        !_canvasNeedsAdoption) {
-      return const MathCanvasResult.success(null);
-    }
-    final setter = _setExpression;
-    final revision = _revision;
-    if (setter != null) {
-      final result = await setter(expression, requestId);
-      if (!result.isSuccess) return result;
-      if (requestId != _requestId) {
-        return const MathCanvasResult.success(null);
+    _formulaRequestId = requestId;
+    final bindings = _reconcileBindings(snapshot, retained);
+    _pendingBindings = bindings;
+    _pendingFormulas = snapshot;
+    final completion = _trackOperation();
+    _pendingFormulaCompletion = completion;
+    // A detached controller is itself the source of truth. Commit its
+    // snapshot synchronously so an immediately attached canvas cannot miss a
+    // write while this async API is crossing its first await.
+    if (_setFormulas == null && _setExpression == null) {
+      _pendingFormulas = null;
+      _commitFormulas(snapshot, bindings);
+      const success = MathCanvasResult<void>.success(null);
+      if (!completion.isCompleted) completion.complete(success);
+      if (identical(_pendingFormulaCompletion, completion)) {
+        _pendingFormulaCompletion = null;
       }
-      if (_revision != revision) {
-        return const MathCanvasResult.success(null);
-      }
+      return success;
     }
-    if (_expression == expression) {
-      _hasExpression = true;
-      if (setter == null && expression == null) {
-        _canSkipEqualExpressionWrite = true;
+    MathCanvasResult<void> result;
+    try {
+      late final Future<MathCanvasResult<void>> operation;
+      if (_setFormulas != null) {
+        operation = _setFormulas!(snapshot, requestId);
+      } else if (_setExpression != null) {
+        final expression = snapshot.isEmpty
+            ? null
+            : snapshot.single.rawExpression;
+        operation = _setExpression!(expression, requestId);
+      } else {
+        operation = Future.value(const MathCanvasResult.success(null));
       }
-      return const MathCanvasResult.success(null);
+      result = await operation;
+    } catch (error) {
+      if (identical(_pendingFormulas, snapshot)) _pendingFormulas = null;
+      final failure = _inputFailure(
+        'Unable to render formulas: $error',
+        'formulas',
+        publish: requestId == _formulaRequestId,
+      );
+      if (!completion.isCompleted) completion.complete(failure);
+      if (identical(_pendingFormulaCompletion, completion)) {
+        _pendingFormulaCompletion = null;
+      }
+      return failure;
     }
+    if (identical(_pendingFormulas, snapshot)) _pendingFormulas = null;
+    if (!result.isSuccess || requestId != _formulaRequestId || isDisposed) {
+      if (!completion.isCompleted) completion.complete(result);
+      if (identical(_pendingFormulaCompletion, completion)) {
+        _pendingFormulaCompletion = null;
+      }
+      return result;
+    }
+    _commitFormulas(snapshot, _pendingBindings);
+    const success = MathCanvasResult<void>.success(null);
+    if (!completion.isCompleted) completion.complete(success);
+    if (identical(_pendingFormulaCompletion, completion)) {
+      _pendingFormulaCompletion = null;
+    }
+    return success;
+  }
+
+  void _commitFormulas(
+    List<FormulaEntry> snapshot,
+    Map<String, double> bindings,
+  ) {
+    _noteCanvasCommit();
+    _formulas = snapshot;
+    _orphanParameters = bindings;
+    _hasFormulas = true;
+    _canvasNeedsAdoption = false;
+    final expression = snapshot.length == 1 && snapshot.single.isValid
+        ? snapshot.single.rawExpression
+        : null;
     _expression = expression;
     _hasExpression = true;
     _revision++;
+    _canSkipEqualExpressionWrite =
+        snapshot.isEmpty ||
+        (snapshot.length == 1 &&
+            snapshot.single.visible &&
+            snapshot.single.isValid);
     _emit(expression, MathCanvasChangeSource.host);
-    return const MathCanvasResult.success(null);
+  }
+
+  void _retainFormulaParameters(
+    List<FormulaEntry> formulas, {
+    bool useEffectiveValues = false,
+  }) {
+    _orphanParameters = _reconcileBindings(
+      formulas,
+      _orphanParameters,
+      useEffectiveValues: useEffectiveValues,
+    );
+  }
+
+  Map<String, double> _reconcileBindings(
+    List<FormulaEntry> formulas,
+    Map<String, double> base, {
+    bool useEffectiveValues = false,
+  }) {
+    final retained = Map<String, double>.of(base);
+    final names = <String>{
+      for (final formula in formulas)
+        ...?formula.parsed?.explicitParameterValues.keys,
+      for (final formula in formulas) ...formula.parameterValues.keys,
+      if (useEffectiveValues) ...{
+        for (final formula in formulas) ...?formula.parsed?.parameters,
+        for (final formula in formulas) ..._domainParameterNames(formula),
+      },
+    };
+    final domains = {
+      for (final row in formulas) row: _domainParameterNames(row),
+    };
+    for (final name in names) {
+      final active = formulas.where(
+        (formula) =>
+            formula.parsed?.parameters.contains(name) == true ||
+            domains[formula]!.contains(name),
+      );
+      final users = active.isNotEmpty
+          ? active
+          : formulas.where((row) => row.parameterValues.containsKey(name));
+      final values = [
+        for (final formula in users) _effectiveFormulaParameter(formula, name),
+      ];
+      if (values.isNotEmpty &&
+          values.every((value) => value != null) &&
+          values.skip(1).every((value) => value == values.first)) {
+        retained[name] = values.first!;
+      } else if (values.isNotEmpty) {
+        retained.remove(name);
+      }
+    }
+    return Map.unmodifiable(retained);
+  }
+
+  double? _effectiveFormulaParameter(FormulaEntry formula, String name) {
+    if (formula.parameterValues.containsKey(name)) {
+      return formula.parameterValues[name];
+    }
+    final parsed = formula.parsed;
+    if (parsed?.explicitParameterValues.containsKey(name) == true) {
+      return parsed!.explicitParameterValues[name];
+    }
+    if (parsed?.parameters.contains(name) == true) {
+      return parsed!.parameterValues[name];
+    }
+    for (final source in [
+      if (formula.domainStartExpression?.trim().isNotEmpty == true)
+        formula.domainStartExpression
+      else
+        formula.domainMinExpression,
+      if (formula.domainEndExpression?.trim().isNotEmpty == true)
+        formula.domainEndExpression
+      else
+        formula.domainMaxExpression,
+    ]) {
+      if (source == null || source.isEmpty) continue;
+      final bound = MathExpression.fromInput(
+        source,
+        parameterValues: formula.parameterValues,
+      );
+      if (bound.parameters.contains(name)) {
+        return bound.parameterValues[name];
+      }
+    }
+    return _orphanParameters[name];
+  }
+
+  bool _sameFormulaList(List<FormulaEntry> first, List<FormulaEntry> second) {
+    if (first.length != second.length) return false;
+    for (var i = 0; i < first.length; i++) {
+      final a = first[i];
+      final b = second[i];
+      if (a.rawExpression != b.rawExpression ||
+          a.id != b.id ||
+          a.identity != b.identity ||
+          a.color != b.color ||
+          a.autoColor != b.autoColor ||
+          a.visible != b.visible ||
+          a.domainStartExpression != b.domainStartExpression ||
+          a.domainEndExpression != b.domainEndExpression ||
+          a.includeDomainStart != b.includeDomainStart ||
+          a.includeDomainEnd != b.includeDomainEnd ||
+          a.domainMin != b.domainMin ||
+          a.domainMax != b.domainMax ||
+          a.includeDomainMin != b.includeDomainMin ||
+          a.includeDomainMax != b.includeDomainMax ||
+          a.domainMinExpression != b.domainMinExpression ||
+          a.domainMaxExpression != b.domainMaxExpression ||
+          !_sameNullableObject(a.hiddenPlot3D, b.hiddenPlot3D) ||
+          !mapEquals(
+            a.parsed?.parameterValues ?? const <String, double>{},
+            b.parsed?.parameterValues ?? const <String, double>{},
+          ) ||
+          !mapEquals(
+            a.parsed?.explicitParameterValues ?? const <String, double>{},
+            b.parsed?.explicitParameterValues ?? const <String, double>{},
+          ) ||
+          !mapEquals(a.parameterValues, b.parameterValues)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _sameNullableObject(Object3D? first, Object3D? second) =>
+      first == null || second == null
+      ? first == null && second == null
+      : _sameObject(first, second);
+
+  FormulaEntry _formulaFor(
+    String expression, {
+    Map<String, double> parameters = const {},
+  }) {
+    final parsed = MathExpression.fromInput(
+      expression,
+      parameterValues: parameters,
+    );
+    return FormulaEntry(
+      rawExpression: expression,
+      parsed: parsed,
+      parameterValues: parameters,
+    );
+  }
+
+  Map<String, double> _effectiveFormulaParameters(FormulaEntry formula) {
+    return {
+      ...?formula.parsed?.parameterValues,
+      ..._orphanParameters,
+      ...?formula.parsed?.explicitParameterValues,
+      ...formula.parameterValues,
+    };
+  }
+
+  Set<String> _domainParameterNames(FormulaEntry formula) => {
+    for (final source in [
+      if (formula.domainStartExpression?.trim().isNotEmpty == true)
+        formula.domainStartExpression
+      else
+        formula.domainMinExpression,
+      if (formula.domainEndExpression?.trim().isNotEmpty == true)
+        formula.domainEndExpression
+      else
+        formula.domainMaxExpression,
+    ])
+      if (source != null && source.isNotEmpty)
+        ...MathExpression.fromInput(source).parameters,
+  };
+
+  Set<String> _formulaParameterNames(FormulaEntry formula) =>
+      MathExpression.fromInput(formula.rawExpression).parameters;
+
+  Future<MathCanvasResult<void>> setParameter(String name, double value) =>
+      setParameters({name: value});
+
+  Future<MathCanvasResult<void>> setParameters(
+    Map<String, double> parameters,
+  ) async {
+    if (isDisposed) return _disposedResult();
+    if (parameters.values.any((value) => !value.isFinite)) {
+      return _inputFailure('Parameter values must be finite.', 'parameters');
+    }
+    final base = _pendingFormulas ?? _formulas;
+    if (base.isEmpty) {
+      final updated = Map<String, double>.unmodifiable({
+        ..._writeBindings,
+        ...parameters,
+      });
+      if (_pendingFormulas != null) {
+        _pendingBindings = updated;
+        return _pendingFormulaCompletion!.future;
+      }
+      if (mapEquals(_writeBindings, updated)) {
+        return const MathCanvasResult.success(null);
+      }
+      _orphanParameters = updated;
+      _revision++;
+      _noteCanvasCommit();
+      _emit(_expression, MathCanvasChangeSource.host);
+      return const MathCanvasResult.success(null);
+    }
+    final dependencies = {
+      for (final row in base)
+        row: {...?row.parsed?.parameters, ..._domainParameterNames(row)},
+    };
+    final used = dependencies.values.expand((names) => names).toSet();
+    final updated = <FormulaEntry>[];
+    for (final row in base) {
+      final edits = {
+        for (final e in parameters.entries)
+          if (dependencies[row]!.contains(e.key) ||
+              row.parameterValues.containsKey(e.key) ||
+              !used.contains(e.key))
+            e.key: e.value,
+      };
+      final explicit = {
+        ...?row.parsed?.explicitParameterValues,
+        ...row.parameterValues,
+        ...edits,
+      };
+      updated.add(
+        row.copyWith(
+          parameterValues: Map.unmodifiable(explicit),
+          parsed: row.parsed?.withParameters({
+            ...?row.parsed?.parameterValues,
+            ...explicit,
+          }, explicitParameterValues: explicit),
+        ),
+      );
+    }
+    return setFormulas(updated);
+  }
+
+  Future<MathCanvasResult<void>> setViewport(
+    double xMin,
+    double yMin,
+    double xMax,
+    double yMax,
+  ) async {
+    if (isDisposed) return _disposedResult();
+    if (_canvas != null && _setViewport == null)
+      return _inputFailure(
+        'Attached canvas does not support viewport.',
+        'viewport',
+      );
+    if (![xMin, yMin, xMax, yMax].every((value) => value.isFinite) ||
+        xMax <= xMin ||
+        yMax <= yMin ||
+        !(xMax - xMin).isFinite ||
+        !(yMax - yMin).isFinite) {
+      return _inputFailure(
+        'Viewport bounds must be finite with positive spans.',
+        'viewport',
+      );
+    }
+    final requested = (xMin, yMin, xMax, yMax);
+    if (_pendingViewport != null &&
+        _sameRequested(_pendingViewport!, requested)) {
+      final pending = _pendingViewportCompletion?.future;
+      if (pending != null) return pending;
+      return const MathCanvasResult.success(null);
+    }
+    if (_pendingViewReset &&
+        xMin == -10 &&
+        yMin == -10 &&
+        xMax == 10 &&
+        yMax == 10) {
+      final pending = _pendingResetCompletion?.future;
+      if (pending != null) return pending;
+      return const MathCanvasResult.success(null);
+    }
+    if (_pendingViewport == null &&
+        !_canvasNeedsViewportAdoption &&
+        _viewport != null &&
+        !_pendingViewReset &&
+        _sameRequested(_viewport!, requested)) {
+      _viewportShouldBeAdopted = true;
+      return const MathCanvasResult.success(null);
+    }
+    final replay =
+        _canvasNeedsViewportAdoption &&
+        _viewport != null &&
+        _sameRequested(_viewport!, requested);
+    final previous = _viewport;
+    final requestId = ++_requestId;
+    _viewportRequestId = requestId;
+    _replayRequest = replay ? requestId : null;
+    _pendingViewReset = false;
+    _pendingResetCompletion = null;
+    _pendingViewport = MathCanvasViewport(
+      requestedXMin: xMin,
+      requestedYMin: yMin,
+      requestedXMax: xMax,
+      requestedYMax: yMax,
+      visibleXMin: xMin,
+      visibleYMin: yMin,
+      visibleXMax: xMax,
+      visibleYMax: yMax,
+    );
+    final completion = _trackOperation();
+    _pendingViewportCompletion = completion;
+    if (_setViewport == null) {
+      _viewport = _pendingViewport;
+      _pendingViewport = null;
+      _canvasNeedsViewportAdoption = false;
+      _viewportShouldBeAdopted = true;
+      _noteCanvasCommit();
+      _emit(_expression, MathCanvasChangeSource.host);
+      const success = MathCanvasResult<void>.success(null);
+      if (!completion.isCompleted) completion.complete(success);
+      if (identical(_pendingViewportCompletion, completion)) {
+        _pendingViewportCompletion = null;
+      }
+      return success;
+    }
+    MathCanvasResult<void> result;
+    try {
+      result =
+          await (_setViewport?.call(xMin, yMin, xMax, yMax, requestId) ??
+              Future.value(const MathCanvasResult.success(null)));
+    } catch (error) {
+      if (identical(_pendingViewportCompletion, completion) &&
+          _pendingViewport != null &&
+          _sameRequested(_pendingViewport!, requested)) {
+        _pendingViewport = null;
+      }
+      final failure = _inputFailure(
+        'Unable to update viewport: $error',
+        'viewport',
+        publish: requestId == _viewportRequestId,
+      );
+      if (!completion.isCompleted) completion.complete(failure);
+      if (identical(_pendingViewportCompletion, completion)) {
+        _pendingViewportCompletion = null;
+      }
+      return failure;
+    }
+    if (identical(_pendingViewportCompletion, completion) &&
+        _pendingViewport != null &&
+        _sameRequested(_pendingViewport!, requested)) {
+      _pendingViewport = null;
+    }
+    if (!result.isSuccess || requestId != _viewportRequestId || isDisposed) {
+      if (!completion.isCompleted) completion.complete(result);
+      if (identical(_pendingViewportCompletion, completion)) {
+        _pendingViewportCompletion = null;
+      }
+      return result;
+    }
+    _canvasNeedsViewportAdoption = false;
+    _viewportShouldBeAdopted = true;
+    if (!replay || (_lastChange != null && _lastChange!.value == _expression))
+      _noteCanvasCommit();
+    if (_viewport == null || !_sameRequested(_viewport!, requested)) {
+      _viewport =
+          _pendingViewport ??
+          MathCanvasViewport(
+            requestedXMin: xMin,
+            requestedYMin: yMin,
+            requestedXMax: xMax,
+            requestedYMax: yMax,
+            visibleXMin: xMin,
+            visibleYMin: yMin,
+            visibleXMax: xMax,
+            visibleYMax: yMax,
+          );
+    }
+    if (!replay &&
+        _publishedViewportRequest != requestId &&
+        !_sameViewport(previous, _viewport)) {
+      _emit(_expression, MathCanvasChangeSource.host);
+    }
+    const success = MathCanvasResult<void>.success(null);
+    if (!completion.isCompleted) completion.complete(success);
+    if (identical(_pendingViewportCompletion, completion)) {
+      _pendingViewportCompletion = null;
+    }
+    return success;
+  }
+
+  bool _sameRequested(
+    MathCanvasViewport viewport,
+    (double, double, double, double) requested,
+  ) =>
+      viewport.requestedXMin == requested.$1 &&
+      viewport.requestedYMin == requested.$2 &&
+      viewport.requestedXMax == requested.$3 &&
+      viewport.requestedYMax == requested.$4;
+
+  bool _hasDefaultRequestedViewport(MathCanvasViewport? viewport) =>
+      viewport != null &&
+      viewport.requestedXMin == -10 &&
+      viewport.requestedYMin == -10 &&
+      viewport.requestedXMax == 10 &&
+      viewport.requestedYMax == 10;
+
+  bool _sameViewport(MathCanvasViewport? first, MathCanvasViewport? second) =>
+      identical(first, second) ||
+      (first != null &&
+          second != null &&
+          first.requestedXMin == second.requestedXMin &&
+          first.requestedYMin == second.requestedYMin &&
+          first.requestedXMax == second.requestedXMax &&
+          first.requestedYMax == second.requestedYMax &&
+          first.visibleXMin == second.visibleXMin &&
+          first.visibleYMin == second.visibleYMin &&
+          first.visibleXMax == second.visibleXMax &&
+          first.visibleYMax == second.visibleYMax);
+
+  int? _replayRequest;
+  int? _publishedViewportRequest;
+
+  /// Synchronize viewport readback after a canvas gesture or resize.
+  void recordViewport(
+    (double, double, double, double) requested,
+    (double, double, double, double) visible, {
+    MathCanvasChangeSource source = MathCanvasChangeSource.user,
+    bool notify = true,
+    bool invalidatePending = true,
+  }) {
+    if (isDisposed) return;
+    if (invalidatePending) {
+      _viewportRequestId = ++_requestId;
+      _pendingViewport = null;
+      _pendingViewReset = false;
+      _pendingViewportCompletion = null;
+      _pendingResetCompletion = null;
+    }
+    if (source == MathCanvasChangeSource.user) {
+      _viewportShouldBeAdopted = true;
+    }
+    final priorViewport = _viewport;
+    _viewport = MathCanvasViewport(
+      requestedXMin: requested.$1,
+      requestedYMin: requested.$2,
+      requestedXMax: requested.$3,
+      requestedYMax: requested.$4,
+      visibleXMin: visible.$1,
+      visibleYMin: visible.$2,
+      visibleXMax: visible.$3,
+      visibleYMax: visible.$4,
+    );
+    if (notify &&
+        _viewportRequestId != _replayRequest &&
+        (invalidatePending || !_sameViewport(priorViewport, _viewport))) {
+      _publishedViewportRequest = _viewportRequestId;
+      _noteCanvasCommit();
+      _emit(_expression, source);
+    }
+  }
+
+  Future<MathCanvasResult<void>> resetView() async {
+    if (isDisposed) return _disposedResult();
+    if (_canvas != null && _resetView == null && _setViewport != null)
+      return setViewport(-10, -10, 10, 10);
+    if (_canvas != null && _resetView == null)
+      return _inputFailure(
+        'Attached canvas does not support resetView.',
+        'resetView',
+      );
+    const defaultViewport = MathCanvasViewport(
+      requestedXMin: -10,
+      requestedYMin: -10,
+      requestedXMax: 10,
+      requestedYMax: 10,
+      visibleXMin: -10,
+      visibleYMin: -10,
+      visibleXMax: 10,
+      visibleYMax: 10,
+    );
+    if (_pendingViewReset) {
+      final pending = _pendingResetCompletion?.future;
+      if (pending != null) return pending;
+      return const MathCanvasResult.success(null);
+    }
+    if (_pendingViewport != null &&
+        _hasDefaultRequestedViewport(_pendingViewport)) {
+      final pending = _pendingViewportCompletion?.future;
+      if (pending != null) return pending;
+    }
+    if (!_canvasNeedsViewportAdoption &&
+        ((_pendingViewport != null &&
+                _hasDefaultRequestedViewport(_pendingViewport)) ||
+            (_pendingViewport == null &&
+                _hasDefaultRequestedViewport(_viewport)))) {
+      _viewportShouldBeAdopted = true;
+      return const MathCanvasResult.success(null);
+    }
+    final previous = _viewport;
+    final requestId = ++_requestId;
+    _viewportRequestId = requestId;
+    _pendingViewport = null;
+    _pendingViewportCompletion = null;
+    _pendingViewReset = true;
+    final completion = _trackOperation();
+    _pendingResetCompletion = completion;
+    if (_resetView == null) {
+      _viewport = defaultViewport;
+      _pendingViewReset = false;
+      _canvasNeedsViewportAdoption = false;
+      _viewportShouldBeAdopted = true;
+      _noteCanvasCommit();
+      if (_publishedViewportRequest != requestId &&
+          !_sameViewport(previous, _viewport)) {
+        _emit(_expression, MathCanvasChangeSource.host);
+      }
+      const success = MathCanvasResult<void>.success(null);
+      if (!completion.isCompleted) completion.complete(success);
+      if (identical(_pendingResetCompletion, completion)) {
+        _pendingResetCompletion = null;
+      }
+      return success;
+    }
+    MathCanvasResult<void> result;
+    try {
+      result =
+          await (_resetView?.call(requestId) ??
+              Future.value(const MathCanvasResult.success(null)));
+    } catch (error) {
+      if (identical(_pendingResetCompletion, completion)) {
+        _pendingViewReset = false;
+      }
+      final failure = _inputFailure(
+        'Unable to reset viewport: $error',
+        'viewport',
+        publish: requestId == _viewportRequestId,
+      );
+      if (!completion.isCompleted) completion.complete(failure);
+      if (identical(_pendingResetCompletion, completion)) {
+        _pendingResetCompletion = null;
+      }
+      return failure;
+    }
+    if (identical(_pendingResetCompletion, completion)) {
+      _pendingViewReset = false;
+    }
+    if (!result.isSuccess || requestId != _viewportRequestId || isDisposed) {
+      if (!completion.isCompleted) completion.complete(result);
+      if (identical(_pendingResetCompletion, completion)) {
+        _pendingResetCompletion = null;
+      }
+      return result;
+    }
+    _canvasNeedsViewportAdoption = false;
+    _viewportShouldBeAdopted = true;
+    _noteCanvasCommit();
+    if (identical(previous, _viewport)) _viewport = defaultViewport;
+    if (_publishedViewportRequest != requestId &&
+        !_sameViewport(previous, _viewport)) {
+      _emit(_expression, MathCanvasChangeSource.host);
+    }
+    const success = MathCanvasResult<void>.success(null);
+    if (!completion.isCompleted) completion.complete(success);
+    if (identical(_pendingResetCompletion, completion)) {
+      _pendingResetCompletion = null;
+    }
+    return success;
+  }
+
+  MathCanvasResult<void> _disposedResult() => const MathCanvasResult.failure(
+    MathCanvasError(
+      MathCanvasErrorCategory.disposed,
+      'Controller has been disposed.',
+    ),
+  );
+
+  MathCanvasResult<void> _inputFailure(
+    String message,
+    String field, {
+    bool publish = true,
+  }) {
+    final error = MathCanvasError(
+      MathCanvasErrorCategory.invalidInput,
+      message,
+      field: field,
+    );
+    if (!publish || isDisposed) return MathCanvasResult.failure(error);
+    final onError = _onError;
+    reportError(error);
+    try {
+      onError?.call(message);
+    } catch (_) {
+      // Error reporting must not replace the typed operation result.
+    }
+    return MathCanvasResult.failure(error);
   }
 
   /// Attach a canvas state. Canvas widgets call this from their lifecycle.
   MathCanvasError? attach(
     Object canvas,
     Future<MathCanvasResult<void>> Function(String? expression, int requestId)
-    setter,
-  ) {
+    setter, {
+    Future<MathCanvasResult<void>> Function(List<FormulaEntry>, int)?
+    setFormulas,
+    Future<MathCanvasResult<void>> Function(
+      double,
+      double,
+      double,
+      double,
+      int,
+    )?
+    setViewport,
+    Future<MathCanvasResult<void>> Function(int)? resetView,
+    ValueChanged<String>? onError,
+    bool Function()? isInCoordinateCallback,
+  }) {
     final error = _canAttach(canvas);
     if (error != null) return error;
     _attached(canvas);
     _setExpression = setter;
+    _setFormulas = setFormulas;
+    _setViewport = setViewport;
+    _resetView = resetView;
+    _onError = onError;
+    _isInCoordinateCallback = isInCoordinateCallback;
     return null;
   }
 
@@ -394,12 +1530,53 @@ class MathCanvasController extends _CanvasController<String?> {
   void detach(Object canvas) {
     final wasAttached = identical(_canvas, canvas);
     _detached(canvas);
-    if (wasAttached) _setExpression = null;
+    if (wasAttached) {
+      _releaseBinding(
+        const MathCanvasResult<void>.failure(
+          MathCanvasError(
+            MathCanvasErrorCategory.notReady,
+            'Canvas detached before the operation completed.',
+          ),
+        ),
+      );
+    }
+  }
+
+  // Superseded delegates may still have duplicate callers awaiting completion.
+  final _outstanding = <Completer<MathCanvasResult<void>>>{};
+
+  Completer<MathCanvasResult<void>> _trackOperation() {
+    final operation = Completer<MathCanvasResult<void>>();
+    _outstanding.add(operation);
+    operation.future.then((_) => _outstanding.remove(operation));
+    return operation;
+  }
+
+  void _releaseBinding(MathCanvasResult<void> detachedFailure) {
+    _requestId++;
+    _formulaRequestId = _requestId;
+    _viewportRequestId = _requestId;
+    for (final operation in _outstanding) {
+      if (!operation.isCompleted) operation.complete(detachedFailure);
+    }
+    _outstanding.clear();
+    _pendingFormulas = null;
+    _pendingFormulaCompletion = null;
+    _pendingViewport = null;
+    _pendingViewportCompletion = null;
+    _pendingViewReset = false;
+    _pendingResetCompletion = null;
+    _setExpression = null;
+    _setFormulas = null;
+    _setViewport = null;
+    _resetView = null;
+    _onError = null;
+    _isInCoordinateCallback = null;
   }
 
   @override
   void dispose() {
-    _setExpression = null;
+    _releaseBinding(_disposedResult());
     super.dispose();
   }
 }
