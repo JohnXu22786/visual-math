@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:visual_math/visual_math.dart';
 
+import 'settings_backup.dart';
 import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
 import 'update_dialog.dart';
@@ -35,9 +39,9 @@ class VisualMathExampleApp extends StatefulWidget {
 }
 
 class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
-  static const _themeKey = 'visual_math_app_theme';
-  static const _languageKey = 'visual_math_app_language';
-  static const _mathModeKey = 'math_drawing_mathematical_input';
+  static const _themeKey = visualMathThemePreference;
+  static const _languageKey = visualMathLanguagePreference;
+  static const _mathModeKey = visualMathInputPreference;
 
   ThemeMode _themeMode = ThemeMode.system;
   bool _isEnglish = false;
@@ -112,8 +116,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   }
 
   Future<void> _setThemeMode(ThemeMode value) async {
-    setState(() => _themeMode = value);
-    await (await SharedPreferences.getInstance()).setString(
+    final saved = await (await SharedPreferences.getInstance()).setString(
       _themeKey,
       switch (value) {
         ThemeMode.light => 'light',
@@ -121,19 +124,26 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
         ThemeMode.system => 'system',
       },
     );
+    if (!saved) throw StateError('Could not save the theme preference.');
+    if (mounted) setState(() => _themeMode = value);
   }
 
   Future<void> _setLanguage(bool english) async {
-    setState(() => _isEnglish = english);
-    await (await SharedPreferences.getInstance()).setString(
+    final saved = await (await SharedPreferences.getInstance()).setString(
       _languageKey,
       english ? 'en' : 'zh',
     );
+    if (!saved) throw StateError('Could not save the language preference.');
+    if (mounted) setState(() => _isEnglish = english);
   }
 
   Future<void> _setMathematicalMode(bool value) async {
-    setState(() => _mathematicalMode = value);
-    await (await SharedPreferences.getInstance()).setBool(_mathModeKey, value);
+    final saved = await (await SharedPreferences.getInstance()).setBool(
+      _mathModeKey,
+      value,
+    );
+    if (!saved) throw StateError('Could not save the math input preference.');
+    if (mounted) setState(() => _mathematicalMode = value);
   }
 
   @override
@@ -280,9 +290,9 @@ class _VisualMathShell extends StatefulWidget {
   final bool isEnglish;
   final ThemeMode themeMode;
   final bool mathematicalMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
-  final ValueChanged<bool> onLanguageChanged;
-  final ValueChanged<bool> onMathematicalModeChanged;
+  final Future<void> Function(ThemeMode) onThemeModeChanged;
+  final Future<void> Function(bool) onLanguageChanged;
+  final Future<void> Function(bool) onMathematicalModeChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final String? warningSummary;
 

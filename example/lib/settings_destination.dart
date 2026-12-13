@@ -1,5 +1,11 @@
 part of 'main.dart';
 
+const _backupType = XTypeGroup(
+  label: 'Visual Math backup',
+  extensions: ['zip'],
+  mimeTypes: ['application/zip'],
+);
+
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
     required this.documentStorage,
@@ -18,9 +24,9 @@ class _SettingsDestination extends StatefulWidget {
   final bool isActive;
   final ThemeMode themeMode;
   final bool mathematicalMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
-  final ValueChanged<bool> onLanguageChanged;
-  final ValueChanged<bool> onMathematicalModeChanged;
+  final Future<void> Function(ThemeMode) onThemeModeChanged;
+  final Future<void> Function(bool) onLanguageChanged;
+  final Future<void> Function(bool) onMathematicalModeChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
 
   @override
@@ -28,8 +34,8 @@ class _SettingsDestination extends StatefulWidget {
 }
 
 class _SettingsDestinationState extends State<_SettingsDestination> {
-  static const _mathModeKey = 'math_drawing_mathematical_input';
   bool _checkingForUpdates = false;
+  bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
 
   @override
@@ -49,7 +55,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
 
   Future<void> _refreshMathematicalMode() async {
     final preferences = await SharedPreferences.getInstance();
-    final value = preferences.getBool(_mathModeKey) ?? widget.mathematicalMode;
+    final value =
+        preferences.getBool(visualMathInputPreference) ??
+        widget.mathematicalMode;
     if (mounted && value != widget.mathematicalMode) {
       widget.onMathematicalModeChanged(value);
     }
@@ -146,6 +154,49 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                   onSelectionChanged: (selection) =>
                       widget.onMathematicalModeChanged(selection.first),
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Data' : '数据'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              _settingHeader(
+                Icons.backup_outlined,
+                isEnglish ? 'Backup and restore' : '备份与恢复',
+                isEnglish
+                    ? 'Save or share drawings and app settings in a ZIP file'
+                    : '将绘图和应用设置保存或分享为 ZIP 文件',
+                theme,
+              ),
+              ListTile(
+                key: const ValueKey('settings-export-backup'),
+                leading: const Icon(Icons.file_download_outlined),
+                title: Text(isEnglish ? 'Export backup' : '导出备份'),
+                onTap: _managingData ? null : _exportBackup,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('settings-restore-backup'),
+                leading: const Icon(Icons.file_upload_outlined),
+                title: Text(isEnglish ? 'Restore backup' : '恢复备份'),
+                onTap: _managingData ? null : _restoreBackup,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('settings-clear-data'),
+                leading: Icon(
+                  Icons.delete_outline,
+                  color: theme.colorScheme.error,
+                ),
+                title: Text(
+                  isEnglish ? 'Clear drawings and settings' : '清除绘图和设置',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+                onTap: _managingData ? null : _confirmClearData,
               ),
             ],
           ),
@@ -369,6 +420,238 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       ),
     ),
   );
+
+  Future<void> _exportBackup() async {
+    setState(() => _managingData = true);
+    try {
+      final names = await widget.documentStorage.listNames();
+      final drawings = <MathDrawingDocument>[];
+      for (final name in names) {
+        final drawing = await widget.documentStorage.load(name);
+        if (drawing == null) {
+          throw FormatException('Could not read drawing "$name".');
+        }
+        drawings.add(drawing);
+      }
+      final preferences = await SharedPreferences.getInstance();
+      final bytes = VisualMathSettingsBackup.encode(
+        settings: VisualMathAppSettings(
+          language: widget.isEnglish ? 'en' : 'zh',
+          theme: switch (widget.themeMode) {
+            ThemeMode.light => 'light',
+            ThemeMode.dark => 'dark',
+            ThemeMode.system => 'system',
+          },
+          mathematicalInput:
+              preferences.getBool(visualMathInputPreference) ??
+              widget.mathematicalMode,
+        ),
+        drawings: drawings,
+      );
+      final file = XFile.fromData(
+        Uint8List.fromList(bytes),
+        mimeType: 'application/zip',
+        name: 'visual-math-backup.zip',
+      );
+      final isMobile =
+          !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS);
+      var exported = false;
+      if (isMobile) {
+        final renderObject = context.findRenderObject();
+        final origin = renderObject is RenderBox
+            ? renderObject.localToGlobal(Offset.zero) & renderObject.size
+            : null;
+        final result = await SharePlus.instance.share(
+          backupShareParams(file, sharePositionOrigin: origin),
+        );
+        exported = backupShareSucceeded(result);
+      } else {
+        final location = await getSaveLocation(
+          acceptedTypeGroups: [_backupType],
+          suggestedName: 'visual-math-backup.zip',
+        );
+        if (location == null || !mounted) return;
+        await file.saveTo(kIsWeb ? '' : location.path);
+        exported = true;
+      }
+      if (mounted && exported) {
+        _showMessage(
+          isMobile
+              ? (widget.isEnglish ? 'Backup shared.' : '备份已分享。')
+              : (widget.isEnglish ? 'Backup exported.' : '备份已导出。'),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          widget.isEnglish
+              ? 'Could not export backup: $error'
+              : '导出备份失败：$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _managingData = false);
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    setState(() => _managingData = true);
+    try {
+      final selected = await openFile(acceptedTypeGroups: [_backupType]);
+      if (selected == null || !mounted) return;
+      final backup = VisualMathSettingsBackup.decode(
+        await selected.readAsBytes(),
+      );
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(widget.isEnglish ? 'Restore backup?' : '恢复备份？'),
+          content: Text(
+            widget.isEnglish
+                ? 'Restore ${backup.drawings.length} drawing(s) and replace language, theme, and math input settings? Existing drawings with the same name will be kept; restored copies will get a new name.'
+                : '恢复 ${backup.drawings.length} 个绘图并替换语言、主题和数学输入设置？同名的现有绘图会保留，恢复的副本将使用新名称。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(widget.isEnglish ? 'Cancel' : '取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(widget.isEnglish ? 'Restore' : '恢复'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final previousSettings = await _currentSettings();
+      await restoreBackupData(
+        storage: widget.documentStorage,
+        drawings: backup.drawings,
+        settings: backup.settings,
+        previousSettings: previousSettings,
+        applySettings: _applySettings,
+      );
+      if (mounted) {
+        _showMessage(widget.isEnglish ? 'Backup restored.' : '备份已恢复。');
+      }
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          widget.isEnglish
+              ? 'Could not restore backup: $error'
+              : '恢复备份失败：$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _managingData = false);
+    }
+  }
+
+  Future<void> _confirmClearData() async {
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(widget.isEnglish ? 'Clear app data?' : '清除应用数据？'),
+        content: Text(
+          widget.isEnglish
+              ? 'This removes every saved drawing and resets language, theme, and math input settings.'
+              : '此操作会删除所有已保存的绘图，并重置语言、主题和数学输入设置。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(widget.isEnglish ? 'Cancel' : '取消'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(widget.isEnglish ? 'Continue' : '继续'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(widget.isEnglish ? 'Confirm deletion' : '再次确认删除'),
+        content: Text(
+          widget.isEnglish
+              ? 'This cannot be undone. Delete all drawings and app settings now?'
+              : '此操作无法撤销。现在删除所有绘图和应用设置吗？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(widget.isEnglish ? 'Keep data' : '保留数据'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(widget.isEnglish ? 'Delete everything' : '全部删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _managingData = true);
+    try {
+      final previousSettings = await _currentSettings();
+      await clearBackupData(
+        storage: widget.documentStorage,
+        resetSettings: () => _applySettings(
+          const VisualMathAppSettings(
+            language: 'zh',
+            theme: 'system',
+            mathematicalInput: true,
+          ),
+        ),
+        restoreSettings: () => _applySettings(previousSettings),
+      );
+      if (mounted)
+        _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          widget.isEnglish
+              ? 'Could not clear app data: $error'
+              : '清除应用数据失败：$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _managingData = false);
+    }
+  }
+
+  Future<VisualMathAppSettings> _currentSettings() async {
+    final preferences = await SharedPreferences.getInstance();
+    return VisualMathAppSettings(
+      language: widget.isEnglish ? 'en' : 'zh',
+      theme: switch (widget.themeMode) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      },
+      mathematicalInput:
+          preferences.getBool(visualMathInputPreference) ??
+          widget.mathematicalMode,
+    );
+  }
+
+  Future<void> _applySettings(VisualMathAppSettings settings) async {
+    await widget.onLanguageChanged(settings.language == 'en');
+    await widget.onThemeModeChanged(switch (settings.theme) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    });
+    await widget.onMathematicalModeChanged(settings.mathematicalInput);
+  }
 
   Future<void> _checkForUpdates({bool silent = false}) async {
     if (_checkingForUpdates) return;
