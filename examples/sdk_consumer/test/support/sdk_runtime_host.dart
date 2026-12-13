@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+// Keep the 3.47-compatible Material entry point for the declared minimum SDK.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
