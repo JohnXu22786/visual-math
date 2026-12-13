@@ -470,10 +470,11 @@ requirements described below; it is not the canvas used by
 
 For the v0.3 validation snapshot and current limitations, see the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
 
-Historical build and runtime evidence is dated and tied to its recorded commit
-in the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
-It is not evidence for the current release-candidate checkout; current evidence
-will be recorded separately.
+Historical build and runtime evidence remains tied to its recorded commit. The
+0.3.0-rc.1 validation on `2be14a8` passed network-disabled Web, Linux, and
+Android runtime checks; details and platform-specific limits are in the
+[platform validation record](docs/roadmap/v0.3-platform-validation.md). No
+physical devices were tested.
 
 | Target | `MathCanvas` and `MathCanvas3D` | Formula editor | Separate `MathCanvasWebView` |
 | --- | --- | --- | --- |
@@ -516,8 +517,10 @@ compatible versions, so check the plugin's current setup guide as needed:
   Android Gradle Plugin 7.3.0 or later. Flutter 3.47.8-generated hosts default
   to AGP 9.1.0 / Gradle 9.3.1, which is incompatible with this WebView plugin
   release because it still references `proguard-android.txt`. The current RC
-  Android build matrix passes with AGP 8.13.2 / Gradle 8.14.3; the offline
-  emulator runtime check is still being validated.
+  Android build matrix passes with AGP 8.13.2 / Gradle 8.14.3. The offline
+  Android emulator runtime test passed with Temurin 17 in [CI run
+  49107853484](https://github.com/JohnXu22786/visual-math/actions/runs/49107853484);
+  physical-device behavior remains unverified.
 - iOS: iOS 12 or later and Xcode 15 or later.
 - macOS: macOS 10.14 or later and Xcode 15 or later.
 - Windows: NuGet CLI on `PATH` and the Microsoft Edge WebView2 Runtime
