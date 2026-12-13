@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1365,6 +1366,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
+  bool get _deferFocusUntilReady =>
+      kIsWeb || defaultTargetPlatform == TargetPlatform.linux;
+
   bool _reparenting = false;
 
   @override
@@ -1411,8 +1415,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
         await _evaluateQueued(method: 'activate');
       }
     });
-    // A source-only row may attach its first iframe after this request.
-    if (kIsWeb && !_ready && !_usesFallback) {
+    // An embedded document may finish attaching after this request.
+    if (_deferFocusUntilReady && !_ready && !_usesFallback) {
       _focusOnReady = () {
         if (mounted &&
             generation == _webGeneration &&
@@ -1438,7 +1442,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     final activation = _activationGeneration;
     return _enqueue(() async {
       if (isCurrent?.call() == false) return;
-      if (kIsWeb && activation == _activationGeneration) {
+      if (_deferFocusUntilReady && activation == _activationGeneration) {
         _activationGeneration++;
         _focusOnReady = null;
       }
@@ -1674,6 +1678,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                               KeyedSubtree(
                                 key: ValueKey(generation),
                                 child: buildMathEditor(
+                                  obscured: !ready || _hasUnsupportedSyntax,
                                   onAttached: () {
                                     if (mounted &&
                                         generation == _webGeneration &&
