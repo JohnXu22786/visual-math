@@ -15,9 +15,8 @@ is tied to its recorded commit.
 
 ## Install
 
-The package has not been published. To try
-the checkout from a neighboring directory, add it to your app's
-`pubspec.yaml`:
+To try the current development version from a neighboring directory, add it to
+your app's `pubspec.yaml`:
 
 ```yaml
 dependencies:
@@ -469,8 +468,8 @@ requirements described below; it is not the canvas used by
 
 For the v0.3 validation snapshot and current limitations, see the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
 
-Historical build and runtime evidence remains tied to its recorded commit. The
-0.3.0-rc.1 validation on `4e9f21f` passed network-disabled Web, Linux, and
+Historical build and runtime evidence remains tied to its recorded commit.
+Validation recorded for commit `4e9f21f` passed network-disabled Web, Linux, and
 Android runtime checks; details and platform-specific limits are in the
 [platform validation record](docs/roadmap/v0.3-platform-validation.md). No
 physical devices were tested.
