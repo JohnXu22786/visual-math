@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../models/math_expression.dart';
+import 'jsxgraph.g.dart';
 import 'math_canvas_webview_loader.dart'
-    if (dart.library.html) 'math_canvas_webview_loader_web.dart';
+    if (dart.library.js_interop) 'math_canvas_webview_loader_web.dart';
 
 /// Callback types for WebView → Flutter communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, dynamic>> points);
@@ -19,13 +19,7 @@ typedef OnViewportChange = void Function(
 typedef OnReady = void Function();
 typedef OnError = void Function(String message);
 
-/// A WebView-based canvas that renders math functions using JSXGraph.
-///
-/// The generated page downloads JSXGraph JavaScript and CSS from jsDelivr when
-/// loaded. Network access to `cdn.jsdelivr.net` is therefore required; this
-/// widget has no pure-Flutter graph fallback.
-///
-/// This widget wraps [InAppWebView] with a full HTML page containing JSXGraph.
+/// An offline JSXGraph canvas in a native WebView or a direct Web iframe.
 /// It provides two-way communication:
 /// - Flutter → WebView: update expression, parameters, viewport
 /// - WebView → Flutter: coordinate updates, viewport changes, ready signal
@@ -64,7 +58,7 @@ class MathCanvasWebView extends StatefulWidget {
   /// Build a complete HTML document with JSXGraph for 2D function plotting.
   ///
   /// The HTML includes:
-  /// - JSXGraph library loaded from CDN
+  /// - Embedded JSXGraph library and styles
   /// - A board with axes, grid, pan, and zoom
   /// - JavaScript channel communication bridge for Flutter ↔ WebView
   /// - Dynamic expression updating via window.setExpression()
@@ -94,9 +88,8 @@ class MathCanvasWebView extends StatefulWidget {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <script src="https://cdn.jsdelivr.net/npm/jsxgraph/distrib/jsxgraphcore.js">
-  </script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/jsxgraph/distrib/jsxgraph.css" />
+  <script id="jsxgraph-core">$jsxGraphScript</script>
+  <style>$jsxGraphStyle</style>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
@@ -171,7 +164,11 @@ class MathCanvasWebView extends StatefulWidget {
       } catch(e) {
         console.error('Flutter bridge error:', e);
       }
-      // The web implementation forwards same-origin iframe console messages.
+      if (window.frameElement) {
+        window.frameElement.dispatchEvent(new CustomEvent('math-canvas', {detail: payload}));
+        return;
+      }
+      // Native fallback for platforms without the handler bridge.
       console.log('MATH_CANVAS_MESSAGE:' + payload);
     }
 
@@ -424,8 +421,8 @@ class _CanvasCommand {
 }
 
 class MathCanvasWebViewState extends State<MathCanvasWebView> {
-  InAppWebViewController? _webViewController;
-  final _htmlLoader = MathCanvasHtmlLoader();
+  CanvasController? _webViewController;
+
   bool _loadFinished = false;
   Set<String> _allowedParameters = {};
   final List<_CanvasCommand> _pendingCommands = [];
@@ -434,7 +431,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   final Map<String, double> _appliedParameters = {};
   bool _pageReady = false;
   bool _startupComplete = false;
-  InAppWebViewController? _drainingController;
+  CanvasController? _drainingController;
 
   @override
   void initState() {
@@ -537,11 +534,11 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     _pageReady = false;
     _startupComplete = false;
     _pendingCommands.clear();
-    _htmlLoader.dispose();
+
     super.dispose();
   }
 
-  void _onWebViewCreated(InAppWebViewController controller) {
+  void _onWebViewCreated(CanvasController controller) {
     if (_webViewController != null) _cancelPendingFutures();
     if (_loadedInitialExpression == widget.initialExpression) {
       final replay = <_CanvasCommand>[];
@@ -574,29 +571,6 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     _pageReady = false;
     _startupComplete = false;
 
-    // Set up JavaScript channel for WebView → Flutter communication.
-    // The web platform of flutter_inappwebview does not implement
-    // addJavaScriptHandler (UnimplementedError). Guard the registration so
-    // the initial HTML below still loads on web — only the message bridge
-    // is unavailable there.
-    try {
-      controller.addJavaScriptHandler(
-        handlerName: 'MathCanvasChannel',
-        callback: (args) {
-          if (args.isEmpty) return;
-          try {
-            final message =
-                jsonDecode(args[0] as String) as Map<String, dynamic>;
-            _handleWebViewMessage(message);
-          } catch (e) {
-            debugPrint('[MathCanvas] Failed to parse WebView message: $e');
-          }
-        },
-      );
-    } catch (e) {
-      debugPrint('[MathCanvas] JS handler bridge unavailable: $e');
-    }
-
     // Load initial HTML
     final initialParsed = MathExpression.fromInput(widget.initialExpression);
     final initialAllowedParameters =
@@ -622,7 +596,15 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       initialExpression,
       initialParameters: initialParameters,
     );
-    _htmlLoader.load(controller, html);
+    controller.load(html).catchError((Object error) {
+      _loadError(controller, error.toString());
+    });
+  }
+
+  void _loadError(CanvasController controller, String description) {
+    if (!mounted || _loadFinished || controller != _webViewController) return;
+    setState(() => _loadFinished = true);
+    widget.onError?.call('WebView加载失败: $description');
   }
 
   void _handleWebViewMessage(Map<String, dynamic> message) {
@@ -738,32 +720,19 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
 
     return Stack(
       children: [
-        InAppWebView(
-          initialSettings: InAppWebViewSettings(
-            javaScriptEnabled: true,
-            transparentBackground: true,
-            verticalScrollBarEnabled: false,
-            horizontalScrollBarEnabled: false,
-            disableDefaultErrorPage: true,
-            supportZoom: false,
-          ),
-          onWebViewCreated: _onWebViewCreated,
-          onConsoleMessage: (ctrl, consoleMessage) {
-            if (ctrl.platform != _webViewController?.platform) return;
-            const prefix = 'MATH_CANVAS_MESSAGE:';
-            if (!consoleMessage.message.startsWith(prefix)) return;
+        buildCanvasView(
+          onCreated: _onWebViewCreated,
+          onMessage: (ctrl, payload) {
+            if (!mounted || ctrl != _webViewController) return;
             try {
-              final message = jsonDecode(
-                consoleMessage.message.substring(prefix.length),
-              ) as Map<String, dynamic>;
+              final message = jsonDecode(payload) as Map<String, dynamic>;
               _handleWebViewMessage(message);
             } catch (e) {
               debugPrint('[MathCanvas] Failed to parse WebView message: $e');
             }
           },
-          onLoadStop: (ctrl, url) async {
-            if (_loadFinished || ctrl.platform != _webViewController?.platform)
-              return;
+          onLoaded: (ctrl) async {
+            if (_loadFinished || ctrl != _webViewController) return;
             var initialized = false;
             try {
               initialized =
@@ -774,17 +743,14 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
             } catch (e) {
               debugPrint('[MathCanvas] Initialization check failed: $e');
             }
-            if (!mounted ||
-                _loadFinished ||
-                ctrl.platform != _webViewController?.platform)
-              return;
+            if (!mounted || _loadFinished || ctrl != _webViewController) return;
             setState(() {
               _loadFinished = true;
             });
             if (initialized) {
               _pageReady = true;
               await _drainCommands();
-              if (mounted && ctrl.platform == _webViewController?.platform) {
+              if (mounted && ctrl == _webViewController) {
                 _startupComplete = true;
                 widget.onReady?.call();
               }
@@ -792,15 +758,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               widget.onError?.call('绘图引擎初始化失败');
             }
           },
-          onReceivedError: (ctrl, request, error) {
-            if (request.isForMainFrame == false ||
-                _loadFinished ||
-                ctrl.platform != _webViewController?.platform)
-              return;
-            debugPrint('[MathCanvas] Load error: ${error.description}');
-            if (mounted) setState(() => _loadFinished = true);
-            widget.onError?.call('WebView加载失败: ${error.description}');
-          },
+          onError: _loadError,
         ),
         // Loading overlay
         if (!_loadFinished)

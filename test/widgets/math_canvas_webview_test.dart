@@ -422,6 +422,19 @@ void main() {
   });
 
   group('MathCanvasWebView - buildMathHtml', () {
+    test(
+      'standalone documents include the engine with no external resources',
+      () {
+        final html = MathCanvasWebView.buildMathHtml('x');
+        expect(
+          RegExp(r'<(script|link)\s+[^>]*(src|href)=').hasMatch(html),
+          isFalse,
+        );
+        expect(html, contains('JSXGraph 1.14.4'));
+        expect(html, contains('.jxgbox'));
+      },
+    );
+
     test('parameter named __vmParams remains available to plotted formula', () {
       const parameterValue = 3.5;
       final expression = MathExpression.toJsExpression('__vmParams');
