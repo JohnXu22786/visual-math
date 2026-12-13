@@ -36,14 +36,23 @@ class _FailingRestoreStorage extends MathDrawingStorage {
 
 class _FailingClearStorage extends MathDrawingStorage {
   final drawings = <String, MathDrawingDocument>{};
+  final unreadableNames = <String>{};
   var deletes = 0;
   bool failOnSecondDelete = true;
 
   @override
-  Future<List<String>> listNames() async => drawings.keys.toList();
+  Future<List<String>> listNames() async => [
+    ...drawings.keys,
+    ...unreadableNames,
+  ];
 
   @override
-  Future<MathDrawingDocument?> load(String name) async => drawings[name];
+  Future<MathDrawingDocument?> load(String name) async {
+    if (unreadableNames.contains(name)) {
+      throw const FormatException('Malformed drawing');
+    }
+    return drawings[name];
+  }
 
   @override
   Future<void> save(
@@ -62,6 +71,7 @@ class _FailingClearStorage extends MathDrawingStorage {
       throw StateError('Storage unavailable');
     }
     drawings.remove(name);
+    unreadableNames.remove(name);
   }
 }
 
@@ -303,6 +313,25 @@ void main() {
     for (final entry in before.entries) {
       expect(storage.drawings[entry.key]?.encode(), entry.value.encode());
     }
+  });
+
+  test('clear deletes drawings whose contents cannot be decoded', () async {
+    final storage = _FailingClearStorage()
+      ..failOnSecondDelete = false
+      ..drawings['Quadratic'] = document
+      ..unreadableNames.add('Malformed');
+    var settingsReset = false;
+
+    await clearBackupData(
+      storage: storage,
+      resetSettings: () async {
+        settingsReset = true;
+      },
+      restoreSettings: () async {},
+    );
+
+    expect(settingsReset, isTrue);
+    expect(await storage.listNames(), isEmpty);
   });
 
   test(

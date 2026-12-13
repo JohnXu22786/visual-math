@@ -265,20 +265,31 @@ Future<void> clearBackupData({
   required Future<void> Function() restoreSettings,
 }) async {
   final drawings = <MathDrawingDocument>[];
+  final unreadableNames = <String>[];
   for (final name in await storage.listNames()) {
-    final drawing = await storage.load(name);
-    if (drawing == null) {
-      throw FormatException('Could not read drawing "$name" before clearing.');
+    try {
+      final drawing = await storage.load(name);
+      if (drawing == null) {
+        unreadableNames.add(name);
+      } else {
+        drawings.add(drawing);
+      }
+    } on FormatException {
+      unreadableNames.add(name);
     }
-    drawings.add(drawing);
   }
   var settingsStarted = false;
   try {
+    settingsStarted = true;
+    await resetSettings();
     for (final drawing in drawings) {
       await storage.delete(drawing.name);
     }
-    settingsStarted = true;
-    await resetSettings();
+    // Remove unreadable documents after every reversible operation has
+    // succeeded. They cannot be snapshotted through the typed storage API.
+    for (final name in unreadableNames) {
+      await storage.delete(name);
+    }
   } on Object catch (error, stackTrace) {
     final rollbackErrors = <Object>[];
     if (settingsStarted) {
@@ -299,6 +310,22 @@ Future<void> clearBackupData({
               'Could not restore "${drawing.name}" because another drawing now uses that name.',
             ),
           );
+        }
+      } on Object catch (rollbackError) {
+        rollbackErrors.add(rollbackError);
+      }
+    }
+    if (unreadableNames.isNotEmpty) {
+      try {
+        final remainingNames = await storage.listNames();
+        for (final name in unreadableNames) {
+          if (!remainingNames.contains(name)) {
+            rollbackErrors.add(
+              StateError(
+                'Could not restore unreadable drawing "$name" after clear failed.',
+              ),
+            );
+          }
         }
       } on Object catch (rollbackError) {
         rollbackErrors.add(rollbackError);

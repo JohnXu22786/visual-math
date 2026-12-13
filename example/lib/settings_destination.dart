@@ -159,49 +159,6 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
           ),
         ),
         const SizedBox(height: 24),
-        _sectionHeader(theme, isEnglish ? 'Data' : '数据'),
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              _settingHeader(
-                Icons.backup_outlined,
-                isEnglish ? 'Backup and restore' : '备份与恢复',
-                isEnglish
-                    ? 'Save or share drawings and app settings in a ZIP file'
-                    : '将绘图和应用设置保存或分享为 ZIP 文件',
-                theme,
-              ),
-              ListTile(
-                key: const ValueKey('settings-export-backup'),
-                leading: const Icon(Icons.file_download_outlined),
-                title: Text(isEnglish ? 'Export backup' : '导出备份'),
-                onTap: _managingData ? null : _exportBackup,
-              ),
-              const Divider(height: 1),
-              ListTile(
-                key: const ValueKey('settings-restore-backup'),
-                leading: const Icon(Icons.file_upload_outlined),
-                title: Text(isEnglish ? 'Restore backup' : '恢复备份'),
-                onTap: _managingData ? null : _restoreBackup,
-              ),
-              const Divider(height: 1),
-              ListTile(
-                key: const ValueKey('settings-clear-data'),
-                leading: Icon(
-                  Icons.delete_outline,
-                  color: theme.colorScheme.error,
-                ),
-                title: Text(
-                  isEnglish ? 'Clear drawings and settings' : '清除绘图和设置',
-                  style: TextStyle(color: theme.colorScheme.error),
-                ),
-                onTap: _managingData ? null : _confirmClearData,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 24),
         _sectionHeader(theme, isEnglish ? 'Developer' : '开发者'),
         Card(
           clipBehavior: Clip.antiAlias,
@@ -247,6 +204,49 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                         HostOwnedCompositionPage(isEnglish: isEnglish),
                   ),
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader(theme, isEnglish ? 'Data' : '数据'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              _settingHeader(
+                Icons.backup_outlined,
+                isEnglish ? 'Backup and restore' : '备份与恢复',
+                isEnglish
+                    ? 'Save or share drawings and app settings in a ZIP file'
+                    : '将绘图和应用设置保存或分享为 ZIP 文件',
+                theme,
+              ),
+              ListTile(
+                key: const ValueKey('settings-export-backup'),
+                leading: const Icon(Icons.file_download_outlined),
+                title: Text(isEnglish ? 'Export backup' : '导出备份'),
+                onTap: _managingData ? null : _exportBackup,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('settings-restore-backup'),
+                leading: const Icon(Icons.file_upload_outlined),
+                title: Text(isEnglish ? 'Restore backup' : '恢复备份'),
+                onTap: _managingData ? null : _restoreBackup,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('settings-clear-data'),
+                leading: Icon(
+                  Icons.delete_outline,
+                  color: theme.colorScheme.error,
+                ),
+                title: Text(
+                  isEnglish ? 'Clear drawings and settings' : '清除绘图和设置',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+                onTap: _managingData ? null : _confirmClearData,
               ),
             ],
           ),
