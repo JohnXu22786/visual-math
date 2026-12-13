@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
@@ -50,7 +52,7 @@ void main() {
     expect(find.byTooltip('End tool and return to Move'), findsOneWidget);
   });
 
-  testWidgets('resolved instruction flag does not skip fallback tooltip', (
+  testWidgets('move tool does not show a persistent instruction row', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -69,8 +71,111 @@ void main() {
 
     expect(
       find.text('en:移动 · en:拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图'),
-      findsOneWidget,
+      findsNothing,
     );
+  });
+
+  testWidgets(
+    'compact toolbar exposes the complete group menu and selected tools',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      var active = ConstructionTool.move;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Math3DToolbar(
+                activeTool: active,
+                onToolSelected: (tool) => setState(() => active = tool),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byType(Math3DToolbar)).height,
+        lessThanOrEqualTo(60),
+      );
+      expect(find.byType(DropdownButton<ToolGroup>), findsOneWidget);
+      expect(find.text('移动 · 拖动点移动对象；点击已选点切换平面/高度移动；空白处拖动旋转视图'), findsNothing);
+      final moveFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is IconButton &&
+            widget.icon is Icon &&
+            (widget.icon as Icon).icon ==
+                ToolInfo.all[ConstructionTool.move]!.iconData,
+      );
+      final move = tester.widget<IconButton>(moveFinder);
+      expect(move.style!.backgroundColor!.resolve({}), isNotNull);
+      final semantics = tester.ensureSemantics();
+      try {
+        expect(
+          tester
+              .getSemantics(
+                find.bySemanticsLabel(
+                  ToolInfo.all[ConstructionTool.move]!.name,
+                ),
+              )
+              .flagsCollection
+              .isSelected,
+          Tristate.isTrue,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      await tester.tap(find.byType(PopupMenuButton<ConstructionTool>));
+      await tester.pumpAndSettle();
+      for (final tool in ToolGroup.basic.tools) {
+        expect(find.text(ToolInfo.all[tool]!.name), findsOneWidget);
+      }
+      await tester.tap(find.text(ToolInfo.all[ConstructionTool.cube]!.name));
+      await tester.pumpAndSettle();
+      expect(active, ConstructionTool.cube);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('short landscape keeps the compact toolbar within the shell', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 360);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Math3DToolbar(
+                activeTool: ConstructionTool.move,
+                onToolSelected: (_) {},
+              ),
+              const Expanded(child: ColoredBox(color: Colors.black12)),
+            ],
+          ),
+        ),
+      ),
+    );
+    final toolbar = tester.getRect(find.byType(Math3DToolbar));
+    expect(toolbar.height, lessThanOrEqualTo(60));
+    expect(toolbar.bottom, lessThanOrEqualTo(360));
+    expect(
+      tester
+          .getRect(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox && widget.color == Colors.black12,
+            ),
+          )
+          .height,
+      greaterThan(250),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('command feedback follows the current label resolver', (

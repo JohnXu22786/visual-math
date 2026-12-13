@@ -99,8 +99,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
   /// All formula rows (each is equal).
   final List<_FormulaState> _formulas = [];
   bool _autoColorCycleStarted = false;
+  final _formulaListKey = GlobalKey();
   final ScrollController _formulaScroll = ScrollController();
-  double? _workspaceHeight;
+  Size? _workspaceSize;
   bool _showLocalAnalysis = false;
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
@@ -2292,11 +2293,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }) async {
     final formula = _activeFormula;
     final activation = formula?.webActivationAwaitingFlush;
+    if (invalidatePendingActivation) editor.invalidatePendingActivation();
     if (formula == null || activation == null) {
-      await editor.dismiss(invalidateActivation: invalidatePendingActivation);
+      await editor.dismiss();
       return;
     }
-    if (invalidatePendingActivation) editor.invalidatePendingActivation();
     final blurred = await editor.blurAndFlush();
     if (!mounted ||
         !blurred ||
@@ -3010,7 +3011,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   /// Append a row, mounting it first when the list is scrolled away.
-  void addAndFocusFormula() {
+  void addAndFocusFormula() => _appendFormula(focus: true);
+
+  void _appendFormula({required bool focus}) {
     _addFormula();
     final row = _formulas.last;
     final activation = _editorActivation;
@@ -3027,7 +3030,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
         return;
       }
       if (row.rowKey.currentContext == null) {
-        _formulaScroll.jumpTo(_formulaScroll.position.maxScrollExtent);
+        // A long trailing parameter panel can put the last formula far
+        // above maxScrollExtent. Estimate its position from a mounted row,
+        // then align the actual widget once the lazy list has built it.
+        final position = _formulaScroll.position;
+        final extent = _formulas
+            .map((item) => item.rowKey.currentContext?.size?.height)
+            .whereType<double>()
+            .firstOrNull;
+        final target = extent == null
+            ? position.maxScrollExtent
+            : extent * (_formulas.length - 1);
+        _formulaScroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
         await WidgetsBinding.instance.endOfFrame;
       }
       if (!current()) return;
@@ -3035,7 +3049,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       if (rowContext != null) {
         await Scrollable.ensureVisible(rowContext);
       }
-      if (current()) {
+      if (focus && current()) {
         final editor = row.editorKey.currentState;
         if (_mathMode && editor != null && !editor.ready) {
           _activateFormula(row);
@@ -3395,7 +3409,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         IconButton(
           icon: Icon(Icons.add, size: 24, color: cs.primary),
           tooltip: labels.resolve(labels.addFormula),
-          onPressed: _addFormula,
+          onPressed: () => _appendFormula(focus: _keyboardVisible),
         ),
       ],
     );
@@ -3420,8 +3434,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 (presentation.responsiveBreakpoint > 0
                     ? presentation.responsiveBreakpoint
                     : MathWorkspacePresentation.defaultResponsiveBreakpoint);
-        if (_workspaceHeight != constraints.maxHeight) {
-          _workspaceHeight = constraints.maxHeight;
+        if (_workspaceSize != constraints.biggest) {
+          _workspaceSize = constraints.biggest;
           if (_keyboardVisible && _activeFormula != null) {
             _ensureFormulaVisible(_activeFormula!);
           }
@@ -3448,15 +3462,22 @@ class MathDrawingPageState extends State<MathDrawingPage>
         // for the minimum formula panel and a useful plot viewport.
         final hasFormulaPanel =
             widget.options.showFormulaEditor ||
-            widget.options.showParameterControls ||
             widget.options.formulaEditorBuilder != null ||
-            widget.options.parameterControlsBuilder != null;
+            ((widget.options.showParameterControls ||
+                    widget.options.parameterControlsBuilder != null) &&
+                _activeParameterNames.isNotEmpty);
         final hostOwnedFormulaComposition =
             presentation.responsiveBreakpoint <= 0 &&
             widget.options.formulaEditorBuilder != null &&
             !widget.options.showFormulaEditor;
+        // Base orientation on the stable viewport shape, not the area left
+        // after the software keyboard or host navigation bars are applied.
+        final viewport = MediaQuery.sizeOf(context);
+        final viewportLandscape =
+            viewport.width / dart_math.max(1.0, viewport.height) >= 1.15;
         final wideLayout =
             !compact &&
+            viewportLandscape &&
             constraints.maxWidth >= 620 &&
             !hostOwnedFormulaComposition;
         final formulaPanel = _buildFormulaPanel(cs);
@@ -3465,14 +3486,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
             (widget.options.showKeyboard ||
                 widget.options.keyboardBuilder != null) &&
             _activeFormula != null;
-        final viewportSize = MediaQuery.sizeOf(context);
         final shortWideLandscape =
-            !compact &&
-            viewportSize.width >= 600 &&
-            constraints.maxHeight <= 400;
+            !compact && viewport.width >= 600 && constraints.maxHeight <= 400;
         final keyboardPreferredHeight = shortWideLandscape
             ? 248.0
-            : mathKeyboardHeightForViewport(viewportSize.height);
+            : dart_math.max(
+                mathKeyboardHeightForViewport(viewport.height),
+                // Four 24 dp key rows plus compact chrome and gaps.
+                constraints.maxHeight >= 440
+                    ? 220.0 + MediaQuery.paddingOf(context).bottom
+                    : 0.0,
+              );
         final nativeKeyboardVisible =
             MediaQuery.viewInsetsOf(context).bottom > 0;
         final minimumCanvasHeight =
@@ -3521,7 +3545,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                     if (hasFormulaPanel)
                       Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
+                          padding: constraints.maxHeight - keyboardHeight < 76
+                              ? const EdgeInsets.symmetric(horizontal: 8)
+                              : const EdgeInsets.fromLTRB(12, 12, 8, 8),
                           child: formulaPanel,
                         ),
                       ),
@@ -3546,29 +3572,27 @@ class MathDrawingPageState extends State<MathDrawingPage>
             ],
           );
         } else {
-          final desiredFormulaHeight = hostOwnedFormulaComposition
-              ? constraints.maxHeight * (keyboardOpen ? 0.28 : 0.4)
-              : keyboardOpen
-              ? (_formulas.length * 60.0 + 16).clamp(72.0, 168.0)
-              : (_formulas.length * 68.0 + 24).clamp(108.0, 264.0);
-          final phoneFormulaHeight = desiredFormulaHeight
-              .clamp(
-                0.0,
-                dart_math.max(
-                  0.0,
-                  constraints.maxHeight -
-                      (hasViewSelector ? 48 : 0) -
-                      keyboardHeight -
-                      minimumCanvasHeight,
-                ),
-              )
-              .toDouble();
+          final remaining = dart_math.max(
+            0.0,
+            constraints.maxHeight - (hasViewSelector ? 48 : 0) - keyboardHeight,
+          );
+          // Let a short list shrink to its content. A taller one scrolls
+          // within the same budget, including all parameter controls.
+          final phoneFormulaHeight =
+              (hostOwnedFormulaComposition
+                      ? constraints.maxHeight * (keyboardOpen ? 0.28 : 0.4)
+                      : dart_math.max(56.0, remaining / 3))
+                  .clamp(
+                    0.0,
+                    dart_math.max(0.0, remaining - minimumCanvasHeight),
+                  )
+                  .toDouble();
           content = Column(
             children: [
               if (hasViewSelector) selector,
               if (hasFormulaPanel)
-                SizedBox(
-                  height: phoneFormulaHeight,
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: phoneFormulaHeight),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: formulaPanel,
@@ -3584,15 +3608,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
             ],
           );
         }
-        if (keyboardOpen) {
-          content = Column(
-            children: [
-              Expanded(child: content),
-              _buildFallbackEditor(),
-            ],
-          );
-        }
-        return content;
+        return Column(
+          children: [
+            Expanded(child: content),
+            if (keyboardOpen) _buildFallbackEditor(),
+          ],
+        );
       },
     );
 
@@ -3628,21 +3649,27 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final formulaBuilder = widget.options.formulaEditorBuilder;
     if (formulaBuilder == null) return _buildFormulaList(cs);
 
-    final parameterControls = _buildParameterControls(cs);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(
-          fit: FlexFit.loose,
-          child: _workspaceRegion(
-            formulaBuilder,
-            widget.options.showFormulaEditor
-                ? _buildFormulaList(cs, includeParameters: false)
-                : const SizedBox.shrink(),
+    // A host can replace the editor without using the supplied list.
+    // Keep the separate parameter slot reachable in either case.
+    final editor = _workspaceRegion(
+      formulaBuilder,
+      widget.options.showFormulaEditor
+          ? _buildFormulaList(cs, includeParameters: false)
+          : const SizedBox.shrink(),
+    );
+    final parameters = _buildParameterControls(cs);
+    if (parameters == null) return editor;
+    return LayoutBuilder(
+      builder: (context, bounds) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: editor),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: bounds.maxHeight * .45),
+            child: SingleChildScrollView(primary: false, child: parameters),
           ),
-        ),
-        if (parameterControls != null) parameterControls,
-      ],
+        ],
+      ),
     );
   }
 
@@ -3897,6 +3924,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
       shrinkWrap: true,
+      key: _formulaListKey,
       controller: _formulaScroll,
       physics: const ClampingScrollPhysics(),
       itemCount:
@@ -4205,23 +4233,35 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final defaultOverlay =
         widget.options.show2DCanvasActions ||
             widget.options.canvas2DActionsBuilder != null
-        ? Stack(
-            children: [
-              Positioned(
-                left:
-                    widget.options.presentation.controlPlacement ==
-                        MathWorkspaceControlPlacement.bottomStart
-                    ? widget.options.presentation.controlInset.left
-                    : null,
-                right:
-                    widget.options.presentation.controlPlacement ==
-                        MathWorkspaceControlPlacement.bottomEnd
-                    ? widget.options.presentation.controlInset.right
-                    : null,
-                bottom: widget.options.presentation.controlInset.bottom,
-                child: defaultActions,
-              ),
-            ],
+        ? LayoutBuilder(
+            builder: (context, bounds) {
+              final inset = widget.options.presentation.controlInset;
+              // Reserve the top-right settings target beside the zoom controls
+              // when the canvas cannot fit two rows of touch targets.
+              final avoidSettings =
+                  widget.options.canvas2DActionsBuilder == null &&
+                  bounds.maxHeight < inset.bottom + 104;
+              return Stack(
+                children: [
+                  Positioned(
+                    left:
+                        widget.options.presentation.controlPlacement ==
+                            MathWorkspaceControlPlacement.bottomStart
+                        ? widget.options.presentation.controlInset.left
+                        : null,
+                    right:
+                        widget.options.presentation.controlPlacement ==
+                            MathWorkspaceControlPlacement.bottomEnd
+                        ? (avoidSettings
+                              ? dart_math.max(60.0, inset.right)
+                              : inset.right)
+                        : null,
+                    bottom: widget.options.presentation.controlInset.bottom,
+                    child: defaultActions,
+                  ),
+                ],
+              );
+            },
           )
         : const SizedBox.shrink();
     return Padding(
@@ -4953,85 +4993,100 @@ class MathDrawingPageState extends State<MathDrawingPage>
             )
           : const SizedBox.shrink(),
     );
-    return Flex(
-      direction: sideBySide ? Axis.horizontal : Axis.vertical,
-      children: [
-        if (widget.options.show3DTools ||
-            widget.options.threeDToolsBuilder != null)
-          if (sideBySide)
-            Flexible(child: SingleChildScrollView(primary: false, child: tools))
-          else
-            tools,
-        // 3D canvas
-        Expanded(
-          child: Padding(
-            padding: widget.options.presentation.canvasInset3D,
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: cs.outlineVariant, width: 0.5),
-                borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
+    return LayoutBuilder(
+      builder: (context, bounds) => Flex(
+        direction: sideBySide ? Axis.horizontal : Axis.vertical,
+        children: [
+          if (widget.options.show3DTools ||
+              widget.options.threeDToolsBuilder != null)
+            if (sideBySide)
+              Flexible(
+                child: SingleChildScrollView(primary: false, child: tools),
+              )
+            else if (widget.options.threeDToolsBuilder != null)
+              tools
+            else
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: bounds.maxHeight * .45),
+                child: SingleChildScrollView(primary: false, child: tools),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: MathCanvas3D(
-                        key: _canvas3DKey,
-                        currentTool: _current3DTool,
-                        polygonSides: _polygonSides,
-                        allowTouchGestures: widget
-                            .options
-                            .presentation
-                            .interactionPolicy
-                            .allowTouchGestures,
-                        allowMouseGestures: widget
-                            .options
-                            .presentation
-                            .interactionPolicy
-                            .allowMouseGestures,
-                        labelResolver:
-                            widget.options.presentation.labels.resolve,
-                        constructionFallbackToEnglish: widget
-                            .options
-                            .presentation
-                            .labels
-                            .fallbackToEnglish,
-                        dialogBuilder: widget.options.presentation.buildDialog,
-                        errorBuilder: widget.options.presentation.errorBuilder,
-                        onViewportChange: _publish3DChange,
-                        onSceneChanged: _publish3DChange,
-                        onObjectCreated: (obj) {
-                          widget.controller?.onObjectCreated?.call(obj);
-                          _canvas3DKey.currentState?.setObjects([
-                            ...?_canvas3DKey.currentState?.objects,
-                            obj,
-                          ]);
-                        },
-                        onToolInstruction: (instruction) {
-                          setState(() => _toolInstruction = instruction);
-                        },
-                        onSelectionChanged: (object) => _notifyHost(
-                          () => widget.controller?.onSelectionChanged?.call(
-                            object,
+          // 3D canvas
+          Expanded(
+            child: Padding(
+              padding: widget.options.presentation.canvasInset3D,
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: cs.outlineVariant, width: 0.5),
+                  borderRadius: BorderRadius.circular(
+                    MathUiTokens.cornerRadius,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    MathUiTokens.cornerRadius,
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: MathCanvas3D(
+                          key: _canvas3DKey,
+                          currentTool: _current3DTool,
+                          polygonSides: _polygonSides,
+                          allowTouchGestures: widget
+                              .options
+                              .presentation
+                              .interactionPolicy
+                              .allowTouchGestures,
+                          allowMouseGestures: widget
+                              .options
+                              .presentation
+                              .interactionPolicy
+                              .allowMouseGestures,
+                          labelResolver:
+                              widget.options.presentation.labels.resolve,
+                          constructionFallbackToEnglish: widget
+                              .options
+                              .presentation
+                              .labels
+                              .fallbackToEnglish,
+                          dialogBuilder:
+                              widget.options.presentation.buildDialog,
+                          errorBuilder:
+                              widget.options.presentation.errorBuilder,
+                          onViewportChange: _publish3DChange,
+                          onSceneChanged: _publish3DChange,
+                          onObjectCreated: (obj) {
+                            widget.controller?.onObjectCreated?.call(obj);
+                            _canvas3DKey.currentState?.setObjects([
+                              ...?_canvas3DKey.currentState?.objects,
+                              obj,
+                            ]);
+                          },
+                          onToolInstruction: (instruction) {
+                            setState(() => _toolInstruction = instruction);
+                          },
+                          onSelectionChanged: (object) => _notifyHost(
+                            () => widget.controller?.onSelectionChanged?.call(
+                              object,
+                            ),
                           ),
+                          onReady: _syncController,
                         ),
-                        onReady: _syncController,
                       ),
-                    ),
-                    Positioned.fill(
-                      child: _workspaceRegion(
-                        widget.options.canvas3DOverlayBuilder,
-                        const SizedBox.shrink(),
+                      Positioned.fill(
+                        child: _workspaceRegion(
+                          widget.options.canvas3DOverlayBuilder,
+                          const SizedBox.shrink(),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

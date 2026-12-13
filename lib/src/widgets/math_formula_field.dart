@@ -1367,6 +1367,26 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
+  bool _reparenting = false;
+
+  @override
+  void deactivate() {
+    _reparenting = true;
+    super.deactivate();
+  }
+
+  // Keep the existing editor API without treating a GlobalKey reparent
+  // during rotation as a user request to open this editor.
+  @override
+  Future<void> activate() async {
+    super.activate();
+    if (_reparenting) {
+      _reparenting = false;
+      return;
+    }
+    await activateInput();
+  }
+
   Future<void> activateInput() async {
     await _activateInput();
   }
@@ -1398,11 +1418,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _editorDismissed = true;
   }
 
-  Future<void> dismiss({
-    bool Function()? isCurrent,
-    bool invalidateActivation = false,
-  }) {
-    if (invalidateActivation) invalidatePendingActivation();
+  Future<void> dismiss({bool Function()? isCurrent}) {
     return _enqueue(() async {
       if (_ready && isCurrent?.call() != false) {
         await _evaluateQueuedJavascript(source: 'window.stroomMath.blur()');

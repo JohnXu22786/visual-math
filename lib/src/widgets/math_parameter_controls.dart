@@ -50,45 +50,56 @@ class MathParameterControls extends StatelessWidget {
       children: [
         for (final entry in parameters.entries)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextButton(
-                        style: TextButton.styleFrom(
-                          alignment: Alignment.centerLeft,
-                          minimumSize: const Size(44, 44),
-                        ),
-                        onPressed: () =>
-                            _configure(context, entry.key, entry.value),
-                        child: Text(
-                          '${entry.key} = ${entry.value.formatValue()}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip:
-                          labelResolver?.call('设置参数 ${entry.key}') ??
-                          '设置参数 ${entry.key}',
-                      icon: const Icon(Icons.tune, size: 20),
-                      onPressed: () =>
-                          _configure(context, entry.key, entry.value),
-                    ),
-                  ],
-                ),
-                _ParameterSlider(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stacked =
+                    constraints.maxWidth < 245 ||
+                    MediaQuery.textScalerOf(context).scale(16) > 22;
+                final value = TextButton(
+                  style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+                  onPressed: () => _configure(context, entry.key, entry.value),
+                  child: Text(
+                    '${entry.key} = ${entry.value.formatValue()}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                );
+                final settings = IconButton(
+                  tooltip:
+                      labelResolver?.call('设置参数 ${entry.key}') ??
+                      '设置参数 ${entry.key}',
+                  icon: const Icon(Icons.tune, size: 20),
+                  onPressed: () => _configure(context, entry.key, entry.value),
+                );
+                final slider = _ParameterSlider(
                   key: ValueKey(entry.key),
                   name: entry.key,
                   parameter: entry.value,
                   labelResolver: labelResolver,
                   onChanged: (parameter) => onChanged(entry.key, parameter),
-                ),
-              ],
+                );
+                if (stacked) {
+                  return Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: value),
+                          settings,
+                        ],
+                      ),
+                      slider,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: value),
+                    Expanded(flex: 2, child: slider),
+                    settings,
+                  ],
+                );
+              },
             ),
           ),
       ],
@@ -180,13 +191,16 @@ class _ParameterSliderState extends State<_ParameterSlider> {
           ? () => _changeValue(decreased)
           : null,
       onFocus: _focusNode.requestFocus,
-      child: Slider(
-        focusNode: _focusNode,
-        value: parameter.value,
-        min: parameter.min,
-        max: parameter.max,
-        label: parameter.formatValue(),
-        onChanged: (value) => _changeValue(parameter.snap(value)),
+      child: SizedBox(
+        height: 44,
+        child: Slider(
+          focusNode: _focusNode,
+          value: parameter.value,
+          min: parameter.min,
+          max: parameter.max,
+          label: parameter.formatValue(),
+          onChanged: (value) => _changeValue(parameter.snap(value)),
+        ),
       ),
     );
   }

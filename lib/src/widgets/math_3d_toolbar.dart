@@ -192,6 +192,139 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
     final tools = _group.tools;
     String label(String source) => widget.labelResolver?.call(source) ?? source;
 
+    final media = MediaQuery.sizeOf(context);
+    final compactToolbar = media.width < 700 || media.height < 500;
+    if (compactToolbar) {
+      const quickTools = [
+        ConstructionTool.move,
+        ConstructionTool.point,
+        ConstructionTool.deleteObject,
+      ];
+      return Material(
+        color: cs.surfaceContainerLow,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            LayoutBuilder(
+              builder: (context, bounds) {
+                final slots = ((bounds.maxWidth - 136) / 48).floor().clamp(
+                  0,
+                  quickTools.length,
+                );
+                return Row(
+                  children: [
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButton<ToolGroup>(
+                        value: _group,
+                        isExpanded: true,
+                        items: [
+                          for (final group in ToolGroup.values)
+                            DropdownMenuItem(
+                              value: group,
+                              child: Text(
+                                label(group.label),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (group) {
+                          if (group != null) _onGroupSelected(group);
+                        },
+                      ),
+                    ),
+                    for (final tool in quickTools.take(slots))
+                      Tooltip(
+                        message: label(ToolInfo.all[tool]!.tooltip),
+                        child: Semantics(
+                          container: true,
+                          selected: widget.activeTool == tool,
+                          button: true,
+                          label: label(ToolInfo.all[tool]!.name),
+                          onTap: () => _onToolSelected(tool),
+                          child: ExcludeSemantics(
+                            child: IconButton(
+                              onPressed: () => _onToolSelected(tool),
+                              style: IconButton.styleFrom(
+                                backgroundColor: widget.activeTool == tool
+                                    ? cs.primaryContainer
+                                    : null,
+                                minimumSize: const Size(44, 44),
+                              ),
+                              icon: Icon(
+                                ToolInfo.all[tool]!.iconData,
+                                color: widget.activeTool == tool
+                                    ? cs.onPrimaryContainer
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    PopupMenuButton<ConstructionTool>(
+                      tooltip: label('更多工具'),
+                      icon: const Icon(Icons.more_horiz),
+                      onSelected: _onToolSelected,
+                      itemBuilder: (_) => [
+                        for (final tool in {
+                          ..._group.tools,
+                          ...quickTools.skip(slots),
+                        })
+                          PopupMenuItem(
+                            value: tool,
+                            child: Text(label(ToolInfo.all[tool]!.name)),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
+            if (widget.activeTool == ConstructionTool.regularPolygon)
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(label('边数：')),
+                  DropdownButton<int>(
+                    isDense: true,
+                    value: widget.polygonSides,
+                    items: [
+                      for (var n = 3; n <= 12; n++)
+                        DropdownMenuItem(value: n, child: Text('$n')),
+                    ],
+                    onChanged: widget.onPolygonSidesChanged == null
+                        ? null
+                        : (value) {
+                            if (value != null)
+                              widget.onPolygonSidesChanged!(value);
+                          },
+                  ),
+                ],
+              ),
+            if (widget.activeTool != ConstructionTool.move)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ),
+            if (_commandFeedback case final feedback?)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  '${label('命令：')}${label(feedback)}',
+                  style: TextStyle(fontSize: 11, color: cs.primary),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     return Material(
       color: cs.surfaceContainerLow,
       child: Column(
@@ -263,41 +396,44 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                 ),
               ],
             ),
-          Padding(
-            padding: const EdgeInsets.only(left: 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      if (_commandFeedback case final feedback?)
+          if (widget.activeTool != ConstructionTool.move ||
+              _commandFeedback != null ||
+              (widget.instruction?.isNotEmpty == true))
+            Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          '${label('命令：')}${label(feedback)}',
-                          style: TextStyle(fontSize: 11, color: cs.primary),
+                          '${label(active.name)} · ${widget.instructionIsResolved && widget.instruction?.isNotEmpty == true ? instruction : label(instruction)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurfaceVariant,
+                          ),
                         ),
-                    ],
+                        if (_commandFeedback case final feedback?)
+                          Text(
+                            '${label('命令：')}${label(feedback)}',
+                            style: TextStyle(fontSize: 11, color: cs.primary),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                if (widget.activeTool != ConstructionTool.move)
-                  IconButton(
-                    tooltip: label('结束工具，返回移动'),
-                    onPressed: () => _onToolSelected(ConstructionTool.move),
-                    icon: const Icon(Icons.close, size: 20),
-                  )
-                else
-                  const SizedBox(width: 12, height: 40),
-              ],
+                  if (widget.activeTool != ConstructionTool.move)
+                    IconButton(
+                      tooltip: label('结束工具，返回移动'),
+                      onPressed: () => _onToolSelected(ConstructionTool.move),
+                      icon: const Icon(Icons.close, size: 20),
+                    )
+                  else
+                    const SizedBox(width: 12, height: 40),
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );

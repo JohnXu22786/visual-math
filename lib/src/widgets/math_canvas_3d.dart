@@ -6528,6 +6528,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       builder: (context, constraints) {
         _canvasWidth = constraints.maxWidth;
         _canvasHeight = constraints.maxHeight;
+        // Keep the settings target clear when three controls no longer
+        // fit below it. Very narrow panes can scroll the horizontal strip.
+        final horizontalControls = constraints.maxHeight < 200;
+        final shareSettingsRow = constraints.maxHeight < 104;
 
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures
@@ -6696,26 +6700,42 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                     ),
                   ),
                   Positioned(
-                    right: 8,
+                    right: shareSettingsRow ? 56 : 8,
                     bottom: 8,
-                    child: Column(
-                      children: [
-                        _floatingControl(
-                          icon: Icons.filter_center_focus,
-                          tooltip: _label('缩放至适合'),
-                          onPressed: fitToView,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth:
+                            (constraints.maxWidth -
+                                    (shareSettingsRow ? 64 : 16))
+                                .clamp(0.0, double.infinity),
+                      ),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Flex(
+                          direction: horizontalControls
+                              ? Axis.horizontal
+                              : Axis.vertical,
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: horizontalControls ? 4 : 0,
+                          children: [
+                            _floatingControl(
+                              icon: Icons.filter_center_focus,
+                              tooltip: _label('缩放至适合'),
+                              onPressed: fitToView,
+                            ),
+                            _floatingControl(
+                              icon: Icons.zoom_in,
+                              tooltip: _label('放大'),
+                              onPressed: zoomIn,
+                            ),
+                            _floatingControl(
+                              icon: Icons.zoom_out,
+                              tooltip: _label('缩小'),
+                              onPressed: zoomOut,
+                            ),
+                          ],
                         ),
-                        _floatingControl(
-                          icon: Icons.zoom_in,
-                          tooltip: _label('放大'),
-                          onPressed: zoomIn,
-                        ),
-                        _floatingControl(
-                          icon: Icons.zoom_out,
-                          tooltip: _label('缩小'),
-                          onPressed: zoomOut,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ],

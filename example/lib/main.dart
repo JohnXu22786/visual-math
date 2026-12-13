@@ -398,11 +398,6 @@ class _VisualMathShellState extends State<_VisualMathShell> {
             }
           },
           showViewSelector: !short,
-          threeDToolsBuilder: short
-              ? null
-              : (_, tools, _) => Flexible(
-                  child: SingleChildScrollView(primary: false, child: tools),
-                ),
           presentation: MathWorkspacePresentation(
             reserveFormulaRow: true,
             sideBySide3DTools: short,
@@ -1243,6 +1238,7 @@ String englishWorkspaceLabel(String source) =>
       '选择填充颜色': 'Choose fill color',
       '选择颜色': 'Choose color',
       '透视投影': 'Perspective projection',
+      '更多工具': 'More tools',
       '基本工具': 'Basic',
       '编辑': 'Edit',
       '直线与多边形': 'Lines and polygons',
