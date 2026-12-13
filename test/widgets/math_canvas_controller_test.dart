@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2521,6 +2522,1932 @@ void main() {
     controller3D.dispose();
   });
 
+  testWidgets('3D controller owns camera and projection state', (tester) async {
+    final controller = MathCanvas3DController();
+    final sceneObject = Object3D.point(Point3D(8, 9, 10));
+    await controller.setObjects([sceneObject]);
+    const initialCamera = Camera3D(
+      target: Point3D(1, 2, 3),
+      distance: 14,
+      theta: 0.4,
+      phi: 0.2,
+    );
+    expect((await controller.setCamera(initialCamera)).isSuccess, isTrue);
+    expect(
+      (await controller.setProjectionType(ProjectionType.perspective))
+          .isSuccess,
+      isTrue,
+    );
+    final invalid = await controller.setCamera(
+      const Camera3D(distance: double.nan),
+    );
+    expect(invalid.error?.category, MathCanvasErrorCategory.invalidInput);
+    expect(invalid.error?.field, 'camera');
+    expect(controller.camera.distance, initialCamera.distance);
+    expect(controller.objects.single.point, sceneObject.point);
+
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(key.currentState!.camera.distance, initialCamera.distance);
+    expect(key.currentState!.camera.target.x, initialCamera.target.x);
+    expect(key.currentState!.projectionType, ProjectionType.perspective);
+    expect(controller.camera.theta, initialCamera.theta);
+    expect(controller.projectionType, ProjectionType.perspective);
+    key.currentState!.setCamera(const Camera3D(distance: double.nan));
+    expect(
+      controller.lastError?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    expect(controller.lastError?.field, 'camera');
+    expect(key.currentState!.camera.distance, initialCamera.distance);
+
+    final hostCamera = initialCamera.copyWith(distance: 22);
+    final hostSources = <MathCanvasChangeSource>[];
+    controller.addListener(
+      () => hostSources.add(controller.lastChange!.source),
+    );
+    expect((await controller.setCamera(hostCamera)).isSuccess, isTrue);
+    expect(
+      (await controller.setProjectionType(ProjectionType.parallel)).isSuccess,
+      isTrue,
+    );
+    expect(key.currentState!.camera.distance, hostCamera.distance);
+    expect(key.currentState!.projectionType, ProjectionType.parallel);
+    expect(hostSources, [
+      MathCanvasChangeSource.host,
+      MathCanvasChangeSource.host,
+    ]);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(key.currentState!.camera.distance, hostCamera.distance);
+    expect(key.currentState!.projectionType, ProjectionType.parallel);
+    controller.dispose();
+
+    final initialController = MathCanvas3DController();
+    const widgetCamera = Camera3D(target: Point3D(-3, 4, 1), distance: 0.1);
+    final initialKey = GlobalKey<MathCanvas3DState>();
+    var initialControllerEvents = 0;
+    initialController.addListener(() => initialControllerEvents++);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: initialKey,
+            controller: initialController,
+            initialCamera: widgetCamera,
+          ),
+        ),
+      ),
+    );
+    expect(initialController.camera.target, widgetCamera.target);
+    expect(initialController.camera.distance, widgetCamera.distance);
+    initialControllerEvents = 0;
+    expect(
+      (await initialController.setCamera(initialController.camera)).isSuccess,
+      isTrue,
+    );
+    expect(initialControllerEvents, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: initialKey, controller: initialController),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(initialKey.currentState!.camera.distance, 0.1);
+    expect(initialController.camera.distance, 0.1);
+    await initialController.setCamera(const Camera3D(distance: 0.25));
+    var cameraEvents = 0;
+    initialController.addListener(() => cameraEvents++);
+    final normalizedEcho = await initialController.setCamera(
+      const Camera3D(distance: 0.2),
+    );
+    expect(normalizedEcho.isSuccess, isTrue);
+    expect(initialController.camera.distance, 0.25);
+    expect(cameraEvents, 0);
+    initialController.dispose();
+  });
+
+  testWidgets('3D user camera and selection changes are observable', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    final beforeTheta = controller.camera.theta;
+    final sources = <MathCanvasChangeSource>[];
+    controller.addListener(() => sources.add(controller.lastChange!.source));
+    await tester.drag(find.byType(MathCanvas3D), const Offset(80, 0));
+    expect(controller.camera.theta, isNot(beforeTheta));
+    expect(controller.lastChange?.source, MathCanvasChangeSource.user);
+
+    await controller.setObjects([Object3D.point(Point3D.origin)]);
+    sources.clear();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.point, Point3D.origin);
+    expect(controller.selection?.point, Point3D.origin);
+    expect(controller.lastChange?.source, MathCanvasChangeSource.user);
+    expect(sources, contains(MathCanvasChangeSource.user));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(key.currentState!.selectedPoint?.point, Point3D.origin);
+
+    key.currentState!.setProjectionType(ProjectionType.perspective);
+    expect(controller.lastChange?.source, MathCanvasChangeSource.host);
+    await tester.tap(find.byTooltip('3D 视图设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('平行投影'));
+    await tester.pumpAndSettle();
+    expect(controller.lastChange?.source, MathCanvasChangeSource.user);
+
+    key.currentState!.zoomIn();
+    expect(controller.lastChange?.source, MathCanvasChangeSource.host);
+    await tester.tap(find.byTooltip('放大'));
+    expect(controller.lastChange?.source, MathCanvasChangeSource.user);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final clearResult = await controller.setObjects(const []);
+    expect(clearResult.isSuccess, isTrue);
+    expect(controller.selectedPoint, isNull);
+    expect(controller.selectedObject, isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D selection survives generated IDs and silent removals', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    final first = Object3D.point(Point3D.origin);
+    final second = Object3D.point(const Point3D(2, 0, 0));
+    await controller.setObjects([first, second]);
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.point, Point3D.origin);
+
+    key.currentState!.ensureDocumentIds();
+    expect(controller.selectedPoint?.point, Point3D.origin);
+    expect(key.currentState!.selectedPoint?.documentId, isNotEmpty);
+
+    key.currentState!.setObjects([
+      key.currentState!.objects.first,
+    ], notify: false);
+    expect(key.currentState!.selectedPoint?.point, Point3D.origin);
+    expect(controller.selectedPoint?.point, Point3D.origin);
+    controller.dispose();
+  });
+
+  testWidgets('3D duplicate IDs do not redirect an exact selection', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final first = Object3D.point(const Point3D(-2, 0, 0))
+        .copyWith(documentId: 'duplicate');
+    final second = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'duplicate');
+    await controller.setObjects([first, second]);
+    controller.adoptSelection(
+      null,
+      second,
+      source: MathCanvasChangeSource.host,
+      notify: false,
+    );
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await controller.setObjects([second, first]);
+    expect(controller.selectedPoint?.point, second.point);
+    expect(key.currentState!.selectedPoint?.point, second.point);
+    await controller.setObjects([
+      ...controller.objects,
+      Object3D.point(const Point3D(0, 3, 0)),
+    ]);
+    expect(controller.selectedPoint?.point, second.point);
+    expect(key.currentState!.selectedPoint?.point, second.point);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(key.currentState!.selectedPoint?.point, second.point);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect((await controller.setObjects([first])).isSuccess, isTrue);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D silent reordering preserves selection before notification', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final first = Object3D.point(Point3D.origin);
+    final second = Object3D.point(const Point3D(2, 0, 0));
+    await controller.setObjects([first, second]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.point, Point3D.origin);
+
+    Object3D? observedSelection;
+    controller.addListener(() => observedSelection = controller.selectedPoint);
+    key.currentState!.setObjects([second, first], notify: false);
+    expect(key.currentState!.selectedPoint?.point, Point3D.origin);
+    expect(observedSelection?.point, Point3D.origin);
+    expect(controller.selectedPoint?.point, Point3D.origin);
+    controller.dispose();
+  });
+
+  testWidgets('3D point selection clears when its ID becomes a line', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final point = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'shared-id');
+    await controller.setObjects([point]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.type, Object3DType.point);
+
+    final line = Object3D.line(
+      const Point3D(1, 0, 0),
+      const Point3D(2, 0, 0),
+    ).copyWith(documentId: 'shared-id');
+    await controller.setObjects([line]);
+    expect(controller.selectedPoint, isNull);
+    expect(key.currentState!.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D formula replacement cannot retain a line as selected point', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final point = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'shared-id', formulaRowId: 'row');
+    await controller.setObjects([point]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.type, Object3DType.point);
+
+    final replacement = Object3D.line(
+      const Point3D(-1, 0, 0),
+      const Point3D(1, 0, 0),
+    ).copyWith(documentId: 'shared-id', formulaRowId: 'row');
+    key.currentState!.replaceFormulaObjects([replacement]);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D formula deletion does not transfer duplicate ID selection', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final first = Object3D.point(const Point3D(-2, 0, 0))
+        .copyWith(documentId: 'duplicate', formulaRowId: 'row');
+    final second = Object3D.point(const Point3D(2, 0, 0))
+        .copyWith(documentId: 'duplicate', formulaRowId: 'row');
+    await controller.setObjects([first, second]);
+    controller.adoptSelection(
+      null,
+      second,
+      source: MathCanvasChangeSource.host,
+      notify: false,
+    );
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    key.currentState!.replaceFormulaObjects([first]);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  testWidgets(
+    '3D formula replacement retains anonymous constructed selection',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin);
+      await controller.setObjects([point]);
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(controller.selectedPoint?.point, Point3D.origin);
+
+      key.currentState!.replaceFormulaObjects(const []);
+      expect(key.currentState!.selectedPoint?.point, Point3D.origin);
+      expect(controller.selectedPoint?.point, Point3D.origin);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D uncontrolled removal does not transfer duplicate selection', (
+    tester,
+  ) async {
+    final first = Object3D.point(const Point3D(-2, 0, 0))
+        .copyWith(documentId: 'duplicate');
+    final second = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'duplicate');
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, initialObjects: [first, second]),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedPoint?.point, second.point);
+
+    key.currentState!.setObjects([first]);
+    expect(key.currentState!.selectedPoint, isNull);
+  });
+
+  testWidgets('uncontrolled replacement does not retain a unique document ID', (
+    tester,
+  ) async {
+    final original = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'stable-id');
+    final replacement = Object3D.point(const Point3D(2, 0, 0))
+        .copyWith(documentId: 'stable-id');
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [original],
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedPoint?.point, Point3D.origin);
+
+    key.currentState!.setObjects([replacement]);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(selections.last, isNull);
+  });
+
+  testWidgets('uncontrolled reorder clears the selection', (tester) async {
+    final plane = Object3D.plane();
+    final other = Object3D.point(const Point3D(100, 0, 0));
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [plane, other],
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedObject, same(plane));
+
+    key.currentState!.setObjects([other, plane]);
+    expect(key.currentState!.selectedObject, isNull);
+    expect(selections.last, isNull);
+  });
+
+  testWidgets('uncontrolled plane selection clears when a sibling changes', (
+    tester,
+  ) async {
+    final plane = Object3D.plane();
+    final other = Object3D.point(const Point3D(100, 0, 0));
+    final extra = Object3D.point(const Point3D(-100, 0, 0));
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [plane, other],
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedObject, same(plane));
+
+    key.currentState!.setObjects([plane, extra]);
+    expect(key.currentState!.selectedObject, isNull);
+    expect(selections.last, isNull);
+  });
+
+  testWidgets('uncontrolled object selection follows a full scene prefix', (
+    tester,
+  ) async {
+    final plane = Object3D.plane();
+    final other = Object3D.point(const Point3D(100, 0, 0));
+    final extra = Object3D.point(const Point3D(-100, 0, 0));
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [plane, other],
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedObject, same(plane));
+
+    key.currentState!.setObjects([plane, other, extra]);
+    expect(key.currentState!.selectedObject, same(plane));
+    expect(selections.last, same(plane));
+  });
+
+  testWidgets('uncontrolled prefix append clears point selection', (
+    tester,
+  ) async {
+    final point = Object3D.point(Point3D.origin);
+    final other = Object3D.point(const Point3D(100, 0, 0));
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [point],
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedPoint, isNotNull);
+
+    key.currentState!.setObjects([point, other]);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(selections.last, isNull);
+  });
+
+  testWidgets('3D non-scene callbacks do not adopt a transient drag', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final original = Object3D.point(Point3D.origin);
+    await controller.setObjects([original]);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    final pointer = await tester.startGesture(
+      tester.getCenter(find.byType(MathCanvas3D)),
+    );
+    await pointer.moveBy(const Offset(60, 20));
+    await tester.pump();
+    expect(key.currentState!.selectedPoint?.point, isNot(original.point));
+    expect(controller.objects.single.point, original.point);
+
+    key.currentState!.performToolCommand(ConstructionTool.showHideLabels);
+    expect(controller.selectedPoint?.point, original.point);
+    await pointer.cancel();
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(controller.selectedPoint?.point, original.point);
+    controller.dispose();
+  });
+
+  testWidgets('3D selection remains synchronized when callbacks throw', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setObjects([Object3D.point(Point3D.origin)]);
+    final key = GlobalKey<MathCanvas3DState>();
+    var throwFromSelection = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onSelectionChanged: (_) {
+              if (throwFromSelection) throw StateError('selection callback');
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    throwFromSelection = true;
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(tester.takeException(), isA<StateError>());
+    expect(controller.selectedPoint?.point, Point3D.origin);
+
+    expect(
+      () => key.currentState!.setTool(
+        ConstructionTool.point,
+        notifyInstruction: false,
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(controller.selectedPoint, isNull);
+    throwFromSelection = false;
+    controller.dispose();
+  });
+
+  testWidgets(
+    '3D selection callback survives metadata read during controller notification',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      final selectionSources = <MathCanvasChangeSource>[];
+      controller.addListener(() {
+        if (controller.selectedPoint != null) {
+          key.currentState!.documentPointAttachments;
+        }
+      });
+      controller.addListener(() {
+        if (controller.selectedPoint != null) {
+          selectionSources.add(controller.lastChange!.source);
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(callbackSelections, hasLength(1));
+      expect(callbackSelections.single?.point, Point3D.origin);
+      expect(selectionSources, [MathCanvasChangeSource.user]);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D off-center point object selection survives metadata read', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setObjects([Object3D.point(Point3D.origin)]);
+    final key = GlobalKey<MathCanvas3DState>();
+    final callbackSelections = <Object3D?>[];
+    controller.addListener(() {
+      if (controller.selectedObject != null) {
+        key.currentState!.documentPointAttachments;
+      }
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onSelectionChanged: callbackSelections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tapAt(
+      tester.getCenter(find.byType(MathCanvas3D)) + const Offset(22, 0),
+    );
+    await tester.pump();
+
+    expect(controller.selectedPoint, isNull);
+    expect(controller.selectedObject?.type, Object3DType.point);
+    expect(callbackSelections, hasLength(1));
+    expect(callbackSelections.single?.point, Point3D.origin);
+    controller.dispose();
+  });
+
+  testWidgets(
+    '3D deselection source survives metadata read during controller notification',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(controller.selectedPoint?.documentId, isEmpty);
+
+      final deselectionSources = <MathCanvasChangeSource>[];
+      controller.addListener(() {
+        if (controller.selectedPoint == null) {
+          key.currentState!.documentPointAttachments;
+        }
+      });
+      controller.addListener(() {
+        if (controller.selectedPoint == null) {
+          deselectionSources.add(controller.lastChange!.source);
+        }
+      });
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pump();
+      expect(controller.selectedPoint, isNull);
+      expect(deselectionSources, [MathCanvasChangeSource.user]);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D camera and projection sources survive metadata read during notification',
+    (tester) async {
+      Future<void> verifyUserViewChange({required bool camera}) async {
+        final controller = MathCanvas3DController();
+        await controller.setObjects([Object3D.point(Point3D.origin)]);
+        final key = GlobalKey<MathCanvas3DState>();
+        final observedSources = <MathCanvasChangeSource>[];
+        controller.addListener(() {
+          if (controller.lastChange?.source == MathCanvasChangeSource.user) {
+            key.currentState!.documentPointAttachments;
+          }
+        });
+        controller.addListener(() {
+          if (controller.lastChange?.source == MathCanvasChangeSource.user) {
+            observedSources.add(controller.lastChange!.source);
+          }
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(key: key, controller: controller),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        if (camera) {
+          key.currentState!.zoomIn(source: MathCanvasChangeSource.user);
+        } else {
+          key.currentState!.setProjectionType(
+            ProjectionType.perspective,
+            source: MathCanvasChangeSource.user,
+          );
+        }
+        expect(observedSources, [MathCanvasChangeSource.user]);
+        await tester.pumpWidget(const SizedBox.shrink());
+        controller.dispose();
+      }
+
+      await verifyUserViewChange(camera: true);
+      await verifyUserViewChange(camera: false);
+    },
+  );
+
+  testWidgets(
+    '3D metadata adoption during error notification emits a host update',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(controller.selectedPoint?.documentId, isEmpty);
+
+      final observedSources = <MathCanvasChangeSource?>[];
+      controller.addListener(() {
+        if (controller.lastError != null) {
+          key.currentState!.documentPointAttachments;
+        }
+      });
+      controller.addListener(() {
+        if (controller.lastError != null) {
+          observedSources.add(controller.lastChange?.source);
+        }
+      });
+      controller.adoptCamera(
+        const Camera3D(distance: double.nan),
+        source: MathCanvasChangeSource.user,
+      );
+      expect(controller.lastError, isNotNull);
+      expect(controller.objects.single.documentId, isNotEmpty);
+      expect(observedSources, contains(MathCanvasChangeSource.host));
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D user camera and projection commits supersede matching pending writes',
+    (tester) async {
+      Future<void> verifySupersededWrite({required bool camera}) async {
+        final controller = MathCanvas3DController();
+        final key = GlobalKey<MathCanvas3DState>();
+        final sources = <MathCanvasChangeSource>[];
+        var viewportChanges = 0;
+        var triggerWrite = false;
+        late VoidCallback rebuildParent;
+        late Future<MathCanvasResult<void>> hostWrite;
+        controller.addListener(() {
+          final change = controller.lastChange;
+          if (change != null) sources.add(change.source);
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setParentState) {
+                rebuildParent = () => setParentState(() {});
+                if (triggerWrite) {
+                  triggerWrite = false;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (camera) {
+                      key.currentState!.zoomIn(
+                        source: MathCanvasChangeSource.user,
+                      );
+                    } else {
+                      key.currentState!.setProjectionType(
+                        ProjectionType.perspective,
+                        source: MathCanvasChangeSource.user,
+                      );
+                    }
+                  });
+                  hostWrite = camera
+                      ? controller.setCamera(const Camera3D(distance: 10 / 1.2))
+                      : controller.setProjectionType(
+                          ProjectionType.perspective,
+                        );
+                }
+                return SizedBox(
+                  width: 500,
+                  height: 400,
+                  child: MathCanvas3D(
+                    key: key,
+                    controller: controller,
+                    onViewportChange: () => viewportChanges++,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        sources.clear();
+        triggerWrite = true;
+        rebuildParent();
+        await tester.pump();
+        await tester.pump();
+        expect((await hostWrite).isSuccess, isTrue);
+        expect(sources, [MathCanvasChangeSource.user]);
+        expect(viewportChanges, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        controller.dispose();
+      }
+
+      await verifySupersededWrite(camera: true);
+      await verifySupersededWrite(camera: false);
+    },
+  );
+
+  testWidgets(
+    '3D selection callback follows a retained selection through reordering',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final first = Object3D.point(Point3D.origin);
+      final second = Object3D.point(const Point3D(2, 0, 0));
+      await controller.setObjects([first, second]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      var reorderOnSelection = true;
+      controller.addListener(() {
+        if (reorderOnSelection && controller.selectedPoint != null) {
+          reorderOnSelection = false;
+          unawaited(controller.setObjects([second, first]));
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.selectedPoint?.point, Point3D.origin);
+      expect(controller.selectedPointIndexIn(controller.objects), 1);
+      expect(callbackSelections, hasLength(1));
+      expect(callbackSelections.single?.point, Point3D.origin);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D selection callback follows duplicate through metadata ID assignment',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin);
+      await controller.setObjects([point, point]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      controller.addListener(() {
+        if (controller.selectedPoint != null) {
+          key.currentState!.documentPointAttachments;
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+
+      expect(controller.selectedPointIndexIn(controller.objects), 1);
+      expect(controller.objects[1].documentId, isNotEmpty);
+      expect(callbackSelections, hasLength(1));
+      expect(
+        callbackSelections.single?.documentId,
+        controller.objects[1].documentId,
+      );
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D selection callback follows anonymous occurrence beside ID duplicate',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin);
+      await controller.setObjects([
+        point.copyWith(documentId: 'identified-point'),
+        point,
+      ]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      var reorderOnSelection = true;
+      controller.addListener(() {
+        if (reorderOnSelection && controller.selectedPoint != null) {
+          reorderOnSelection = false;
+          final objects = controller.objects;
+          unawaited(controller.setObjects([objects[1], objects[0]]));
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.selectedPointIndexIn(controller.objects), 0);
+      expect(callbackSelections, hasLength(1));
+      expect(callbackSelections.single?.documentId, isEmpty);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D selection callback is skipped after same-ID geometry replacement',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      var replaceOnSelection = true;
+      controller.addListener(() {
+        if (replaceOnSelection && controller.selectedPoint != null) {
+          replaceOnSelection = false;
+          key.currentState!.documentPointAttachments;
+          final objects = controller.objects;
+          final selectedIndex = controller.selectedPointIndexIn(objects)!;
+          final selected = objects[selectedIndex];
+          unawaited(
+            controller.setObjects([
+              for (var index = 0; index < objects.length; index++)
+                if (index == selectedIndex)
+                  selected.copyWith(point: const Point3D(3, 0, 0))
+                else
+                  objects[index],
+            ]),
+          );
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.selectedPoint?.point, const Point3D(3, 0, 0));
+      expect(callbackSelections, isEmpty);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D selection callback follows duplicate ID through reordering', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final point = Object3D.point(Point3D.origin);
+    await controller.setObjects([point, point]);
+    final key = GlobalKey<MathCanvas3DState>();
+    final callbackSelections = <Object3D?>[];
+    var reconcileOnSelection = true;
+    controller.addListener(() {
+      if (reconcileOnSelection && controller.selectedPoint != null) {
+        reconcileOnSelection = false;
+        key.currentState!.documentPointAttachments;
+        unawaited(controller.setObjects(controller.objects.reversed.toList()));
+      }
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onSelectionChanged: callbackSelections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.selectedPointIndexIn(controller.objects), 0);
+    expect(callbackSelections, hasLength(1));
+    expect(
+      callbackSelections.single?.documentId,
+      controller.selectedPoint?.documentId,
+    );
+    controller.dispose();
+  });
+
+  testWidgets(
+    '3D selection callback follows selection reordered before ID assignment',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin);
+      await controller.setObjects([
+        point.copyWith(documentId: 'identified-point'),
+        point,
+      ]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      var reconcileOnSelection = true;
+      controller.addListener(() {
+        if (reconcileOnSelection && controller.selectedPoint != null) {
+          reconcileOnSelection = false;
+          unawaited(
+            controller.setObjects(controller.objects.reversed.toList()),
+          );
+          key.currentState!.documentPointAttachments;
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.selectedPointIndexIn(controller.objects), 0);
+      expect(callbackSelections, hasLength(1));
+      expect(
+        callbackSelections.single?.documentId,
+        controller.selectedPoint?.documentId,
+      );
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D selection callback is skipped after generated ID becomes ambiguous',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      final callbackSelections = <Object3D?>[];
+      var replaceOnSelection = true;
+      controller.addListener(() {
+        if (replaceOnSelection && controller.selectedPoint != null) {
+          replaceOnSelection = false;
+          key.currentState!.documentPointAttachments;
+          final objects = controller.objects;
+          final selected = controller.selectedPoint!;
+          unawaited(
+            controller.setObjects([
+              Object3D.point(const Point3D(4, 0, 0))
+                  .copyWith(documentId: selected.documentId),
+              ...objects,
+            ]),
+          );
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+
+      expect(callbackSelections, isEmpty);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D stale selection callback is skipped after listener mutation',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      await controller.setObjects([Object3D.point(Point3D.origin)]);
+      final key = GlobalKey<MathCanvas3DState>();
+      var clearOnSelection = true;
+      final callbackSelections = <Object3D?>[];
+      controller.addListener(() {
+        if (clearOnSelection && controller.selectedPoint != null) {
+          clearOnSelection = false;
+          unawaited(controller.setObjects(const []));
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              onSelectionChanged: callbackSelections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      await tester.pump();
+      expect(controller.objects, isEmpty);
+      expect(key.currentState!.objects, isEmpty);
+      expect(controller.selectedPoint, isNull);
+      expect(callbackSelections, [null]);
+      expect(tester.takeException(), isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D invalid legacy geometry changes preserve the scene', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final original = Object3D.point(Point3D.origin)
+        .copyWith(formulaRowId: 'row');
+    await controller.setObjects([original]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    key.currentState!.setSurface(
+      vertices: const [Point3D.origin],
+      indices: const [0],
+    );
+    expect(key.currentState!.objects, hasLength(1));
+    expect(controller.objects, hasLength(1));
+
+    key.currentState!.replaceFormulaObjects([
+      Object3D.surface(vertices: const [Point3D.origin], indices: const [0]),
+    ]);
+    expect(key.currentState!.objects.single.formulaRowId, 'row');
+    expect(controller.objects.single.formulaRowId, 'row');
+    controller.dispose();
+  });
+
+  testWidgets('uncontrolled 3D state keeps legacy replacement behavior', (
+    tester,
+  ) async {
+    final point = Object3D.point(Point3D.origin);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, initialObjects: [point]),
+        ),
+      ),
+    );
+    await tester.pump();
+    final invalidMesh = Object3D.surface(
+      vertices: const [Point3D.origin],
+      indices: const [2],
+    );
+    key.currentState!.setObjects([invalidMesh]);
+    expect(key.currentState!.objects.single.indices, [2]);
+
+    key.currentState!.setSurface(vertices: const [], indices: const []);
+    expect(key.currentState!.objects.last.type, Object3DType.surface);
+    key.currentState!.replaceFormulaObjects([Object3D.curve(points: const [])]);
+    expect(key.currentState!.objects.last.type, Object3DType.curve);
+
+    key.currentState!.setObjects([Object3D.plane()]);
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.selectedObject?.type, Object3DType.plane);
+    key.currentState!.updateSelectedObjectStyle(
+      color: 0xFF00FF00,
+      edgeWidth: double.infinity,
+    );
+    expect(key.currentState!.selectedObject?.color, 0xFF00FF00);
+    expect(key.currentState!.selectedObject?.edgeWidth, maxSolidEdgeWidth);
+  });
+
+  testWidgets('uncontrolled 3D state rejects invalid initial geometry', (
+    tester,
+  ) async {
+    final invalidMesh = Object3D.surface(
+      vertices: const [Point3D.origin],
+      indices: const [2],
+    );
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, initialObjects: [invalidMesh]),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(key.currentState!.objects, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('3D deferred view writes settle when callbacks throw', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    var throwFromViewportCallback = false;
+    var requestWrites = false;
+    Future<MathCanvasResult<void>>? cameraWrite;
+    Future<MathCanvasResult<void>>? projectionWrite;
+    Object? cameraFailure;
+    Object? projectionFailure;
+    late StateSetter rebuildHost;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (requestWrites) {
+              requestWrites = false;
+              cameraWrite = controller
+                  .setCamera(const Camera3D(distance: 20))
+                  .then(
+                    (result) => result,
+                    onError: (Object error, StackTrace _) {
+                      cameraFailure = error;
+                      return const MathCanvasResult.failure(
+                        MathCanvasError(
+                          MathCanvasErrorCategory.invalidInput,
+                          'viewport callback failed',
+                        ),
+                      );
+                    },
+                  );
+              projectionWrite = controller
+                  .setProjectionType(ProjectionType.perspective)
+                  .then(
+                    (result) => result,
+                    onError: (Object error, StackTrace _) {
+                      projectionFailure = error;
+                      return const MathCanvasResult.failure(
+                        MathCanvasError(
+                          MathCanvasErrorCategory.invalidInput,
+                          'viewport callback failed',
+                        ),
+                      );
+                    },
+                  );
+            }
+            return SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(
+                controller: controller,
+                onViewportChange: () {
+                  if (throwFromViewportCallback) {
+                    throw StateError('viewport callback failed');
+                  }
+                },
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    throwFromViewportCallback = true;
+    requestWrites = true;
+    rebuildHost(() {});
+    await tester.pump();
+
+    expect((await cameraWrite!).error?.message, 'viewport callback failed');
+    expect((await projectionWrite!).error?.message, 'viewport callback failed');
+    expect(cameraFailure, isA<StateError>());
+    expect(projectionFailure, isA<StateError>());
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D older reentrant view failures preserve newer writes', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    var reenterCamera = false;
+    var reenterProjection = false;
+    Future<MathCanvasResult<void>>? nestedCamera;
+    Future<MathCanvasResult<void>>? nestedProjection;
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onViewportChange: () {
+              if (reenterCamera) {
+                reenterCamera = false;
+                nestedCamera = controller.setCamera(
+                  const Camera3D(distance: 30),
+                );
+                throw StateError('older camera callback failed');
+              }
+              if (reenterProjection) {
+                reenterProjection = false;
+                nestedProjection = controller.setProjectionType(
+                  ProjectionType.parallel,
+                );
+                throw StateError('older projection callback failed');
+              }
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    reenterCamera = true;
+    await expectLater(
+      controller.setCamera(const Camera3D(distance: 20)),
+      throwsA(isA<StateError>()),
+    );
+    expect((await nestedCamera!).isSuccess, isTrue);
+    expect(controller.camera.distance, 30);
+    expect(key.currentState!.camera.distance, 30);
+
+    reenterProjection = true;
+    await expectLater(
+      controller.setProjectionType(ProjectionType.perspective),
+      throwsA(isA<StateError>()),
+    );
+    expect((await nestedProjection!).isSuccess, isTrue);
+    expect(controller.projectionType, ProjectionType.parallel);
+    expect(key.currentState!.projectionType, ProjectionType.parallel);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D synchronous reentrant identical view writes share errors', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    final key = GlobalKey<MathCanvas3DState>();
+    var reenterCamera = false;
+    var reenterProjection = false;
+    Future<MathCanvasResult<void>>? nestedCamera;
+    Future<MathCanvasResult<void>>? nestedProjection;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onViewportChange: () {
+              if (reenterCamera) {
+                reenterCamera = false;
+                nestedCamera = controller.setCamera(controller.camera);
+                throw StateError('synchronous camera callback failed');
+              }
+              if (reenterProjection) {
+                reenterProjection = false;
+                nestedProjection = controller.setProjectionType(
+                  controller.projectionType,
+                );
+                throw StateError('synchronous projection callback failed');
+              }
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    reenterCamera = true;
+    await expectLater(
+      controller.setCamera(const Camera3D(distance: 20)),
+      throwsA(isA<StateError>()),
+    );
+    await expectLater(nestedCamera!, throwsA(isA<StateError>()));
+    expect(controller.camera.distance, 12);
+    expect(key.currentState!.camera.distance, 12);
+
+    reenterProjection = true;
+    await expectLater(
+      controller.setProjectionType(ProjectionType.perspective),
+      throwsA(isA<StateError>()),
+    );
+    await expectLater(nestedProjection!, throwsA(isA<StateError>()));
+    expect(controller.projectionType, ProjectionType.parallel);
+    expect(key.currentState!.projectionType, ProjectionType.parallel);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D superseded deferred view writes restore committed values', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    await controller.setProjectionType(ProjectionType.perspective);
+    var requestWritesAndDetach = false;
+    var detached = false;
+    Future<MathCanvasResult<void>>? firstCameraWrite;
+    Future<MathCanvasResult<void>>? latestCameraWrite;
+    Future<MathCanvasResult<void>>? firstProjectionWrite;
+    Future<MathCanvasResult<void>>? latestProjectionWrite;
+    late StateSetter rebuildHost;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (requestWritesAndDetach) {
+              requestWritesAndDetach = false;
+              detached = true;
+              firstCameraWrite = controller.setCamera(
+                const Camera3D(distance: 20),
+              );
+              latestCameraWrite = controller.setCamera(
+                const Camera3D(distance: 30),
+              );
+              firstProjectionWrite = controller.setProjectionType(
+                ProjectionType.parallel,
+              );
+              latestProjectionWrite = controller.setProjectionType(
+                ProjectionType.perspective,
+              );
+            }
+            return detached
+                ? const SizedBox.shrink()
+                : SizedBox(
+                    width: 500,
+                    height: 400,
+                    child: MathCanvas3D(controller: controller),
+                  );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    requestWritesAndDetach = true;
+    rebuildHost(() {});
+    await tester.pump();
+
+    expect(
+      (await latestCameraWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(
+      (await latestProjectionWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    await firstCameraWrite;
+    await firstProjectionWrite;
+    expect(controller.camera.distance, 12);
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D identical deferred view writes share failure result', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    var removeCanvas = false;
+    var queueWrites = false;
+    late StateSetter rebuildHost;
+    Future<MathCanvasResult<void>>? firstCameraWrite;
+    Future<MathCanvasResult<void>>? duplicateCameraWrite;
+    Future<MathCanvasResult<void>>? firstProjectionWrite;
+    Future<MathCanvasResult<void>>? duplicateProjectionWrite;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (queueWrites) {
+              queueWrites = false;
+              removeCanvas = true;
+              firstCameraWrite = controller.setCamera(
+                const Camera3D(distance: 0.2),
+              );
+              duplicateCameraWrite = controller.setCamera(
+                const Camera3D(distance: 0.2),
+              );
+              firstProjectionWrite = controller.setProjectionType(
+                ProjectionType.perspective,
+              );
+              duplicateProjectionWrite = controller.setProjectionType(
+                ProjectionType.perspective,
+              );
+            }
+            return removeCanvas
+                ? const SizedBox.shrink()
+                : SizedBox(
+                    width: 500,
+                    height: 400,
+                    child: MathCanvas3D(controller: controller),
+                  );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    queueWrites = true;
+    rebuildHost(() {});
+    await tester.pump();
+
+    expect(
+      (await firstCameraWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(
+      (await duplicateCameraWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(
+      (await firstProjectionWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(
+      (await duplicateProjectionWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(controller.camera.distance, 12);
+    expect(controller.projectionType, ProjectionType.parallel);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D superseded pending view writes do not capture newer calls', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    var issueWrites = false;
+    late StateSetter rebuildHost;
+    Future<MathCanvasResult<void>>? staleCameraWrite;
+    Future<MathCanvasResult<void>>? latestCameraWrite;
+    Future<MathCanvasResult<void>>? staleProjectionWrite;
+    Future<MathCanvasResult<void>>? latestProjectionWrite;
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (issueWrites) {
+              issueWrites = false;
+              staleCameraWrite = controller.setCamera(
+                const Camera3D(distance: 20),
+              );
+              controller.adoptCamera(
+                const Camera3D(distance: 30),
+                source: MathCanvasChangeSource.host,
+              );
+              latestCameraWrite = controller.setCamera(
+                const Camera3D(distance: 20),
+              );
+              staleProjectionWrite = controller.setProjectionType(
+                ProjectionType.perspective,
+              );
+              controller.adoptProjectionType(
+                ProjectionType.parallel,
+                source: MathCanvasChangeSource.host,
+              );
+              latestProjectionWrite = controller.setProjectionType(
+                ProjectionType.perspective,
+              );
+            }
+            return SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(key: key, controller: controller),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    issueWrites = true;
+    rebuildHost(() {});
+    await tester.pump();
+
+    expect((await staleCameraWrite!).isSuccess, isTrue);
+    expect((await latestCameraWrite!).isSuccess, isTrue);
+    expect((await staleProjectionWrite!).isSuccess, isTrue);
+    expect((await latestProjectionWrite!).isSuccess, isTrue);
+    expect(controller.camera.distance, 20);
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(key.currentState?.camera.distance, 20);
+    expect(key.currentState?.projectionType, ProjectionType.perspective);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D replacement canvas ignores rejected deferred view writes', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    await controller.setCamera(const Camera3D(distance: 12));
+    await controller.setProjectionType(ProjectionType.perspective);
+    await controller.setObjects([Object3D.point(Point3D.origin)]);
+    var replaceCanvas = false;
+    var triggerWrites = false;
+    late StateSetter rebuildHost;
+    Future<MathCanvasResult<void>>? cameraWrite;
+    Future<MathCanvasResult<void>>? projectionWrite;
+    final firstKey = GlobalKey<MathCanvas3DState>();
+    final secondKey = GlobalKey<MathCanvas3DState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (triggerWrites) {
+              triggerWrites = false;
+              cameraWrite = controller.setCamera(const Camera3D(distance: 30));
+              projectionWrite = controller.setProjectionType(
+                ProjectionType.parallel,
+              );
+            }
+            return SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(
+                key: replaceCanvas ? secondKey : firstKey,
+                controller: controller,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.point, Point3D.origin);
+    replaceCanvas = true;
+    triggerWrites = true;
+    rebuildHost(() {});
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      (await cameraWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(
+      (await projectionWrite!).error?.category,
+      MathCanvasErrorCategory.notReady,
+    );
+    expect(secondKey.currentState!.camera.distance, 12);
+    expect(secondKey.currentState!.projectionType, ProjectionType.perspective);
+    expect(secondKey.currentState!.selectedPoint?.point, Point3D.origin);
+    secondKey.currentState!.resetView();
+    expect(secondKey.currentState!.camera.distance, 12);
+    expect(controller.camera.distance, 12);
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D controller swap adopts camera without build callbacks', (
+    tester,
+  ) async {
+    final original = MathCanvas3DController();
+    final replacement = MathCanvas3DController();
+    await original.setCamera(const Camera3D(distance: 12));
+    await replacement.setCamera(const Camera3D(distance: 24));
+    final key = GlobalKey<MathCanvas3DState>();
+    var viewportChanges = 0;
+    Widget canvas(MathCanvas3DController controller) => MaterialApp(
+      home: SizedBox(
+        width: 500,
+        height: 400,
+        child: MathCanvas3D(
+          key: key,
+          controller: controller,
+          onViewportChange: () => viewportChanges++,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(canvas(original));
+    await tester.pump();
+    await tester.pumpWidget(canvas(replacement));
+    await tester.pump();
+    expect(viewportChanges, 0);
+    expect(key.currentState!.camera.distance, replacement.camera.distance);
+    original.dispose();
+    replacement.dispose();
+  });
+
   testWidgets('2D controller retains initial data and updates the canvas', (
     tester,
   ) async {
@@ -2644,19 +4571,30 @@ void main() {
     await tester.pump();
     expect(controller.objects.single.point, point.point);
 
-    final vertices = [Point3D(1, 2, 3)];
-    final surface = Object3D.surface(vertices: vertices, indices: const [0]);
-    await controller.setObjects([surface]);
+    final vertices = [
+      Point3D(1, 2, 3),
+      const Point3D(4, 5, 6),
+      const Point3D(7, 8, 9),
+    ];
+    final surface = Object3D.surface(
+      vertices: vertices,
+      indices: const [0, 1, 2],
+    );
+    expect((await controller.setObjects([surface])).isSuccess, isTrue);
     vertices.add(Point3D(4, 5, 6));
-    expect(controller.objects.single.vertices, [Point3D(1, 2, 3)]);
-    expect(key.currentState!.objects.single.vertices, [Point3D(1, 2, 3)]);
-    await controller.setObjects([surface]);
+    expect(controller.objects.single.vertices, hasLength(3));
+    expect(key.currentState!.objects.single.vertices, hasLength(3));
+    expect((await controller.setObjects([surface])).isSuccess, isTrue);
     expect(controller.objects.single.vertices, [
       Point3D(1, 2, 3),
+      Point3D(4, 5, 6),
+      Point3D(7, 8, 9),
       Point3D(4, 5, 6),
     ]);
     expect(key.currentState!.objects.single.vertices, [
       Point3D(1, 2, 3),
+      Point3D(4, 5, 6),
+      Point3D(7, 8, 9),
       Point3D(4, 5, 6),
     ]);
 
@@ -3686,10 +5624,10 @@ void main() {
   ) async {
     final controller = MathCanvas3DController();
     final surface = Object3D.surface(
-      vertices: [Point3D(0, 0, 0), Point3D(1, 0, 0)],
-      indices: const [0, 1],
+      vertices: [Point3D(0, 0, 0), Point3D(1, 0, 0), Point3D(0, 1, 0)],
+      indices: const [0, 1, 2],
     );
-    await controller.setObjects([surface]);
+    expect((await controller.setObjects([surface])).isSuccess, isTrue);
     await tester.pumpWidget(
       MaterialApp(
         home: SizedBox(
@@ -4542,12 +6480,131 @@ void main() {
     await tester.pump();
     notifications = 0;
     final result = await controller.setObjects([invalidCoordinate]);
-    expect(result.isSuccess, isTrue);
-    expect(key.currentState!.objects.single.point.x.isNaN, isTrue);
-    expect(controller.objects.single.point.x.isNaN, isTrue);
+    expect(result.isSuccess, isFalse);
+    expect(result.error?.category, MathCanvasErrorCategory.invalidInput);
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
     expect(notifications, 1);
+
+    key.currentState!.setObjects([invalidCoordinate]);
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+    expect(
+      controller.lastError?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+
+    final invalidUnusedPoint = Object3D.line(
+      Point3D.origin,
+      const Point3D(1, 0, 0),
+    ).copyWith(point: const Point3D(double.nan, 0, 0));
+    final unusedPointResult = await controller.setObjects([invalidUnusedPoint]);
+    expect(unusedPointResult.isSuccess, isFalse);
+    expect(
+      unusedPointResult.error?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    key.currentState!.setObjects([invalidUnusedPoint]);
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+
+    for (final opacity in [-0.1, 1.1]) {
+      final invalidOpacity = Object3D.point(Point3D.origin, opacity: opacity);
+      final opacityResult = await controller.setObjects([invalidOpacity]);
+      expect(opacityResult.isSuccess, isFalse);
+      expect(
+        opacityResult.error?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.objects.single.point, initial.point);
+
+      key.currentState!.setObjects([invalidOpacity]);
+      expect(key.currentState!.objects.single.point, initial.point);
+      expect(controller.objects.single.point, initial.point);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+    }
+
+    final incompleteObjects = [
+      Object3D.surface(vertices: const [], indices: const []),
+      Object3D.polyhedron(vertices: const [], indices: const []),
+      Object3D.curve(points: const []),
+    ];
+    for (final incomplete in incompleteObjects) {
+      final incompleteResult = await controller.setObjects([incomplete]);
+      expect(incompleteResult.isSuccess, isFalse);
+      expect(
+        incompleteResult.error?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.objects.single.point, initial.point);
+
+      key.currentState!.setObjects([incomplete]);
+      expect(key.currentState!.objects.single.point, initial.point);
+      expect(controller.objects.single.point, initial.point);
+    }
+
+    final invalidMesh = Object3D.surface(
+      vertices: const [Point3D.origin],
+      indices: const [1],
+    );
+    final meshResult = await controller.setObjects([invalidMesh]);
+    expect(meshResult.error?.field, 'objects[0]');
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+
+    final incompleteMesh = Object3D.surface(
+      vertices: const [Point3D.origin, Point3D(1, 0, 0), Point3D(0, 1, 0)],
+      indices: const [0, 1],
+    );
+    final incompleteResult = await controller.setObjects([incompleteMesh]);
+    expect(
+      incompleteResult.error?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+    for (final starts in [
+      const [0],
+      const [1, 1],
+      const [2, 1],
+    ]) {
+      final invalidCurve = Object3D.curve(
+        points: const [Point3D.origin, Point3D(1, 0, 0), Point3D(0, 1, 0)],
+        curveStarts: starts,
+      );
+      final curveResult = await controller.setObjects([invalidCurve]);
+      expect(curveResult.error?.category, MathCanvasErrorCategory.invalidInput);
+      expect(key.currentState!.objects.single.point, initial.point);
+      expect(controller.objects.single.point, initial.point);
+    }
     controller.dispose();
   });
+
+  test(
+    '3D controller accepts explicitly incomplete formula geometry',
+    () async {
+      final controller = MathCanvas3DController();
+      final incompleteFormulaSurface = Object3D.surface(
+        vertices: const [],
+        indices: const [],
+      ).copyWith(formulaRowId: 'surface-row', label: 'surface formula');
+      final incompleteFormulaCurve = Object3D.curve(points: const [])
+          .copyWith(formulaRowId: 'curve-row', label: 'curve formula');
+
+      expect(
+        (await controller.setObjects([incompleteFormulaSurface])).isSuccess,
+        isTrue,
+      );
+      expect(
+        (await controller.setObjects([incompleteFormulaCurve])).isSuccess,
+        isTrue,
+      );
+      controller.dispose();
+    },
+  );
 
   testWidgets('2D callback exceptions do not suppress controller events', (
     tester,
@@ -4946,7 +7003,7 @@ void main() {
   testWidgets('3D notify false updates controller readback', (tester) async {
     final controller = MathCanvas3DController();
     final key = GlobalKey<MathCanvas3DState>();
-    final original = Object3D.point(Point3D(1, 0, 0))
+    final original = Object3D.point(Point3D.origin)
         .copyWith(formulaRowId: 'row');
     await controller.setObjects([original]);
     await tester.pumpWidget(
@@ -4959,8 +7016,12 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(controller.selectedPoint?.point, original.point);
     key.currentState!.setFormulaColor('row', 0xFF00FF00, notify: false);
     expect(controller.objects.single.color, 0xFF00FF00);
+    expect(controller.selectedPoint?.point, original.point);
     await controller.setObjects([original]);
     expect(controller.objects.single.color, original.color);
     expect(key.currentState!.objects.single.color, original.color);
@@ -5394,7 +7455,7 @@ void main() {
     await tester.pump();
     expect(state.objects[1].point, moving.point);
     expect(controller.objects[1].point, moving.point);
-    expect(sources, [MathCanvasChangeSource.host]);
+    expect(sources, [MathCanvasChangeSource.user, MathCanvasChangeSource.host]);
     controller.dispose();
   });
 
@@ -5610,7 +7671,7 @@ void main() {
     await tester.pump();
     expect(controller.objects.first.point, constructed.point);
     expect(controller.objects.last.point, replacement.point);
-    expect(sources, [MathCanvasChangeSource.host]);
+    expect(sources, [MathCanvasChangeSource.user, MathCanvasChangeSource.host]);
     controller.dispose();
   });
 
@@ -5762,7 +7823,7 @@ void main() {
     await tester.pump();
     expect(state.objects.single.documentId, documentId);
     expect(controller.objects.single.point, initial.point);
-    expect(sources, [MathCanvasChangeSource.host]);
+    expect(sources, [MathCanvasChangeSource.user, MathCanvasChangeSource.host]);
 
     final restoredProjection = worldToScreen(
       initial.point,
@@ -6039,6 +8100,864 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('3D first-frame view commits suppress stale initialization', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final changes = <MathCanvasChange<List<Object3D>>>[];
+    controller.addListener(() {
+      final change = controller.lastChange;
+      if (change != null && !changes.contains(change)) changes.add(change);
+    });
+    const requestedCamera = Camera3D(
+      target: Point3D(2, 3, 4),
+      distance: 6,
+      theta: 1.2,
+      phi: 0.4,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(controller.setCamera(requestedCamera));
+      unawaited(controller.setProjectionType(ProjectionType.perspective));
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(key.currentState!.camera.target, requestedCamera.target);
+    expect(controller.camera.target, requestedCamera.target);
+    expect(key.currentState!.projectionType, ProjectionType.perspective);
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(
+      changes.any(
+        (change) => change.source == MathCanvasChangeSource.initialization,
+      ),
+      isFalse,
+    );
+    expect(controller.lastChange?.source, MathCanvasChangeSource.host);
+    controller.dispose();
+  });
+
+  testWidgets('3D direct camera command suppresses stale initialization', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    final changes = <MathCanvasChange<List<Object3D>>>[];
+    controller.addListener(() {
+      final change = controller.lastChange;
+      if (change != null && !changes.contains(change)) changes.add(change);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      key.currentState!.zoomIn();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(changes, isNotEmpty);
+    expect(changes.first.source, MathCanvasChangeSource.host);
+    expect(
+      changes.any(
+        (change) => change.source == MathCanvasChangeSource.initialization,
+      ),
+      isFalse,
+    );
+    controller.dispose();
+  });
+
+  testWidgets('3D no-op first-frame view commands preserve initialization', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    var events = 0;
+    MathCanvasChangeSource? sourceAtReady;
+    controller.addListener(() => events++);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      key.currentState!.resetView();
+      key.currentState!.setProjectionType(ProjectionType.parallel);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onReady: () => sourceAtReady = controller.lastChange?.source,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      controller.lastChange?.source,
+      MathCanvasChangeSource.initialization,
+    );
+    expect(sourceAtReady, MathCanvasChangeSource.initialization);
+    expect(events, 1);
+    controller.dispose();
+  });
+
+  testWidgets('3D superseded first-frame view commits publish before failure', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final changes = <MathCanvasChange<List<Object3D>>>[];
+    controller.addListener(() {
+      final change = controller.lastChange;
+      if (change != null && !changes.contains(change)) changes.add(change);
+    });
+    var viewportCalls = 0;
+    Future<void>? cameraFirst;
+    Future<void>? cameraSecond;
+    Future<void>? projectionFirst;
+    Future<void>? projectionSecond;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      cameraFirst = controller
+          .setCamera(const Camera3D(target: Point3D(1, 0, 0)))
+          .then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      cameraSecond = controller
+          .setCamera(const Camera3D(target: Point3D(2, 0, 0)))
+          .then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      projectionFirst = controller
+          .setProjectionType(ProjectionType.perspective)
+          .then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      projectionSecond = controller
+          .setProjectionType(ProjectionType.parallel)
+          .then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            controller: controller,
+            onViewportChange: () {
+              viewportCalls++;
+              if (viewportCalls == 2 || viewportCalls == 4) {
+                throw StateError('superseded viewport callback failed');
+              }
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await Future.wait([
+      cameraFirst!,
+      cameraSecond!,
+      projectionFirst!,
+      projectionSecond!,
+    ]);
+
+    expect(changes.map((change) => change.source), [
+      MathCanvasChangeSource.host,
+      MathCanvasChangeSource.host,
+    ]);
+    expect(controller.camera.target, const Point3D(1, 0, 0));
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D sibling first-build writes keep initialization committed', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final initialCamera = controller.committedCamera;
+    const initialProjection = ProjectionType.parallel;
+    Camera3D? cameraAtInitialization;
+    ProjectionType? projectionAtInitialization;
+    Camera3D? cameraAtReady;
+    ProjectionType? projectionAtReady;
+    Future<void>? cameraWrite;
+    Future<void>? projectionWrite;
+    var requested = false;
+    void expectCamera(Camera3D? actual) {
+      expect(actual?.target, initialCamera.target);
+      expect(actual?.distance, initialCamera.distance);
+      expect(actual?.theta, initialCamera.theta);
+      expect(actual?.phi, initialCamera.phi);
+    }
+
+    controller.addListener(() {
+      if (controller.lastChange?.source ==
+          MathCanvasChangeSource.initialization) {
+        cameraAtInitialization = controller.camera;
+        projectionAtInitialization = controller.projectionType;
+      }
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            Expanded(
+              child: MathCanvas3D(
+                controller: controller,
+                onReady: () {
+                  cameraAtReady = controller.camera;
+                  projectionAtReady = controller.projectionType;
+                },
+                onViewportChange: () =>
+                    throw StateError('viewport callback failed'),
+              ),
+            ),
+            Builder(
+              builder: (context) {
+                if (!requested) {
+                  requested = true;
+                  cameraWrite = controller
+                      .setCamera(const Camera3D(target: Point3D(1, 0, 0)))
+                      .then<void>(
+                        (_) {},
+                        onError: (Object _, StackTrace __) {},
+                      );
+                  projectionWrite = controller
+                      .setProjectionType(ProjectionType.perspective)
+                      .then<void>(
+                        (_) {},
+                        onError: (Object _, StackTrace __) {},
+                      );
+                }
+                return const SizedBox.shrink();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await Future.wait([cameraWrite!, projectionWrite!]);
+
+    expectCamera(cameraAtInitialization);
+    expect(projectionAtInitialization, initialProjection);
+    expectCamera(cameraAtReady);
+    expect(projectionAtReady, initialProjection);
+    expectCamera(controller.camera);
+    expect(controller.projectionType, initialProjection);
+    expect(
+      controller.lastChange?.source,
+      MathCanvasChangeSource.initialization,
+    );
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D first-build selection clear stays a host change', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final point = Object3D.point(Point3D.origin);
+    controller.setObjects([point]);
+    controller.adoptSelection(
+      point,
+      null,
+      source: MathCanvasChangeSource.host,
+      selectedObjectIndex: 0,
+    );
+    final key = GlobalKey<MathCanvas3DState>();
+    MathCanvasChangeSource? sourceAtReady;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      key.currentState!.setTool(ConstructionTool.move);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathCanvas3D(
+          key: key,
+          controller: controller,
+          onReady: () => sourceAtReady = controller.lastChange?.source,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(controller.selectedObject, isNull);
+    expect(controller.lastChange?.source, MathCanvasChangeSource.host);
+    expect(sourceAtReady, MathCanvasChangeSource.host);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets(
+    '3D readiness protects view readback after an early host commit',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final key = GlobalKey<MathCanvas3DState>();
+      Future<void>? cameraWrite;
+      Camera3D? cameraAtReady;
+      Camera3D? cameraAtHostChange;
+      var requested = false;
+      var viewportCalls = 0;
+      controller.addListener(() {
+        if (controller.lastChange?.source == MathCanvasChangeSource.host) {
+          cameraAtHostChange = controller.camera;
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        key.currentState!.setProjectionType(ProjectionType.perspective);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Column(
+            children: [
+              Expanded(
+                child: MathCanvas3D(
+                  key: key,
+                  controller: controller,
+                  onReady: () => cameraAtReady = controller.camera,
+                  onViewportChange: () {
+                    viewportCalls++;
+                    if (viewportCalls == 2) {
+                      throw StateError('camera callback failed');
+                    }
+                  },
+                ),
+              ),
+              Builder(
+                builder: (context) {
+                  if (!requested) {
+                    requested = true;
+                    cameraWrite = controller
+                        .setCamera(const Camera3D(target: Point3D(1, 0, 0)))
+                        .then<void>(
+                          (_) {},
+                          onError: (Object _, StackTrace __) {},
+                        );
+                  }
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      await cameraWrite;
+
+      expect(cameraAtReady?.target, Point3D.origin);
+      expect(cameraAtHostChange?.target, Point3D.origin);
+      expect(controller.camera.target, Point3D.origin);
+      expect(controller.projectionType, ProjectionType.perspective);
+      expect(controller.lastChange?.source, MathCanvasChangeSource.host);
+      expect(tester.takeException(), isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D State view commits supersede matching pending requests', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    const requestedCamera = Camera3D(target: Point3D(2, 0, 0));
+    Future<MathCanvasResult<void>>? cameraWrite;
+    Future<MathCanvasResult<void>>? projectionWrite;
+    var requested = false;
+    var viewportCalls = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      key.currentState!.setCamera(requestedCamera);
+      key.currentState!.setProjectionType(ProjectionType.perspective);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            Expanded(
+              child: MathCanvas3D(
+                key: key,
+                controller: controller,
+                onViewportChange: () {
+                  viewportCalls++;
+                  if (viewportCalls > 2) {
+                    throw StateError('superseded viewport callback ran');
+                  }
+                },
+              ),
+            ),
+            Builder(
+              builder: (context) {
+                if (!requested) {
+                  requested = true;
+                  cameraWrite = controller.setCamera(requestedCamera);
+                  projectionWrite = controller.setProjectionType(
+                    ProjectionType.perspective,
+                  );
+                }
+                return const SizedBox.shrink();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await Future.wait([cameraWrite!, projectionWrite!]);
+
+    expect(viewportCalls, 2);
+    expect(controller.camera.target, requestedCamera.target);
+    expect(controller.projectionType, ProjectionType.perspective);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D reentrant State view writes replace applying readback', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    const firstCamera = Camera3D(target: Point3D(1, 0, 0));
+    const replacementCamera = Camera3D(target: Point3D(2, 0, 0));
+    var replaceCamera = false;
+    var replaceProjection = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onViewportChange: () {
+              if (replaceCamera) {
+                replaceCamera = false;
+                key.currentState!.setCamera(replacementCamera);
+              } else if (replaceProjection) {
+                replaceProjection = false;
+                key.currentState!.setProjectionType(ProjectionType.parallel);
+              }
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    replaceCamera = true;
+    await controller.setCamera(firstCamera);
+    replaceProjection = true;
+    await controller.setProjectionType(ProjectionType.perspective);
+
+    expect(key.currentState!.camera.target, replacementCamera.target);
+    expect(controller.camera.target, replacementCamera.target);
+    expect(key.currentState!.projectionType, ProjectionType.parallel);
+    expect(controller.projectionType, ProjectionType.parallel);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  test(
+    '3D detached remapping keeps coincident object selection channel',
+    () async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin)
+          .copyWith(documentId: 'shared-id');
+      final line = Object3D.line(
+        Point3D.origin,
+        const Point3D(1, 0, 0),
+      ).copyWith(documentId: 'shared-id');
+      await controller.setObjects([point]);
+      controller.adoptSelection(
+        point,
+        point,
+        source: MathCanvasChangeSource.host,
+        selectedObjectIndex: 0,
+        selectedPointIndex: 0,
+      );
+
+      await controller.setObjects([line]);
+
+      expect(controller.selectedObject?.type, Object3DType.line);
+      expect(controller.selectedPoint, isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    '3D mounted remapping keeps coincident object selection channel',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      final point = Object3D.point(Point3D.origin)
+          .copyWith(documentId: 'shared-id');
+      final line = Object3D.line(
+        Point3D.origin,
+        const Point3D(1, 0, 0),
+      ).copyWith(documentId: 'shared-id');
+      await controller.setObjects([point]);
+      controller.adoptSelection(
+        point,
+        point,
+        source: MathCanvasChangeSource.host,
+        selectedObjectIndex: 0,
+        selectedPointIndex: 0,
+      );
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 500,
+            height: 400,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await controller.setObjects([line]);
+
+      expect(controller.selectedObject?.type, Object3DType.line);
+      expect(controller.selectedPoint, isNull);
+      expect(key.currentState!.selectedObject?.type, Object3DType.line);
+      expect(key.currentState!.selectedPoint, isNull);
+      expect(tester.takeException(), isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D swapped ready canvas protects pending view readback', (
+    tester,
+  ) async {
+    final firstController = MathCanvas3DController();
+    final nextController = MathCanvas3DController();
+    await nextController.setCamera(const Camera3D(target: Point3D(1, 0, 0)));
+    var swapped = false;
+    var issueRequest = false;
+    late StateSetter rebuildHost;
+    Future<void>? write;
+    Camera3D? readbackDuringBuild;
+    Object? failure;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            return Column(
+              children: [
+                Expanded(
+                  child: MathCanvas3D(
+                    controller: swapped ? nextController : firstController,
+                    onViewportChange: () =>
+                        throw StateError('viewport callback failed'),
+                  ),
+                ),
+                Builder(
+                  builder: (context) {
+                    if (issueRequest) {
+                      issueRequest = false;
+                      write = nextController
+                          .setCamera(const Camera3D(target: Point3D(2, 0, 0)))
+                          .then<void>(
+                            (_) {},
+                            onError: (Object error, StackTrace _) =>
+                                failure = error,
+                          );
+                      readbackDuringBuild = nextController.camera;
+                    }
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    swapped = true;
+    issueRequest = true;
+    rebuildHost(() {});
+    await tester.pump();
+    await write;
+
+    expect(readbackDuringBuild?.target, const Point3D(1, 0, 0));
+    expect(nextController.camera.target, const Point3D(1, 0, 0));
+    expect(failure, isA<StateError>());
+    expect(tester.takeException(), isNull);
+    firstController.dispose();
+    nextController.dispose();
+  });
+
+  testWidgets('3D committed camera echo cancels a pending normalized write', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    var issueWrites = false;
+    late StateSetter rebuildHost;
+    Future<MathCanvasResult<void>>? pendingWrite;
+    Future<MathCanvasResult<void>>? echoWrite;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuildHost = setState;
+            if (issueWrites) {
+              issueWrites = false;
+              pendingWrite = controller.setCamera(const Camera3D(distance: 20));
+              echoWrite = controller.setCamera(controller.camera);
+            }
+            return SizedBox(
+              width: 500,
+              height: 400,
+              child: MathCanvas3D(
+                key: key,
+                controller: controller,
+                initialCamera: const Camera3D(distance: 0.1),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    issueWrites = true;
+    rebuildHost(() {});
+    await tester.pump();
+
+    expect((await pendingWrite!).isSuccess, isTrue);
+    expect((await echoWrite!).isSuccess, isTrue);
+    expect(controller.camera.distance, 0.1);
+    expect(key.currentState!.camera.distance, 0.1);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D committed camera echo restores an applying write', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await controller.setCamera(const Camera3D(distance: 12));
+    Future<MathCanvasResult<void>>? echoWrite;
+    var viewportCalls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            onViewportChange: () {
+              viewportCalls++;
+              echoWrite = controller.setCamera(controller.committedCamera);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      (await controller.setCamera(const Camera3D(distance: 20))).isSuccess,
+      isTrue,
+    );
+    expect((await echoWrite!).isSuccess, isTrue);
+    expect(controller.camera.distance, 12);
+    expect(controller.committedCamera.distance, 12);
+    expect(key.currentState!.camera.distance, 12);
+    expect(viewportCalls, 2);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('3D state echoes do not duplicate committed view events', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    var echoCamera = true;
+    var echoProjection = true;
+    var cameraHostEvents = 0;
+    var projectionHostEvents = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    controller.addListener(() {
+      if (controller.lastChange?.source != MathCanvasChangeSource.host) return;
+      if (controller.camera.distance == 9 &&
+          controller.projectionType == ProjectionType.parallel) {
+        cameraHostEvents++;
+        if (echoCamera) {
+          echoCamera = false;
+          key.currentState!.setCamera(const Camera3D(distance: 9));
+        }
+      } else if (controller.projectionType == ProjectionType.perspective) {
+        projectionHostEvents++;
+        if (echoProjection) {
+          echoProjection = false;
+          key.currentState!.setProjectionType(ProjectionType.perspective);
+        }
+      }
+    });
+
+    await controller.setCamera(const Camera3D(distance: 9));
+    await controller.setProjectionType(ProjectionType.perspective);
+
+    expect(cameraHostEvents, 1);
+    expect(projectionHostEvents, 1);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  test(
+    '3D detached replacement clears ambiguous selected occurrence',
+    () async {
+      final controller = MathCanvas3DController();
+      final selected = Object3D.point(Point3D.origin);
+      final other = Object3D.point(const Point3D(1, 0, 0));
+      await controller.setObjects([selected, other]);
+      controller.adoptSelection(
+        selected,
+        null,
+        source: MathCanvasChangeSource.host,
+        selectedObjectIndex: 0,
+      );
+
+      await controller.setObjects([other, selected.immutableCopy(), selected]);
+
+      expect(controller.selectedObject, isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('3D mounted replacement clears ambiguous selected occurrence', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final selected = Object3D.point(Point3D.origin);
+    final other = Object3D.point(const Point3D(1, 0, 0));
+    await controller.setObjects([selected, other]);
+    controller.adoptSelection(
+      selected,
+      null,
+      source: MathCanvasChangeSource.host,
+      selectedObjectIndex: 0,
+    );
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await controller.setObjects([other, selected.immutableCopy(), selected]);
+
+    expect(controller.selectedObject, isNull);
+    expect(key.currentState!.selectedObject, isNull);
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
+  testWidgets('failed first-frame view writes still publish initialization', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    Future<void>? cameraWrite;
+    Future<void>? projectionWrite;
+    Object? cameraFailure;
+    Object? projectionFailure;
+    Camera3D? cameraAtInitialization;
+    ProjectionType? projectionAtInitialization;
+    Camera3D? cameraAtReady;
+    ProjectionType? projectionAtReady;
+    controller.addListener(() {
+      if (controller.lastChange?.source ==
+          MathCanvasChangeSource.initialization) {
+        cameraAtInitialization = controller.camera;
+        projectionAtInitialization = controller.projectionType;
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      cameraWrite = controller
+          .setCamera(const Camera3D(target: Point3D(1, 0, 0)))
+          .then<void>(
+            (_) {},
+            onError: (Object error, StackTrace _) => cameraFailure = error,
+          );
+      projectionWrite = controller
+          .setProjectionType(ProjectionType.perspective)
+          .then<void>(
+            (_) {},
+            onError: (Object error, StackTrace _) => projectionFailure = error,
+          );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 400,
+          child: MathCanvas3D(
+            controller: controller,
+            onReady: () {
+              cameraAtReady = controller.camera;
+              projectionAtReady = controller.projectionType;
+            },
+            onViewportChange: () =>
+                throw StateError('viewport callback failed'),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await cameraWrite;
+    await projectionWrite;
+
+    expect(cameraFailure, isA<StateError>());
+    expect(projectionFailure, isA<StateError>());
+    expect(cameraAtInitialization?.target, Point3D.origin);
+    expect(projectionAtInitialization, ProjectionType.parallel);
+    expect(cameraAtReady?.target, Point3D.origin);
+    expect(projectionAtReady, ProjectionType.parallel);
+    expect(
+      controller.lastChange?.source,
+      MathCanvasChangeSource.initialization,
+    );
+    expect(tester.takeException(), isNull);
+    controller.dispose();
+  });
+
   testWidgets('3D formula replacement publishes only the completed scene', (
     tester,
   ) async {
@@ -6112,6 +9031,947 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('document IDs preserve the selected duplicate point on remount', (
+    tester,
+  ) async {
+    final duplicate = Object3D.point(Point3D.origin);
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate]);
+    final firstKey = GlobalKey<MathCanvas3DState>();
+    Widget canvas(GlobalKey<MathCanvas3DState> key) => MaterialApp(
+      home: SizedBox(
+        width: 800,
+        height: 600,
+        child: MathCanvas3D(
+          key: key,
+          controller: controller,
+          currentTool: ConstructionTool.move,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(canvas(firstKey));
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(firstKey.currentState!.selectedPoint, isNotNull);
+    // Resolving document metadata assigns distinct IDs to structurally equal
+    // objects. The hit test selected the second occurrence at the tie.
+    final attachments = firstKey.currentState!.documentPointAttachments;
+    expect(attachments, isEmpty);
+    final selectedId = firstKey.currentState!.selectedPoint!.documentId;
+    expect(selectedId, isNotEmpty);
+    expect(controller.selectedPoint?.documentId, selectedId);
+
+    final secondKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(canvas(secondKey));
+    await tester.pump();
+    expect(secondKey.currentState!.selectedPoint?.documentId, selectedId);
+    expect(controller.selectedPoint?.documentId, selectedId);
+    controller.dispose();
+  });
+
+  testWidgets('selection occurrence survives remount before ID assignment', (
+    tester,
+  ) async {
+    final duplicate = Object3D.point(Point3D.origin);
+    final trailing = Object3D.point(Point3D(2, 0, 0));
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate, trailing]);
+    Widget canvas(GlobalKey<MathCanvas3DState> key) => MaterialApp(
+      home: SizedBox(
+        width: 800,
+        height: 600,
+        child: MathCanvas3D(
+          key: key,
+          controller: controller,
+          currentTool: ConstructionTool.move,
+        ),
+      ),
+    );
+    final firstKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(canvas(firstKey));
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(firstKey.currentState!.selectedPoint, isNotNull);
+    expect(
+      firstKey.currentState!.objects[1],
+      firstKey.currentState!.selectedPoint,
+    );
+    expect(controller.selectedPoint?.documentId, isEmpty);
+
+    final secondKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(canvas(secondKey));
+    await tester.pump();
+    final attachments = secondKey.currentState!.documentPointAttachments;
+    expect(attachments, isEmpty);
+    expect(
+      secondKey.currentState!.selectedPoint?.documentId,
+      secondKey.currentState!.objects[1].documentId,
+    );
+    expect(
+      controller.selectedPoint?.documentId,
+      secondKey.currentState!.objects[1].documentId,
+    );
+    controller.dispose();
+  });
+
+  testWidgets('deleting selected duplicate occurrence clears selection', (
+    tester,
+  ) async {
+    final duplicate = Object3D.point(Point3D.origin);
+    final trailing = Object3D.point(Point3D(2, 0, 0));
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate, trailing]);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            currentTool: ConstructionTool.move,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(key.currentState!.objects.length, 3);
+    expect(key.currentState!.objects[1], key.currentState!.selectedPoint);
+
+    final result = await controller.setObjects([
+      controller.objects.first,
+      controller.objects.last,
+    ]);
+    await tester.pump();
+    expect(result.isSuccess, isTrue);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  test(
+    'detached controller clears deleted anonymous duplicate selection',
+    () async {
+      final duplicate = Object3D.point(Point3D.origin);
+      final trailing = Object3D.point(Point3D(2, 0, 0));
+      final controller = MathCanvas3DController();
+      await controller.setObjects([duplicate, duplicate, trailing]);
+      controller.adoptSelection(
+        duplicate,
+        duplicate,
+        source: MathCanvasChangeSource.user,
+        selectedObjectIndex: 1,
+        selectedPointIndex: 1,
+      );
+      final result = await controller.setObjects([
+        controller.objects.first,
+        controller.objects.last,
+      ]);
+      expect(result.isSuccess, isTrue);
+      expect(controller.selectedPoint, isNull);
+      expect(controller.selectedObject, isNull);
+      controller.dispose();
+    },
+  );
+
+  test('duplicate document IDs do not transfer deleted selection', () async {
+    final duplicate = Object3D.point(Point3D.origin)
+        .copyWith(documentId: 'duplicate');
+    final trailing = Object3D.point(Point3D(2, 0, 0));
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate, trailing]);
+    controller.adoptSelection(
+      duplicate,
+      duplicate,
+      source: MathCanvasChangeSource.user,
+      selectedObjectIndex: 1,
+      selectedPointIndex: 1,
+    );
+
+    final result = await controller.setObjects([
+      controller.objects.first,
+      controller.objects.last,
+    ]);
+    expect(result.isSuccess, isTrue);
+    expect(controller.selectedPoint, isNull);
+    expect(controller.selectedObject, isNull);
+    controller.dispose();
+  });
+
+  testWidgets('deleting duplicate occurrence clears even when sibling shifts', (
+    tester,
+  ) async {
+    final duplicate = Object3D.point(Point3D.origin);
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate]);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            currentTool: ConstructionTool.move,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(
+      identical(key.currentState!.selectedPoint, key.currentState!.objects[1]),
+      isTrue,
+    );
+
+    var result = await controller.setObjects([
+      controller.objects[0],
+      controller.objects[1],
+      duplicate,
+    ]);
+    await tester.pump();
+    expect(result.isSuccess, isTrue);
+    expect(
+      identical(key.currentState!.selectedPoint, key.currentState!.objects[1]),
+      isTrue,
+    );
+
+    result = await controller.setObjects([
+      controller.objects[0],
+      controller.objects[2],
+    ]);
+    await tester.pump();
+    expect(result.isSuccess, isTrue);
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  test(
+    'detached selection clears when identical sibling shifts into its slot',
+    () async {
+      final duplicate = Object3D.point(Point3D.origin);
+      final controller = MathCanvas3DController();
+      await controller.setObjects([duplicate, duplicate]);
+      controller.adoptSelection(
+        duplicate,
+        duplicate,
+        source: MathCanvasChangeSource.user,
+        selectedObjectIndex: 1,
+        selectedPointIndex: 1,
+      );
+      var result = await controller.setObjects([
+        controller.objects[0],
+        controller.objects[1],
+        duplicate,
+      ]);
+      expect(result.isSuccess, isTrue);
+
+      result = await controller.setObjects([
+        controller.objects[0],
+        controller.objects[2],
+      ]);
+      expect(result.isSuccess, isTrue);
+      expect(controller.selectedPoint, isNull);
+      expect(controller.selectedObject, isNull);
+      controller.dispose();
+    },
+  );
+
+  test('selection adoption infers exact duplicate occurrence', () async {
+    final duplicate = Object3D.point(Point3D.origin);
+    final controller = MathCanvas3DController();
+    await controller.setObjects([duplicate, duplicate]);
+    final selectedOccurrence = controller.objects[1];
+    var selectionChanges = 0;
+    controller.addListener(() => selectionChanges++);
+    controller.adoptSelection(
+      null,
+      selectedOccurrence,
+      source: MathCanvasChangeSource.user,
+    );
+    expect(controller.selectedPointIndexIn(controller.objects), 1);
+    expect(selectionChanges, 1);
+    controller.adoptSelection(
+      null,
+      selectedOccurrence,
+      source: MathCanvasChangeSource.user,
+    );
+    expect(selectionChanges, 1);
+
+    final result = await controller.setObjects([controller.objects.first]);
+    expect(result.isSuccess, isTrue);
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  test(
+    'ambiguous adopted selection clears when duplicate occurrence is removed',
+    () async {
+      final first = Object3D.point(Point3D.origin);
+      final second = Object3D.point(Point3D.origin);
+      final controller = MathCanvas3DController();
+      await controller.setObjects([first, second]);
+      controller.adoptSelection(
+        null,
+        second,
+        source: MathCanvasChangeSource.user,
+      );
+
+      final result = await controller.setObjects([controller.objects.first]);
+      expect(result.isSuccess, isTrue);
+      expect(controller.selectedPoint, isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'ambiguous controller selection readback matches mounted canvas',
+    (tester) async {
+      final first = Object3D.point(Point3D.origin);
+      final second = Object3D.point(Point3D.origin);
+      final controller = MathCanvas3DController();
+      await controller.setObjects([first, second]);
+      controller.adoptSelection(
+        null,
+        second,
+        source: MathCanvasChangeSource.user,
+      );
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(controller.selectedPoint, isNull);
+      expect(key.currentState!.selectedPoint, isNull);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('formula style update retains the selected duplicate point', (
+    tester,
+  ) async {
+    final formula = Object3D.point(Point3D.origin)
+        .copyWith(formulaRowId: 'row', color: 0xFFFF0000);
+    final controller = MathCanvas3DController();
+    await controller.setObjects([formula, formula]);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            currentTool: ConstructionTool.move,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+    expect(
+      identical(key.currentState!.selectedPoint, key.currentState!.objects[1]),
+      isTrue,
+    );
+
+    key.currentState!.setFormulaColor('row', 0xFF00FF00);
+    expect(
+      identical(key.currentState!.selectedPoint, key.currentState!.objects[1]),
+      isTrue,
+    );
+    expect(controller.selectedPointIndexIn(controller.objects), 1);
+    controller.dispose();
+  });
+
+  test('explicit selection index must identify the supplied object', () async {
+    final existing = Object3D.point(Point3D.origin);
+    final different = Object3D.point(Point3D(1, 0, 0));
+    final controller = MathCanvas3DController();
+    await controller.setObjects([existing]);
+    controller.adoptSelection(
+      null,
+      different,
+      source: MathCanvasChangeSource.host,
+      selectedPointIndex: 0,
+    );
+    expect(controller.selectedPoint, isNull);
+    controller.dispose();
+  });
+
+  test(
+    'camera seed and adoption report invalid input without changing view',
+    () {
+      final controller = MathCanvas3DController();
+      const invalidCamera = Camera3D(distance: double.nan);
+      controller.seedCamera(invalidCamera);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.lastError?.field, 'camera');
+      expect(controller.hasCamera, isFalse);
+
+      controller.adoptCamera(
+        invalidCamera,
+        source: MathCanvasChangeSource.host,
+      );
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.lastError?.field, 'camera');
+      expect(controller.hasCamera, isFalse);
+      controller.dispose();
+    },
+  );
+
+  test('camera seed and adoption store the canvas-normalized view', () {
+    const camera = Camera3D(distance: 0.05, phi: 2);
+    final seeded = MathCanvas3DController();
+    seeded.seedCamera(camera);
+    expect(seeded.camera.distance, 0.1);
+    expect(seeded.camera.phi, closeTo(math.pi * 0.49, 1e-12));
+    seeded.dispose();
+
+    final adopted = MathCanvas3DController();
+    adopted.adoptCamera(camera, source: MathCanvasChangeSource.host);
+    expect(adopted.camera.distance, 0.1);
+    expect(adopted.committedCamera.distance, 0.1);
+    expect(adopted.camera.phi, closeTo(math.pi * 0.49, 1e-12));
+    adopted.dispose();
+
+    final distant = MathCanvas3DController();
+    distant.seedCamera(const Camera3D(distance: 2000));
+    expect(distant.camera.distance, 2000);
+    distant.adoptCamera(
+      const Camera3D(distance: 2500),
+      source: MathCanvasChangeSource.host,
+    );
+    expect(distant.camera.distance, 2500);
+    distant.dispose();
+  });
+
+  test(
+    'singular camera position is rejected without changing the view',
+    () async {
+      const singular = Camera3D(
+        target: Point3D(1e20, 1e20, 1e20),
+        distance: 10,
+      );
+      final controller = MathCanvas3DController();
+      expect(
+        (await controller.setCamera(singular)).error?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.hasCamera, isFalse);
+      controller.seedCamera(singular);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.hasCamera, isFalse);
+      controller.adoptCamera(singular, source: MathCanvasChangeSource.host);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.hasCamera, isFalse);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('canvas rejects a camera whose position rounds to its target', (
+    tester,
+  ) async {
+    const singular = Camera3D(target: Point3D(1e20, 1e20, 1e20), distance: 10);
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    final priorCamera = key.currentState!.camera;
+    key.currentState!.setCamera(singular);
+    expect(key.currentState!.camera.target, priorCamera.target);
+    expect(key.currentState!.camera.distance, priorCamera.distance);
+    expect(key.currentState!.camera.theta, priorCamera.theta);
+    expect(key.currentState!.camera.phi, priorCamera.phi);
+    expect(
+      controller.lastError?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    controller.dispose();
+  });
+
+  testWidgets('camera interaction and initial clamping reject singular views', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    key.currentState!.setCamera(
+      const Camera3D(
+        target: Point3D(0, 1e16, 0),
+        theta: 0,
+        phi: 0,
+        distance: 1.1,
+      ),
+    );
+    expect(key.currentState!.camera.distance, 1.1);
+    key.currentState!.zoomIn();
+    expect(key.currentState!.camera.distance, 1.1);
+    expect(controller.camera.distance, 1.1);
+
+    final invalidController = MathCanvas3DController();
+    final invalidKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: invalidKey,
+            controller: invalidController,
+            initialCamera: const Camera3D(
+              target: Point3D(0, 1e20, 0),
+              theta: 0,
+              phi: 0,
+              distance: 20000,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      invalidController.lastError?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    expect(invalidKey.currentState!.camera.distance, isNot(1000));
+    controller.dispose();
+    invalidController.dispose();
+  });
+
+  testWidgets('view direction validates the retained 0.1 camera distance', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: key,
+            controller: controller,
+            initialCamera: const Camera3D(
+              target: Point3D(2e15, 2e15, 0),
+              distance: 0.1,
+              theta: 0,
+              phi: 0.5,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final priorPhi = key.currentState!.camera.phi;
+    key.currentState!.performToolCommand(ConstructionTool.viewDirection);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('正视 xOz'));
+    await tester.pumpAndSettle();
+    expect(key.currentState!.camera.distance, 0.1);
+    expect(key.currentState!.camera.phi, priorPhi);
+    expect(controller.camera.phi, priorPhi);
+    controller.dispose();
+  });
+
+  testWidgets(
+    'valid controller camera above initial cap mounts without error',
+    (tester) async {
+      final controller = MathCanvas3DController();
+      controller.seedCamera(
+        const Camera3D(
+          target: Point3D(0, 1e20, 0),
+          distance: 20000,
+          theta: 0,
+          phi: 0,
+        ),
+      );
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(key: key, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(controller.lastError, isNull);
+      expect(key.currentState!.camera.distance, 20000);
+      expect(controller.committedCamera.distance, 20000);
+      controller.dispose();
+    },
+  );
+
+  test('camera with non-finite view matrix is rejected', () async {
+    final controller = MathCanvas3DController();
+    const overflowCamera = Camera3D(
+      target: Point3D(1.3e308, 1.3e308, 0),
+      distance: 1e307,
+      theta: math.pi / 4,
+      phi: 0,
+    );
+    final result = await controller.setCamera(overflowCamera);
+    expect(result.error?.category, MathCanvasErrorCategory.invalidInput);
+    expect(controller.hasCamera, isFalse);
+    controller.dispose();
+  });
+
+  testWidgets('fitToView rejects a non-finite fitted view matrix', (
+    tester,
+  ) async {
+    const camera = Camera3D(theta: math.pi / 4, phi: 0, distance: 10);
+    final controller = MathCanvas3DController();
+    await controller.setCamera(camera);
+    await controller.setObjects([
+      Object3D.point(Point3D(1.3e308, 1.3e308, 1e306)),
+      Object3D.point(Point3D(1.3e308, 1.3e308, -1e306)),
+    ]);
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(key: key, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    final prior = key.currentState!.camera;
+    key.currentState!.fitToView();
+    expect(key.currentState!.camera.target, prior.target);
+    expect(key.currentState!.camera.distance, prior.distance);
+    expect(controller.camera.target, prior.target);
+    expect(controller.camera.distance, prior.distance);
+    controller.dispose();
+  });
+
+  testWidgets('controlled remount retains camera distance above initial cap', (
+    tester,
+  ) async {
+    final controller = MathCanvas3DController();
+    final firstKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(key: firstKey, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    firstKey.currentState!.setCamera(const Camera3D(distance: 2000));
+    expect(firstKey.currentState!.camera.distance, 2000);
+    expect(controller.camera.distance, 2000);
+
+    final secondKey = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(key: secondKey, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(secondKey.currentState!.camera.distance, 2000);
+    expect(controller.committedCamera.distance, 2000);
+    controller.dispose();
+  });
+
+  testWidgets(
+    'uncontrolled canvas clears removed repeated-reference selection',
+    (tester) async {
+      final point = Object3D.point(Point3D.origin);
+      final key = GlobalKey<MathCanvas3DState>();
+      final selectionChanges = <Object3D?>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(
+              key: key,
+              initialObjects: [point, point],
+              currentTool: ConstructionTool.move,
+              onSelectionChanged: selectionChanges.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(identical(key.currentState!.selectedPoint, point), isTrue);
+
+      key.currentState!.setObjects([point]);
+      expect(key.currentState!.selectedPoint, isNull);
+      expect(selectionChanges.last, isNull);
+    },
+  );
+
+  testWidgets(
+    'uncontrolled repeated-reference prefix append clears selection',
+    (tester) async {
+      final point = Object3D.point(Point3D.origin);
+      final extra = Object3D.point(Point3D(2, 0, 0));
+      final selections = <Object3D?>[];
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(
+              key: key,
+              initialObjects: [point, point],
+              currentTool: ConstructionTool.move,
+              onSelectionChanged: selections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(identical(key.currentState!.selectedPoint, point), isTrue);
+
+      key.currentState!.setObjects([point, point, extra]);
+      final attachments = key.currentState!.documentPointAttachments;
+      expect(attachments, isEmpty);
+      expect(key.currentState!.selectedPoint, isNull);
+      expect(selections.last, isNull);
+    },
+  );
+
+  testWidgets(
+    'formula replacement does not transfer repeated-reference selection',
+    (tester) async {
+      final formula = Object3D.point(Point3D.origin)
+          .copyWith(documentId: 'same', formulaRowId: 'row');
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(
+              key: key,
+              initialObjects: [formula, formula],
+              currentTool: ConstructionTool.move,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(key.currentState!.selectedPoint, isNotNull);
+
+      key.currentState!.replaceFormulaObjects([formula]);
+      expect(key.currentState!.selectedPoint, isNull);
+    },
+  );
+
+  testWidgets('uncontrolled repeated-reference tail removal clears selection', (
+    tester,
+  ) async {
+    final point = Object3D.point(Point3D.origin);
+    final extra = Object3D.point(const Point3D(3, 0, 0));
+    final selections = <Object3D?>[];
+    final key = GlobalKey<MathCanvas3DState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: MathCanvas3D(
+            key: key,
+            initialObjects: [point, point, extra],
+            currentTool: ConstructionTool.move,
+            onSelectionChanged: selections.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+    await tester.pump();
+
+    key.currentState!.setObjects([point, point]);
+    key.currentState!.documentPointAttachments;
+    expect(key.currentState!.selectedPoint, isNull);
+    expect(selections.last, isNull);
+  });
+
+  testWidgets(
+    'formula replacement preserves controlled duplicate selection index',
+    (tester) async {
+      final point = Object3D.point(Point3D.origin)
+          .copyWith(documentId: 'point');
+      final controller = MathCanvas3DController();
+      await controller.setObjects([point]);
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              currentTool: ConstructionTool.move,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await controller.setObjects([point, point]);
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(controller.selectedPointIndexIn(controller.objects), 1);
+
+      key.currentState!.replaceFormulaObjects(const []);
+      expect(controller.selectedPointIndexIn(controller.objects), 1);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'formula removal preserves selected repeated-reference suffix slot',
+    (tester) async {
+      final formula = Object3D.point(Point3D(50, 0, 0))
+          .copyWith(documentId: 'formula-point', formulaRowId: 'formula-row');
+      final point = Object3D.point(Point3D.origin)
+          .copyWith(documentId: 'constructed-point');
+      final controller = MathCanvas3DController();
+      await controller.setObjects([formula, point, point]);
+      final key = GlobalKey<MathCanvas3DState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: MathCanvas3D(
+              key: key,
+              controller: controller,
+              currentTool: ConstructionTool.move,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
+      await tester.pump();
+      expect(controller.selectedPointIndexIn(controller.objects), 2);
+
+      key.currentState!.replaceFormulaObjects(const []);
+      expect(controller.selectedPointIndexIn(controller.objects), 1);
+      controller.dispose();
+    },
+  );
+
+  test(
+    'document metadata adoption rejects scene replacement and invalid geometry',
+    () async {
+      final first = Object3D.point(Point3D(1, 0, 0));
+      final second = Object3D.point(Point3D(2, 0, 0));
+      final controller = MathCanvas3DController();
+      await controller.setObjects([first, second]);
+      controller.adoptSelection(
+        null,
+        controller.objects.first,
+        source: MathCanvasChangeSource.user,
+        selectedPointIndex: 0,
+      );
+
+      controller.adoptObjectDocumentMetadata([
+        first.copyWith(documentId: 'first-id'),
+        second.copyWith(documentId: 'second-id'),
+      ]);
+      expect(controller.selectedPoint?.documentId, 'first-id');
+
+      controller.adoptObjectDocumentMetadata([second]);
+      expect(controller.objects.map((object) => object.point), [
+        first.point,
+        second.point,
+      ]);
+      expect(controller.selectedPoint?.point, first.point);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+
+      controller.adoptObjectDocumentMetadata([
+        Object3D.point(const Point3D(double.nan, 0, 0)),
+        second,
+      ]);
+      expect(controller.objects.first.point, first.point);
+      expect(controller.selectedPoint?.point, first.point);
+      controller.dispose();
+
+      final noSelection = MathCanvas3DController();
+      await noSelection.setObjects([first, second]);
+      noSelection.adoptObjectDocumentMetadata([
+        first.copyWith(documentId: 'first-id'),
+        second.copyWith(documentId: 'second-id'),
+      ]);
+      expect(noSelection.selectedPoint, isNull);
+      expect(noSelection.selectedObject, isNull);
+      noSelection.dispose();
+    },
+  );
+
   test('3D initialization event snapshots caller objects immutably', () {
     final controller = MathCanvas3DController();
     final objects = [Object3D.point(Point3D(1, 2, 3))];
@@ -6164,12 +10024,15 @@ void main() {
   });
 
   test('3D controller snapshots nested geometry immutably', () async {
-    final vertices = [Point3D(1, 2, 3)];
-    final object = Object3D.surface(vertices: vertices, indices: const [0]);
+    final vertices = [Point3D(1, 2, 3), Point3D(4, 5, 6), Point3D(7, 8, 9)];
+    final indices = [0, 1, 2];
+    final object = Object3D.surface(vertices: vertices, indices: indices);
     final controller = MathCanvas3DController();
     await controller.setObjects([object]);
-    vertices.add(Point3D(4, 5, 6));
-    expect(controller.objects.single.vertices, [Point3D(1, 2, 3)]);
+    vertices.add(Point3D(10, 11, 12));
+    indices.add(0);
+    expect(controller.objects.single.vertices, hasLength(3));
+    expect(controller.objects.single.indices, [0, 1, 2]);
     expect(
       () => controller.lastChange!.value.single.vertices.clear(),
       throwsUnsupportedError,

@@ -433,6 +433,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   bool _completingConstruction = false;
   MathCanvasChangeSource? _objectCallbackSource;
   bool _suppressControllerAdoption = false;
+  Object3D? _selectionCallbackCandidate;
+  int? _selectionCallbackCandidateIndex;
+  bool _selectionCallbackIsPoint = false;
+  Object3D? _selectionCallbackReconciledSelection;
+  int? _selectionCallbackReconciledIndex;
+  String? _selectionCallbackGeneratedDocumentId;
   bool _controlledObjectsAreFrozen = false;
   final Map<int, int> _pointAttachments = {};
   final Map<int, _SolidSourceDependency> _constructionDependencies = {};
@@ -464,7 +470,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       if (_objects[i].documentId.isNotEmpty) continue;
       final id = _newDocumentObjectId(used);
       used.add(id);
-      _objects[i] = _objects[i].copyWith(documentId: id);
+      final previous = _objects[i];
+      final updated = previous.copyWith(documentId: id);
+      _objects[i] = updated;
+      if ((identical(previous, _selectionCallbackCandidate) &&
+              i == _selectionCallbackCandidateIndex) ||
+          (identical(previous, _selectionCallbackReconciledSelection) &&
+              i == _selectionCallbackReconciledIndex)) {
+        _selectionCallbackGeneratedDocumentId = id;
+        _selectionCallbackReconciledSelection = updated;
+      }
       changed = true;
     }
     if (changed && !_suppressControllerAdoption) {
@@ -612,6 +627,12 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _selectedPointIndex == null ? null : _objects[_selectedPointIndex!];
   Object3D? get selectedObject =>
       _selectedObjectIndex == null ? null : _objects[_selectedObjectIndex!];
+
+  void _restoreControllerSelection(MathCanvas3DController controller) {
+    _selectedObjectIndex = controller.selectedObjectIndexIn(_objects);
+    _selectedPointIndex = controller.selectedPointIndexIn(_objects);
+  }
+
   PointDragMode get pointDragMode => _pointDragMode;
 
   void _resolvePointDragBeforeHostCommit({bool restoreCommittedScene = false}) {
@@ -686,6 +707,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             deferNotification: true,
           )
         : null;
+    if (includeSceneSnapshot) {
+      controller?.adoptSelection(
+        selectedObject,
+        selectedPoint,
+        source: source,
+        notify: false,
+        selectedObjectIndex: _selectedObjectIndex,
+        selectedPointIndex: _selectedPointIndex,
+      );
+    }
     try {
       beforeSceneCallbacks?.call();
       widget.onSceneChanged?.call();
@@ -720,12 +751,35 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }) {
     final index = _selectedObjectIndex;
     if (index == null || index < 0 || index >= _objects.length) return;
-    setState(() {
-      _objects[index] = _objects[index].copyWith(
-        color: color,
-        edgeWidth: edgeWidth,
-        showEdges: showEdges,
+    final controller = _liveController();
+    if (controller != null && edgeWidth != null && !edgeWidth.isFinite) {
+      controller.reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Object edge width must be finite.',
+          field: 'edgeWidth',
+        ),
       );
+      return;
+    }
+    final styledObject = _objects[index].copyWith(
+      color: color,
+      edgeWidth: edgeWidth,
+      showEdges: showEdges,
+    );
+    final candidateObjects = List<Object3D>.of(_objects)
+      ..[index] = styledObject;
+    if (controller != null) {
+      final inputError = MathCanvas3DController.validateObjects(
+        candidateObjects,
+      );
+      if (inputError != null) {
+        controller.reportError(inputError);
+        return;
+      }
+    }
+    setState(() {
+      _objects[index] = styledObject;
       _objectsVersion++;
     });
     _notifySceneChanged(source: source);
@@ -767,8 +821,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     phi: _cameraPhi,
   );
 
-  /// Replace the current camera state.
-  void setCamera(Camera3D camera) {
+  void _adoptCurrentCamera(MathCanvasChangeSource source) {
+    _boundController?.adoptCamera(camera, source: source);
+  }
+
+  bool _isUsableCamera(
+    Camera3D camera, {
+    double minimumDistance = 0.25,
+    double maximumDistance = double.maxFinite,
+  }) {
     if (!camera.distance.isFinite ||
         camera.distance <= 0 ||
         !camera.theta.isFinite ||
@@ -776,17 +837,137 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         !camera.target.x.isFinite ||
         !camera.target.y.isFinite ||
         !camera.target.z.isFinite) {
+      return false;
+    }
+    final normalized = Camera3D(
+      target: camera.target,
+      distance: camera.distance
+          .clamp(minimumDistance, maximumDistance)
+          .toDouble(),
+      theta: camera.theta,
+      phi: camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49),
+    );
+    final position = normalized.position;
+    return position.x.isFinite &&
+        position.y.isFinite &&
+        position.z.isFinite &&
+        position != normalized.target &&
+        normalized.viewMatrix().every((value) => value.isFinite);
+  }
+
+  /// Replace the current camera state.
+  void setCamera(Camera3D camera) {
+    if (!_isUsableCamera(camera)) {
+      _boundController?.reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Camera values must be finite, distance must be positive, and position must differ from target.',
+          field: 'camera',
+        ),
+      );
+      return;
+    }
+    _applyCamera(camera, notifyController: true);
+  }
+
+  void _applyCamera(
+    Camera3D camera, {
+    required bool notifyController,
+    bool notifyViewport = true,
+    double minimumDistance = 0.25,
+  }) {
+    if (!_isUsableCamera(camera, minimumDistance: minimumDistance)) {
       return;
     }
     setState(() {
       _cameraTarget = camera.target;
       _cameraDistance = camera.distance
-          .clamp(0.25, double.maxFinite)
+          .clamp(minimumDistance, double.maxFinite)
           .toDouble();
       _cameraTheta = camera.theta;
       _cameraPhi = camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49);
     });
-    widget.onViewportChange?.call();
+    if (notifyController) {
+      _boundController?.adoptCamera(
+        this.camera,
+        source: MathCanvasChangeSource.host,
+      );
+    }
+    if (notifyViewport) widget.onViewportChange?.call();
+  }
+
+  Future<MathCanvasResult<void>> _setCameraFromController(
+    Camera3D camera,
+    int requestId,
+  ) async {
+    final controller = _boundController;
+    if (!mounted || controller == null) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas is not ready to accept camera updates.',
+        ),
+      );
+    }
+    if (!controller.isLatestCameraRequest(requestId)) {
+      return const MathCanvasResult.success(null);
+    }
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      final completion = Completer<MathCanvasResult<void>>();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !identical(_boundController, controller)) {
+          completion.complete(
+            const MathCanvasResult.failure(
+              MathCanvasError(
+                MathCanvasErrorCategory.notReady,
+                'Canvas detached before the camera was committed.',
+              ),
+            ),
+          );
+          return;
+        }
+        if (!controller.isLatestCameraRequest(requestId)) {
+          completion.complete(const MathCanvasResult.success(null));
+          return;
+        }
+        try {
+          controller.beginCanvasCameraRequest(requestId, camera);
+          _applyCamera(camera, notifyController: false, minimumDistance: 0.1);
+          controller.commitCameraRequestFromCanvas(requestId, this.camera);
+          completion.complete(const MathCanvasResult.success(null));
+        } catch (error, stackTrace) {
+          if (controller.isLatestCameraRequest(requestId)) {
+            _applyCamera(
+              controller.committedCamera,
+              notifyController: false,
+              notifyViewport: false,
+              minimumDistance: 0.1,
+            );
+            controller.restoreCommittedCameraAfterFailure(requestId);
+          }
+          completion.completeError(error, stackTrace);
+        }
+      });
+      return completion.future;
+    }
+    try {
+      controller.beginCanvasCameraRequest(requestId, camera);
+      _applyCamera(camera, notifyController: false, minimumDistance: 0.1);
+      controller.commitCameraRequestFromCanvas(requestId, this.camera);
+    } catch (_) {
+      if (controller.isLatestCameraRequest(requestId)) {
+        _applyCamera(
+          controller.committedCamera,
+          notifyController: false,
+          notifyViewport: false,
+          minimumDistance: 0.1,
+        );
+        controller.restoreCommittedCameraAfterFailure(requestId);
+      }
+      rethrow;
+    }
+    return const MathCanvasResult.success(null);
   }
 
   /// Get the current projection type.
@@ -822,11 +1003,89 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   int get objectCount => _objects.length;
 
   /// Set the projection type.
-  void setProjectionType(ProjectionType type) {
+  void setProjectionType(
+    ProjectionType type, {
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+  }) {
     setState(() {
       _projectionType = type;
     });
+    _boundController?.adoptProjectionType(type, source: source);
     widget.onViewportChange?.call();
+  }
+
+  Future<MathCanvasResult<void>> _setProjectionTypeFromController(
+    ProjectionType type,
+    int requestId,
+  ) async {
+    final controller = _boundController;
+    if (!mounted || controller == null) {
+      return const MathCanvasResult.failure(
+        MathCanvasError(
+          MathCanvasErrorCategory.notReady,
+          'Canvas is not ready to accept projection updates.',
+        ),
+      );
+    }
+    if (!controller.isLatestProjectionRequest(requestId)) {
+      return const MathCanvasResult.success(null);
+    }
+    void commit() {
+      if (!mounted ||
+          !identical(_boundController, controller) ||
+          !controller.isLatestProjectionRequest(requestId)) {
+        return;
+      }
+      controller.beginCanvasProjectionRequest(requestId, type);
+      setState(() => _projectionType = type);
+      widget.onViewportChange?.call();
+      controller.commitProjectionRequestFromCanvas(requestId, type);
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      final completion = Completer<MathCanvasResult<void>>();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !identical(_boundController, controller)) {
+          completion.complete(
+            const MathCanvasResult.failure(
+              MathCanvasError(
+                MathCanvasErrorCategory.notReady,
+                'Canvas detached before the projection was committed.',
+              ),
+            ),
+          );
+          return;
+        }
+        if (!controller.isLatestProjectionRequest(requestId)) {
+          completion.complete(const MathCanvasResult.success(null));
+          return;
+        }
+        try {
+          commit();
+          completion.complete(const MathCanvasResult.success(null));
+        } catch (error, stackTrace) {
+          if (controller.isLatestProjectionRequest(requestId)) {
+            setState(
+              () => _projectionType = controller.committedProjectionType,
+            );
+            controller.restoreCommittedProjectionAfterFailure(requestId);
+          }
+          completion.completeError(error, stackTrace);
+        }
+      });
+      return completion.future;
+    }
+    try {
+      commit();
+    } catch (_) {
+      if (controller.isLatestProjectionRequest(requestId)) {
+        setState(() => _projectionType = controller.committedProjectionType);
+        controller.restoreCommittedProjectionAfterFailure(requestId);
+      }
+      rethrow;
+    }
+    return const MathCanvasResult.success(null);
   }
 
   /// Toggle axis visibility.
@@ -907,24 +1166,32 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   /// Reset the camera to the default view.
-  void resetView() {
+  void resetView({
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+  }) {
+    if (!_isUsableCamera(_resetCamera, minimumDistance: 0.1)) return;
     setState(() {
       _cameraDistance = _resetCamera.distance;
       _cameraTheta = _resetCamera.theta;
       _cameraPhi = _resetCamera.phi;
       _cameraTarget = _resetCamera.target;
     });
+    _adoptCurrentCamera(source);
     widget.onViewportChange?.call();
   }
 
   /// Zoom in by one GeoGebra-style toolbar step.
-  void zoomIn() => _zoomBy(1.2);
+  void zoomIn({MathCanvasChangeSource source = MathCanvasChangeSource.host}) =>
+      _zoomBy(1.2, source: source);
 
   /// Zoom out by one GeoGebra-style toolbar step.
-  void zoomOut() => _zoomBy(1 / 1.2);
+  void zoomOut({MathCanvasChangeSource source = MathCanvasChangeSource.host}) =>
+      _zoomBy(1 / 1.2, source: source);
 
   /// Fit finite scene objects into the current viewport.
-  void fitToView() {
+  void fitToView({
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+  }) {
     final points = <Point3D>[];
     for (final object in _objects) {
       if (!object.visible) continue;
@@ -984,7 +1251,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     if (points.isEmpty) {
-      resetView();
+      resetView(source: source);
       return;
     }
 
@@ -1086,29 +1353,43 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         cameraDistance <= 0) {
       return;
     }
-    final fittedPosition = Camera3D(
+    final fittedCamera = Camera3D(
       target: target,
       distance: cameraDistance,
       theta: _cameraTheta,
       phi: _cameraPhi,
-    ).position;
-    // The view direction collapses if coordinate precision rounds to target.
-    if (!fittedPosition.x.isFinite ||
-        !fittedPosition.y.isFinite ||
-        !fittedPosition.z.isFinite ||
-        fittedPosition == target) {
+    );
+    // The view direction or translation can collapse/overflow even if every
+    // input field and the camera position are finite.
+    if (!_isUsableCamera(fittedCamera, minimumDistance: cameraDistance)) {
       return;
     }
     setState(() {
       _cameraTarget = target;
       _cameraDistance = cameraDistance;
     });
+    _adoptCurrentCamera(source);
     widget.onViewportChange?.call();
   }
 
   /// Set the objects to render.
-  void setObjects(List<Object3D> objects, {bool notify = true}) {
-    _liveController();
+  void setObjects(
+    List<Object3D> objects, {
+    bool notify = true,
+    bool preserveControllerSelection = false,
+  }) {
+    final controller = _liveController();
+    // Preserve the legacy imperative State API for uncontrolled canvases.
+    // Controller driven scenes have a typed validation path in
+    // MathCanvas3DController.setObjects; keep this guard here as well for
+    // writes that arrive through a controlled canvas boundary.
+    if (controller != null) {
+      final inputError = MathCanvas3DController.validateObjects(objects);
+      if (inputError != null) {
+        controller.reportError(inputError);
+        return;
+      }
+    }
     final nextObjects =
         _boundController?.preserveCanvasObjectIdentities(
           objects,
@@ -1118,7 +1399,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         objects;
     final hadSelection =
         _selectedObjectIndex != null || _selectedPointIndex != null;
-    final controller = _boundController;
+    final previousSelectedObjectIndex = _selectedObjectIndex;
+    final previousSelectedPointIndex = _selectedPointIndex;
+    final previousSelectedObject = selectedObject;
+    final previousSelectedPoint = selectedPoint;
+    final previousCanvasObjects = List<Object3D>.of(_objects);
     final restoresCommittedDrag =
         _pointDragApplied &&
         controller != null &&
@@ -1171,6 +1456,122 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _objects
         ..clear()
         ..addAll(nextObjects);
+      int? remapSelection(
+        Object3D? previous,
+        int? oldIndex, {
+        required bool isPointSelection,
+      }) {
+        if (previous == null) return null;
+        // Legacy uncontrolled replacements clear point selections, while
+        // object selections remain attached only when the entire old scene
+        // remains an identical prefix.
+        if (controller == null && isPointSelection) return null;
+        if (controller == null && !preservesExistingObjects) return null;
+        final controllerSelection = isPointSelection
+            ? controller?.selectedPoint
+            : controller?.selectedObject;
+        final controllerIndex = isPointSelection
+            ? controller?.selectedPointIndexIn(nextObjects)
+            : controller?.selectedObjectIndexIn(nextObjects);
+        if (controllerSelection != null) return controllerIndex;
+        final previousEquivalentCount = previousCanvasObjects
+            .where(
+              (object) =>
+                  object == previous &&
+                  (!isPointSelection || object.type == Object3DType.point),
+            )
+            .length;
+        final nextEquivalentCount = nextObjects
+            .where(
+              (object) =>
+                  object == previous &&
+                  (!isPointSelection || object.type == Object3DType.point),
+            )
+            .length;
+        if (previousEquivalentCount > 1 &&
+            nextEquivalentCount < previousEquivalentCount) {
+          return null;
+        }
+        if (oldIndex != null &&
+            oldIndex >= 0 &&
+            oldIndex < nextObjects.length &&
+            List.generate(oldIndex + 1, (index) => index).every(
+              (index) =>
+                  identical(previousCanvasObjects[index], nextObjects[index]),
+            )) {
+          return oldIndex;
+        }
+        if (preservesExistingObjects &&
+            oldIndex != null &&
+            oldIndex >= 0 &&
+            oldIndex < _objects.length &&
+            (!isPointSelection ||
+                _objects[oldIndex].type == Object3DType.point) &&
+            _objects[oldIndex] == previous) {
+          return oldIndex;
+        }
+        if (controller != null) {
+          final byIdentity = _objects.indexWhere(
+            (object) =>
+                identical(object, previous) &&
+                (!isPointSelection || object.type == Object3DType.point),
+          );
+          if (byIdentity >= 0) return byIdentity;
+        }
+        if (controller != null && previous.documentId.isNotEmpty) {
+          final oldIdCount = previousCanvasObjects
+              .where(
+                (object) =>
+                    object.documentId == previous.documentId &&
+                    (!isPointSelection || object.type == Object3DType.point),
+              )
+              .length;
+          final newIdIndices = <int>[];
+          for (var index = 0; index < _objects.length; index++) {
+            final object = _objects[index];
+            if (object.documentId == previous.documentId &&
+                (!isPointSelection || object.type == Object3DType.point)) {
+              newIdIndices.add(index);
+            }
+          }
+          if (oldIdCount == 1 && newIdIndices.length == 1) {
+            return newIdIndices.single;
+          }
+        }
+        if (preservesExistingObjects &&
+            oldIndex != null &&
+            oldIndex < _objects.length) {
+          return oldIndex;
+        }
+        return null;
+      }
+
+      _selectedObjectIndex = remapSelection(
+        previousSelectedObject,
+        previousSelectedObjectIndex,
+        isPointSelection: false,
+      );
+      _selectedPointIndex = remapSelection(
+        previousSelectedPoint,
+        previousSelectedPointIndex,
+        isPointSelection: true,
+      );
+      final callbackCandidate = _selectionCallbackCandidate;
+      final callbackSelectionIndex = callbackCandidate == null
+          ? null
+          : controller?.uniqueObjectIndex(callbackCandidate, nextObjects);
+      final callbackIsPointSelection = _selectionCallbackIsPoint;
+      final selectedCallbackIndex = callbackIsPointSelection
+          ? _selectedPointIndex
+          : _selectedObjectIndex;
+      if (callbackCandidate != null &&
+          callbackSelectionIndex != null &&
+          callbackSelectionIndex < _objects.length &&
+          callbackSelectionIndex == selectedCallbackIndex) {
+        _selectionCallbackReconciledSelection =
+            _objects[callbackSelectionIndex];
+        _selectionCallbackReconciledIndex = callbackSelectionIndex;
+      }
       if (restoresCommittedDrag &&
           _selectedPointIndex != null &&
           _selectedPointIndex! < _objects.length) {
@@ -1198,7 +1599,22 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     if (notify && !_completingConstruction) {
       _notifySceneChanged(source: source);
     } else if (!_completingConstruction && !_suppressControllerAdoption) {
-      _boundController?.adoptObjects(_objects, source: source);
+      final adoptedRevision = _boundController?.adoptObjects(
+        _objects,
+        source: source,
+        deferNotification: true,
+      );
+      if (!preserveControllerSelection) {
+        _boundController?.adoptSelection(
+          selectedObject,
+          selectedPoint,
+          source: source,
+          notify: false,
+          selectedObjectIndex: _selectedObjectIndex,
+          selectedPointIndex: _selectedPointIndex,
+        );
+      }
+      _boundController?.publishAdoptedObjects(adoptedRevision);
     } else if (_completingConstruction && !_suppressControllerAdoption) {
       _boundController?.requireCanvasAdoption();
     }
@@ -1234,7 +1650,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             identical(_boundController, controller) &&
             controller.isCurrentObjects(objects, requestId)) {
           try {
-            setObjects(objects);
+            setObjects(objects, preserveControllerSelection: true);
             completion.complete(const MathCanvasResult.success(null));
           } catch (error, stackTrace) {
             completion.completeError(error, stackTrace);
@@ -1256,7 +1672,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       });
       return completion.future;
     }
-    setObjects(objects);
+    setObjects(objects, preserveControllerSelection: true);
     return const MathCanvasResult.success(null);
   }
 
@@ -1275,17 +1691,44 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         this,
         (objects, requestId) =>
             _setObjectsFromController(controller, objects, requestId),
+        cameraSetter: _setCameraFromController,
+        projectionSetter: _setProjectionTypeFromController,
       );
       if (error != null) {
         controller.reportError(error);
         return;
       }
       _boundController = controller;
+      if (!controller.hasCamera) controller.seedCamera(camera);
+      if (!controller.hasProjectionType) {
+        controller.seedProjectionType(_projectionType);
+      }
+      final attachCamera = controller.committedCamera;
+      _resetCamera = attachCamera;
+      _applyCamera(
+        attachCamera,
+        notifyController: false,
+        notifyViewport: false,
+        minimumDistance: 0.1,
+      );
+      _projectionType = controller.committedProjectionType;
       final hadObjects = controller.hasObjects;
       if (!hadObjects) {
         controller.seedObjects(_objects);
+        controller.adoptSelection(
+          selectedObject,
+          selectedPoint,
+          source: MathCanvasChangeSource.initialization,
+          notify: false,
+          selectedObjectIndex: _selectedObjectIndex,
+          selectedPointIndex: _selectedPointIndex,
+        );
         controller.publishInitialization(controller.objects);
-        setObjects(controller.objects, notify: false);
+        setObjects(
+          controller.objects,
+          notify: false,
+          preserveControllerSelection: true,
+        );
       } else {
         if (validateInitialObjects &&
             widget.initialObjects.isNotEmpty &&
@@ -1298,8 +1741,13 @@ class MathCanvas3DState extends State<MathCanvas3D> {
             ),
           );
         }
-        setObjects(controller.objects, notify: false);
+        setObjects(
+          controller.objects,
+          notify: false,
+          preserveControllerSelection: true,
+        );
       }
+      setState(() => _restoreControllerSelection(controller));
     });
   }
 
@@ -1317,13 +1765,34 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _notifySceneChanged();
     } else {
       _resolvePointDragBeforeHostCommit();
-      _boundController?.adoptObjects(_objects);
+      final adoptedRevision = _boundController?.adoptObjects(
+        _objects,
+        source: MathCanvasChangeSource.host,
+        deferNotification: true,
+      );
+      _boundController?.adoptSelection(
+        selectedObject,
+        selectedPoint,
+        source: MathCanvasChangeSource.host,
+        notify: false,
+        selectedObjectIndex: _selectedObjectIndex,
+        selectedPointIndex: _selectedPointIndex,
+      );
+      _boundController?.publishAdoptedObjects(adoptedRevision);
     }
   }
 
   /// Replace plotted objects while retaining constructed objects and their
   /// relationships. Remove from the end so construction indices stay valid.
   void replaceFormulaObjects(List<Object3D> objects) {
+    final controller = _liveController();
+    if (controller != null) {
+      final inputError = MathCanvas3DController.validateObjects(objects);
+      if (inputError != null) {
+        controller.reportError(inputError);
+        return;
+      }
+    }
     _resolvePointDragBeforeHostCommit(restoreCommittedScene: true);
     final wasSuppressingControllerAdoption = _suppressControllerAdoption;
     VoidCallback? selectionCallback;
@@ -1338,6 +1807,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   VoidCallback? _replaceFormulaObjects(List<Object3D> objects) {
     ensureDocumentIds();
+    final previousScene = List<Object3D>.of(_objects);
     final previousPoint = selectedPoint;
     final previousObject = selectedObject;
     Object3D? at(int? index) => index == null ? null : _objects[index];
@@ -1355,21 +1825,89 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _removeObjectAt(i, notify: false);
       }
     }
+    final preservedSelectedPointIndex = _selectedPointIndex;
+    final preservedSelectedObjectIndex = _selectedObjectIndex;
+    final preservedObjectCount = _objects.length;
     setObjects([..._objects, ...objects], notify: false);
-    int? selectedIndex(Object3D? previous) {
+    int? selectedIndex(
+      Object3D? previous, {
+      bool requirePoint = false,
+      bool controllerPointSelection = false,
+      bool controllerObjectSelection = false,
+    }) {
       if (previous == null) return null;
+      bool compatible(Object3D object) =>
+          !requirePoint || object.type == Object3DType.point;
+      final controller = _boundController;
+      final retainedSelection = controllerPointSelection
+          ? controller?.selectedPoint
+          : controllerObjectSelection
+          ? controller?.selectedObject
+          : null;
+      final retainedIndex = controllerPointSelection
+          ? controller?.selectedPointIndexIn(_objects)
+          : controllerObjectSelection
+          ? controller?.selectedObjectIndexIn(_objects)
+          : null;
+      final preservedIndex = controllerPointSelection
+          ? preservedSelectedPointIndex
+          : controllerObjectSelection
+          ? preservedSelectedObjectIndex
+          : null;
+      if (preservedIndex != null &&
+          preservedIndex < preservedObjectCount &&
+          preservedIndex < _objects.length &&
+          compatible(_objects[preservedIndex]) &&
+          identical(_objects[preservedIndex], previous)) {
+        return preservedIndex;
+      }
+      if (retainedSelection != null && retainedIndex != null) {
+        return retainedIndex;
+      }
+      final previousEquivalentCount = previousScene
+          .where((object) => compatible(object) && object == previous)
+          .length;
+      final nextEquivalentCount = _objects
+          .where((object) => compatible(object) && object == previous)
+          .length;
+      if (previousEquivalentCount > 1 &&
+          nextEquivalentCount < previousEquivalentCount) {
+        return null;
+      }
       final index = _objects.indexWhere(
-        (object) =>
-            identical(object, previous) ||
-            (previous.documentId.isNotEmpty &&
-                object.documentId == previous.documentId),
+        (object) => compatible(object) && identical(object, previous),
       );
-      return index < 0 ? null : index;
+      if (index >= 0) return index;
+      if (retainedSelection != null) return retainedIndex;
+      if (previous.documentId.isEmpty) return null;
+      final oldIdCount = previousScene
+          .where(
+            (object) =>
+                compatible(object) && object.documentId == previous.documentId,
+          )
+          .length;
+      final newIdIndices = <int>[];
+      for (var index = 0; index < _objects.length; index++) {
+        if (compatible(_objects[index]) &&
+            _objects[index].documentId == previous.documentId) {
+          newIdIndices.add(index);
+        }
+      }
+      return oldIdCount == 1 && newIdIndices.length == 1
+          ? newIdIndices.single
+          : null;
     }
 
     setState(() {
-      _selectedPointIndex = selectedIndex(previousPoint);
-      _selectedObjectIndex = selectedIndex(previousObject);
+      _selectedPointIndex = selectedIndex(
+        previousPoint,
+        requirePoint: true,
+        controllerPointSelection: true,
+      );
+      _selectedObjectIndex = selectedIndex(
+        previousObject,
+        controllerObjectSelection: true,
+      );
       _attachmentPointIndex = selectedIndex(previousAttachment);
       _styleSourceIndex = selectedIndex(previousStyle);
       _intersectionSourceIndex = selectedIndex(previousIntersection);
@@ -1477,15 +2015,23 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     int color = 0xFFAAAAAA,
     double opacity = 1.0,
   }) {
+    final surface = Object3D.surface(
+      vertices: vertices,
+      indices: indices,
+      normals: normals,
+      color: color,
+      opacity: opacity,
+    );
+    final controller = _liveController();
+    if (controller != null) {
+      final inputError = MathCanvas3DController.validateObjects([surface]);
+      if (inputError != null) {
+        controller.reportError(inputError);
+        return;
+      }
+    }
     _resolvePointDragBeforeHostCommit(restoreCommittedScene: true);
     setState(() {
-      final surface = Object3D.surface(
-        vertices: vertices,
-        indices: indices,
-        normals: normals,
-        color: color,
-        opacity: opacity,
-      );
       _objects.add(
         _boundController == null ? surface : surface.immutableCopy(),
       );
@@ -1568,12 +2114,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     if (sceneRolledBack && _liveController() == null) {
       _notifySceneChanged();
     }
+    _boundController?.adoptSelection(
+      null,
+      null,
+      source: MathCanvasChangeSource.host,
+      selectedObjectIndex: null,
+      selectedPointIndex: null,
+    );
     if (notifyInstruction) {
       widget.onToolInstruction?.call(
         _construction?.currentInstruction ?? ToolInfo.all[tool]!.tooltip,
       );
     }
-    widget.onSelectionChanged?.call(null);
+    if (selectedPoint == null && selectedObject == null) {
+      widget.onSelectionChanged?.call(null);
+    }
   }
 
   @override
@@ -1584,6 +2139,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       this,
       (objects, requestId) =>
           _setObjectsFromController(controller, objects, requestId),
+      cameraSetter: _setCameraFromController,
+      projectionSetter: _setProjectionTypeFromController,
     );
     if (attachError != null) {
       if (attachError.category == MathCanvasErrorCategory.alreadyAttached &&
@@ -1603,40 +2160,70 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _boundController = controller;
     }
     final boundController = _boundController;
-    if (boundController != null && !boundController.hasObjects) {
-      boundController.seedObjects(widget.initialObjects);
-    } else if (boundController != null &&
-        widget.initialObjects.isNotEmpty &&
-        !boundController.hasSameObjects(widget.initialObjects)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && identical(widget.controller, boundController)) {
-          boundController.reportError(
-            const MathCanvasError(
-              MathCanvasErrorCategory.invalidInput,
-              'initialObjects conflicts with the controller objects.',
-              field: 'initialObjects',
-            ),
-          );
-        }
-      });
+    final initialObjectsError = MathCanvas3DController.validateObjects(
+      widget.initialObjects,
+    );
+    if (boundController != null) {
+      if (initialObjectsError != null) {
+        boundController.reportError(initialObjectsError);
+      } else if (!boundController.hasObjects) {
+        boundController.seedObjects(widget.initialObjects);
+      } else if (widget.initialObjects.isNotEmpty &&
+          !boundController.hasSameObjects(widget.initialObjects)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(widget.controller, boundController)) {
+            boundController.reportError(
+              const MathCanvasError(
+                MathCanvasErrorCategory.invalidInput,
+                'initialObjects conflicts with the controller objects.',
+                field: 'initialObjects',
+              ),
+            );
+          }
+        });
+      }
     }
-    _objects.addAll(_boundController?.objects ?? widget.initialObjects);
+    _objects.addAll(
+      _boundController?.objects ??
+          (initialObjectsError == null ? widget.initialObjects : const []),
+    );
+    if (_boundController != null) {
+      _restoreControllerSelection(_boundController!);
+    }
     _boundController?.markCanvasAdopted();
     _controlledObjectsAreFrozen = _boundController != null;
-    final camera = widget.initialCamera;
-    if (camera.distance.isFinite &&
-        camera.distance > 0 &&
-        camera.theta.isFinite &&
-        camera.phi.isFinite &&
-        camera.target.x.isFinite &&
-        camera.target.y.isFinite &&
-        camera.target.z.isFinite) {
+    final hasCommittedControllerCamera = _boundController?.hasCamera == true;
+    final camera = hasCommittedControllerCamera
+        ? _boundController!.committedCamera
+        : widget.initialCamera;
+    final cameraMaximumDistance = hasCommittedControllerCamera
+        ? double.maxFinite
+        : 1000.0;
+    if (_isUsableCamera(
+      camera,
+      minimumDistance: 0.1,
+      maximumDistance: cameraMaximumDistance,
+    )) {
       _resetCamera = Camera3D(
         target: camera.target,
-        distance: camera.distance.clamp(0.1, 1000).toDouble(),
+        distance: camera.distance.clamp(0.1, cameraMaximumDistance).toDouble(),
         theta: camera.theta,
         phi: camera.phi.clamp(-dart_math.pi * 0.49, dart_math.pi * 0.49),
       );
+    } else {
+      _boundController?.reportError(
+        const MathCanvasError(
+          MathCanvasErrorCategory.invalidInput,
+          'Initial camera values must be finite, distance must be positive, and position must differ from target.',
+          field: 'initialCamera',
+        ),
+      );
+    }
+    if (_boundController != null) {
+      _boundController!.seedCamera(_resetCamera);
+      _boundController!.seedProjectionType(_projectionType);
+      _resetCamera = _boundController!.committedCamera;
+      _projectionType = _boundController!.committedProjectionType;
     }
     _cameraTarget = _resetCamera.target;
     _cameraDistance = _resetCamera.distance;
@@ -1712,6 +2299,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           this,
           (objects, requestId) =>
               _setObjectsFromController(controller, objects, requestId),
+          cameraSetter: _setCameraFromController,
+          projectionSetter: _setProjectionTypeFromController,
         );
         if (error != null) {
           if (error.category == MathCanvasErrorCategory.alreadyAttached) {
@@ -1725,19 +2314,48 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           }
         } else {
           _boundController = controller;
+          if (!controller.hasCamera) controller.seedCamera(camera);
+          if (!controller.hasProjectionType) {
+            controller.seedProjectionType(_projectionType);
+          }
+          _resetCamera = controller.committedCamera;
+          _applyCamera(
+            controller.committedCamera,
+            notifyController: false,
+            notifyViewport: false,
+            minimumDistance: 0.1,
+          );
+          _projectionType = controller.committedProjectionType;
           final hadObjects = controller.hasObjects;
           if (!hadObjects) {
             controller.seedObjects(_objects);
+            controller.adoptSelection(
+              selectedObject,
+              selectedPoint,
+              source: MathCanvasChangeSource.initialization,
+              notify: false,
+              selectedObjectIndex: _selectedObjectIndex,
+              selectedPointIndex: _selectedPointIndex,
+            );
             controller.publishInitialization(controller.objects);
-            setObjects(controller.objects, notify: false);
+            setObjects(
+              controller.objects,
+              notify: false,
+              preserveControllerSelection: true,
+            );
           }
           if (hadObjects) {
             controller.requireCanvasAdoption();
             // Replace the outgoing scene before parent post-frame callbacks can
             // read relationship metadata and accidentally adopt it into this
             // newly bound controller.
-            setObjects(controller.objects, notify: false);
+            setObjects(
+              controller.objects,
+              notify: false,
+              preserveControllerSelection: true,
+            );
           }
+          setState(() => _restoreControllerSelection(controller));
         }
       }
     }
@@ -5717,13 +6335,97 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         }
         if (objectHit != null) _suppressScale = true;
       });
-      widget.onSelectionChanged?.call(
-        hit != null
-            ? _objects[hit]
-            : objectHit == null
-            ? null
-            : _objects[objectHit],
-      );
+      final selectionForCallback = selectedPoint ?? selectedObject;
+      String? generatedDocumentId;
+      Object3D? reconciledSelection;
+      int? reconciledIndex;
+      _selectionCallbackCandidate = selectionForCallback;
+      _selectionCallbackCandidateIndex = hit ?? objectHit;
+      _selectionCallbackIsPoint = hit != null;
+      _selectionCallbackReconciledSelection = null;
+      _selectionCallbackReconciledIndex = null;
+      _selectionCallbackGeneratedDocumentId = null;
+      try {
+        _boundController?.adoptSelection(
+          selectedObject,
+          selectedPoint,
+          source: MathCanvasChangeSource.user,
+          selectedObjectIndex: _selectedObjectIndex,
+          selectedPointIndex: _selectedPointIndex,
+        );
+      } finally {
+        generatedDocumentId = _selectionCallbackGeneratedDocumentId;
+        reconciledSelection = _selectionCallbackReconciledSelection;
+        reconciledIndex = _selectionCallbackReconciledIndex;
+        _selectionCallbackCandidate = null;
+        _selectionCallbackCandidateIndex = null;
+        _selectionCallbackIsPoint = false;
+        _selectionCallbackReconciledSelection = null;
+        _selectionCallbackReconciledIndex = null;
+        _selectionCallbackGeneratedDocumentId = null;
+      }
+      final currentSelection = selectedPoint ?? selectedObject;
+      final controller = _boundController;
+      final pointSelection = hit != null;
+      final currentSelectionIndex = pointSelection
+          ? _selectedPointIndex
+          : _selectedObjectIndex;
+      final controllerSelectionIndex = pointSelection
+          ? controller?.selectedPointIndexIn(controller.objects)
+          : controller?.selectedObjectIndexIn(controller.objects);
+      final controllerSelection = pointSelection
+          ? controller?.selectedPoint
+          : controller?.selectedObject;
+      final controllerRetainedSelection =
+          generatedDocumentId == null &&
+          selectionForCallback != null &&
+          currentSelection != null &&
+          currentSelectionIndex == controllerSelectionIndex &&
+          controller?.retainsSelection(
+                selectionForCallback,
+                pointSelection: pointSelection,
+              ) ==
+              true &&
+          controller?.retainsSelection(
+                currentSelection,
+                pointSelection: pointSelection,
+              ) ==
+              true;
+      final metadataOccurrenceRetained =
+          selectionForCallback != null &&
+          currentSelection != null &&
+          generatedDocumentId != null &&
+          currentSelection.documentId == generatedDocumentId &&
+          controller?.isDocumentMetadataCopy(
+                selectionForCallback,
+                currentSelection,
+              ) ==
+              true &&
+          currentSelectionIndex != null &&
+          (controllerSelectionIndex == currentSelectionIndex ||
+              (currentSelectionIndex == reconciledIndex &&
+                  identical(currentSelection, reconciledSelection))) &&
+          controllerSelection?.documentId == generatedDocumentId &&
+          (controller == null ||
+              (currentSelectionIndex < controller.objects.length &&
+                  controller.objects[currentSelectionIndex].documentId ==
+                      generatedDocumentId &&
+                  controller.objects
+                          .where(
+                            (object) =>
+                                object.documentId == generatedDocumentId,
+                          )
+                          .length ==
+                      1 &&
+                  controller.retainsSelection(
+                    currentSelection,
+                    pointSelection: pointSelection,
+                  )));
+      if (identical(currentSelection, selectionForCallback) ||
+          controllerRetainedSelection ||
+          metadataOccurrenceRetained) {
+        widget.onSelectionChanged?.call(currentSelection);
+      }
       if (hit != null || objectHit != null) return;
     }
     if (event.kind != PointerDeviceKind.mouse) return;
@@ -5892,13 +6594,27 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   void _orbitBy(Offset delta) {
+    final nextTheta = _cameraTheta + delta.dx * 0.008;
+    final nextPhi = (_cameraPhi + delta.dy * 0.008).clamp(
+      -dart_math.pi * 0.49,
+      dart_math.pi * 0.49,
+    );
+    if (!_isUsableCamera(
+      Camera3D(
+        target: _cameraTarget,
+        distance: _cameraDistance,
+        theta: nextTheta,
+        phi: nextPhi,
+      ),
+      minimumDistance: _cameraDistance,
+    )) {
+      return;
+    }
     setState(() {
-      _cameraTheta += delta.dx * 0.008;
-      _cameraPhi = (_cameraPhi + delta.dy * 0.008).clamp(
-        -dart_math.pi * 0.49,
-        dart_math.pi * 0.49,
-      );
+      _cameraTheta = nextTheta;
+      _cameraPhi = nextPhi;
     });
+    _adoptCurrentCamera(MathCanvasChangeSource.user);
   }
 
   Camera3D _panCamera(Camera3D cam, Offset delta) {
@@ -5914,10 +6630,26 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _panBy(Offset delta) {
     final panned = _panCamera(camera, delta);
+    if (!_isUsableCamera(
+      Camera3D(
+        target: panned.target,
+        distance: _cameraDistance,
+        theta: _cameraTheta,
+        phi: _cameraPhi,
+      ),
+      minimumDistance: _cameraDistance,
+    )) {
+      return;
+    }
     setState(() => _cameraTarget = panned.target);
+    _adoptCurrentCamera(MathCanvasChangeSource.user);
   }
 
-  void _zoomBy(double factor, {Offset? focalPoint}) {
+  void _zoomBy(
+    double factor, {
+    Offset? focalPoint,
+    MathCanvasChangeSource source = MathCanvasChangeSource.host,
+  }) {
     if (!factor.isFinite || factor <= 0) return;
     final oldDistance = _cameraDistance;
     final newDistance = (oldDistance / factor)
@@ -5944,18 +6676,42 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       newTarget = _cameraTarget + shift;
     }
 
+    if (!_isUsableCamera(
+      Camera3D(
+        target: newTarget,
+        distance: newDistance,
+        theta: _cameraTheta,
+        phi: _cameraPhi,
+      ),
+    )) {
+      return;
+    }
+
     setState(() {
       _cameraDistance = newDistance;
       _cameraTarget = newTarget;
     });
+    _adoptCurrentCamera(source);
     widget.onViewportChange?.call();
   }
 
   void _setView({required double theta, required double phi}) {
+    if (!_isUsableCamera(
+      Camera3D(
+        target: _cameraTarget,
+        distance: _cameraDistance,
+        theta: theta,
+        phi: phi,
+      ),
+      minimumDistance: _cameraDistance,
+    )) {
+      return;
+    }
     setState(() {
       _cameraTheta = theta;
       _cameraPhi = phi;
     });
+    _adoptCurrentCamera(MathCanvasChangeSource.user);
     widget.onViewportChange?.call();
   }
 
@@ -6050,10 +6806,22 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         ),
         delta,
       );
+      if (!_isUsableCamera(
+        Camera3D(
+          target: panned.target,
+          distance: newDistance,
+          theta: _cameraTheta,
+          phi: _cameraPhi,
+        ),
+      )) {
+        _lastFocalPoint = focalPoint;
+        return;
+      }
       setState(() {
         _cameraDistance = newDistance;
         _cameraTarget = panned.target;
       });
+      _adoptCurrentCamera(MathCanvasChangeSource.user);
     }
 
     _lastFocalPoint = focalPoint;
@@ -6137,7 +6905,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       // Wheel up zooms in, wheel down zooms out. Exponential scaling keeps
       // mouse wheels and high-resolution touchpads consistent.
       final factor = dart_math.exp(-event.scrollDelta.dy * 0.0015);
-      _zoomBy(factor, focalPoint: event.localPosition);
+      _zoomBy(
+        factor,
+        focalPoint: event.localPosition,
+        source: MathCanvasChangeSource.user,
+      );
     }
   }
 
@@ -6162,10 +6934,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       ),
       event.panDelta,
     );
+    if (!_isUsableCamera(
+      Camera3D(
+        target: panned.target,
+        distance: newDistance,
+        theta: _cameraTheta,
+        phi: _cameraPhi,
+      ),
+    )) {
+      return;
+    }
     setState(() {
       _cameraDistance = newDistance;
       _cameraTarget = panned.target;
     });
+    _adoptCurrentCamera(MathCanvasChangeSource.user);
   }
 
   void _onPointerPanZoomEnd(PointerPanZoomEndEvent event) {
@@ -7023,11 +7806,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       case _ViewAction.toggleGrid:
         toggleGrid();
       case _ViewAction.parallelProjection:
-        setProjectionType(ProjectionType.parallel);
+        setProjectionType(
+          ProjectionType.parallel,
+          source: MathCanvasChangeSource.user,
+        );
       case _ViewAction.perspectiveProjection:
-        setProjectionType(ProjectionType.perspective);
+        setProjectionType(
+          ProjectionType.perspective,
+          source: MathCanvasChangeSource.user,
+        );
       case _ViewAction.standardView:
-        resetView();
+        resetView(source: MathCanvasChangeSource.user);
       case _ViewAction.topView:
         _setView(theta: _defaultTheta, phi: dart_math.pi * 0.49);
       case _ViewAction.frontView:
@@ -7357,17 +8146,20 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                         _floatingControl(
                           icon: Icons.filter_center_focus,
                           tooltip: _label('缩放至适合'),
-                          onPressed: fitToView,
+                          onPressed: () =>
+                              fitToView(source: MathCanvasChangeSource.user),
                         ),
                         _floatingControl(
                           icon: Icons.zoom_in,
                           tooltip: _label('放大'),
-                          onPressed: zoomIn,
+                          onPressed: () =>
+                              zoomIn(source: MathCanvasChangeSource.user),
                         ),
                         _floatingControl(
                           icon: Icons.zoom_out,
                           tooltip: _label('缩小'),
-                          onPressed: zoomOut,
+                          onPressed: () =>
+                              zoomOut(source: MathCanvasChangeSource.user),
                         ),
                       ],
                     ),
