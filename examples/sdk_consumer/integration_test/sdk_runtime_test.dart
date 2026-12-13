@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -11,4 +13,11 @@ void main() {
   ) async {
     await exerciseSdkRuntime(tester);
   });
+
+  // The offline Linux CI runner installs WebKitGTK 4.1.
+  testWidgets(
+    'Linux WebKitGTK syncs formula edits and plot commands offline',
+    exerciseLinuxWebKit,
+    skip: !Platform.isLinux,
+  );
 }

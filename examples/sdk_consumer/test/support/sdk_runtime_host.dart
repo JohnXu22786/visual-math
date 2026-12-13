@@ -149,3 +149,58 @@ Future<void> exerciseSdkRuntime(WidgetTester tester) async {
   );
   expect(tester.takeException(), isNull);
 }
+
+Future<void> exerciseLinuxWebKit(WidgetTester tester) async {
+  expect(MathFormulaField.supported, isTrue);
+  final editor = GlobalKey<MathFormulaFieldState>();
+  final canvas = GlobalKey<MathCanvasWebViewState>();
+  final source = TextEditingController(text: 'x');
+  var loaded = false;
+  var plotted = false;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            MathFormulaField(
+              key: editor,
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'test',
+            ),
+            Expanded(
+              child: MathCanvasWebView(
+                key: canvas,
+                initialExpression: 'x',
+                onReady: () => loaded = true,
+                onError: fail,
+                onCoordinateUpdate: (points) {
+                  plotted = points.any(
+                    (p) => p['x'] != 0 && p['y'] == 2 * p['x'],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  Future<void> waitFor(bool Function() done) async {
+    for (var i = 0; i < 150 && !done(); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(done(), isTrue);
+  }
+
+  await waitFor(() => loaded && editor.currentState!.hasLoadedNativeEditor);
+  await canvas.currentState!.setExpression('2*x', {});
+  await editor.currentState!.command('insert', '2');
+  await waitFor(() => plotted && source.text.contains('2'));
+  await tester.pumpWidget(const SizedBox.shrink());
+  source.dispose();
+}

@@ -374,8 +374,8 @@
     };
   }
   window.stroomMath = {
-    connectWeb(receive) {
-      webBridge = {callHandler: (_, message) => receive(message)};
+    connectWeb(receive, setHostFocus) {
+      webBridge = {setHostFocus, callHandler: (_, message) => receive(message)};
       flushBridge();
     },
     pauseInput(token, capture) {
@@ -492,12 +492,16 @@
   // until the DOM event arrives, even if a different row has taken over.
   let pendingFocusAction = null;
   function focusFromHost() {
+    // GTK keyboard focus is separate from DOM focus. Request it only after
+    // the command has passed the editor's revision and selection checks.
+    webBridge?.setHostFocus?.(true);
     if (!field.hasFocus() || pendingFocusAction === 'blur') {
       pendingFocusAction = 'focus';
     }
     field.focus();
   }
   function blurFromHost() {
+    webBridge?.setHostFocus?.(false);
     field.blur();
     pendingFocusAction = field.hasFocus() ? 'blur' : null;
   }

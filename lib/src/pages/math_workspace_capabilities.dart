@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 
+import '../widgets/linux_webkit_support_stub.dart'
+    if (dart.library.io) '../widgets/linux_webkit_support.dart';
+
 /// Runtime platform capabilities relevant to workspace integration.
 ///
 /// These describe package behavior, not build success or host configuration.
@@ -33,7 +36,9 @@ class MathWorkspaceCapabilities {
   /// Capabilities detected for the current Flutter runtime.
   static MathWorkspaceCapabilities get current => MathWorkspaceCapabilities(
     mathLiveEditor:
-        kIsWeb || _mathLivePlatforms.contains(defaultTargetPlatform),
+        kIsWeb ||
+        _mathLivePlatforms.contains(defaultTargetPlatform) ||
+        (defaultTargetPlatform == TargetPlatform.linux && hasLinuxWebKit),
     sourceEditorFallback: true,
     mathCanvasWebViewRequiresNetwork: true,
     flutterCanvasesRequireNetwork: false,

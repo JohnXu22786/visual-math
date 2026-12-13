@@ -14,6 +14,7 @@ Object? _decode(JSAny? value) =>
     value == null ? null : jsonDecode(_encode(value));
 
 Widget buildMathEditor({
+  required bool obscured,
   required bool Function(Future<dynamic> Function(String, List<Object>))
   onCreated,
   required ValueChanged<Map<String, dynamic>> onMessage,

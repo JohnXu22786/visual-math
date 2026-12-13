@@ -955,3 +955,24 @@ test('editor pause snapshots include cut state and reject stale unlocks', async 
     assert.equal(bridge.pauseInput(3, true), false);
   } finally { dom.window.close(); }
 });
+
+test('host focus follows accepted clipboard edits and skips stale ones', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    const focus = [];
+    bridge.connectWeb(() => {}, active => focus.push(active));
+    bridge.setSource('x', 1);
+    const paste = JSON.parse(bridge.capturePaste());
+    const apply = () => bridge.pasteIfUnchanged(
+      paste.revision, paste.sequence, paste.latex, paste.selection, '2');
+    apply();
+    apply();
+    assert.deepEqual(focus, [true]);
+    field.select();
+    const cut = JSON.parse(bridge.cutSelection());
+    bridge.deleteSelection(cut.selection, 'stale');
+    bridge.deleteSelection(cut.selection, cut.latex);
+    bridge.blur();
+    assert.deepEqual(focus, [true, true, false]);
+  } finally { dom.window.close(); }
+});

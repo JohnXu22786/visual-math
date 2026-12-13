@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import 'linux_webkit_support_stub.dart'
+    if (dart.library.io) 'linux_webkit_support.dart';
 
 import '../models/math_expression.dart';
 import 'jsxgraph.g.dart';
@@ -423,6 +427,25 @@ class _CanvasCommand {
 class MathCanvasWebViewState extends State<MathCanvasWebView> {
   CanvasController? _webViewController;
 
+  String? _hostFailure;
+
+  String? get _unavailable {
+    if (kIsWeb) return null;
+    if (defaultTargetPlatform == TargetPlatform.fuchsia) return '此平台独立画布不可用';
+    if (defaultTargetPlatform == TargetPlatform.linux && !hasLinuxWebKit) {
+      return '独立画布不可用，请安装 WebKitGTK 4.1';
+    }
+    return _hostFailure;
+  }
+
+  void _reportUnavailable() {
+    final message = _unavailable;
+    if (message == null || !widget.initialShowWebView) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.initialShowWebView) widget.onError?.call(message);
+    });
+  }
+
   bool _loadFinished = false;
   Set<String> _allowedParameters = {};
   final List<_CanvasCommand> _pendingCommands = [];
@@ -436,6 +459,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   @override
   void initState() {
     super.initState();
+    _reportUnavailable();
     final parsed = MathExpression.fromInput(widget.initialExpression);
     _allowedParameters =
         parsed.isValid && parsed.type == MathExpressionType.explicit
@@ -444,6 +468,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   }
 
   Future<void> _enqueue(String source, [VoidCallback? onApplied]) async {
+    if (_unavailable != null) return;
     final completer = _pageReady ? Completer<void>() : null;
     _pendingCommands.add(_CanvasCommand(source, completer, onApplied));
     unawaited(_drainCommands());
@@ -499,7 +524,9 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   @override
   void didUpdateWidget(covariant MathCanvasWebView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.initialShowWebView) _reportUnavailable();
     if (oldWidget.initialShowWebView && !widget.initialShowWebView) {
+      _hostFailure = null;
       _cancelPendingFutures();
       _webViewController = null;
       _loadFinished = false;
@@ -602,7 +629,23 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   }
 
   void _loadError(CanvasController controller, String description) {
-    if (!mounted || _loadFinished || controller != _webViewController) return;
+    if (!mounted) return;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+      // Creation can fail before onCreated. The web process can also exit
+      // after readiness, leaving no receiver for outstanding commands.
+      if (_hostFailure != null ||
+          !widget.initialShowWebView ||
+          (_webViewController != null && controller != _webViewController))
+        return;
+      _cancelPendingFutures();
+      _webViewController = null;
+      _pageReady = false;
+      _startupComplete = false;
+      setState(() => _hostFailure = '独立画布不可用：$description');
+      widget.onError?.call(_hostFailure!);
+      return;
+    }
+    if (_loadFinished || controller != _webViewController) return;
     setState(() => _loadFinished = true);
     widget.onError?.call('WebView加载失败: $description');
   }
@@ -716,6 +759,8 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       return const SizedBox.shrink();
     }
 
+    final message = _unavailable;
+    if (message != null) return Center(child: Text(message));
     final cs = Theme.of(context).colorScheme;
 
     return Stack(
@@ -755,7 +800,11 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
                 widget.onReady?.call();
               }
             } else {
-              widget.onError?.call('绘图引擎初始化失败');
+              if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+                _loadError(ctrl, '绘图引擎初始化失败');
+              } else {
+                widget.onError?.call('绘图引擎初始化失败');
+              }
             }
           },
           onError: _loadError,
