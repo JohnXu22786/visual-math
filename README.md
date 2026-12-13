@@ -513,7 +513,11 @@ for that release; the package's `^6.1.5` constraint can resolve later
 compatible versions, so check the plugin's current setup guide as needed:
 
 - Android: AndroidX, `minSdkVersion` 19 or later, `compileSdk` 34 or later, and
-  Android Gradle Plugin 7.3.0 or later.
+  Android Gradle Plugin 7.3.0 or later. Flutter 3.47.8-generated hosts default
+  to AGP 9.1.0 / Gradle 9.3.1, which is incompatible with this WebView plugin
+  release because it still references `proguard-android.txt`. The current RC
+  Android build matrix passes with AGP 8.13.2 / Gradle 8.14.3; the offline
+  emulator runtime check is still being validated.
 - iOS: iOS 12 or later and Xcode 15 or later.
 - macOS: macOS 10.14 or later and Xcode 15 or later.
 - Windows: NuGet CLI on `PATH` and the Microsoft Edge WebView2 Runtime
