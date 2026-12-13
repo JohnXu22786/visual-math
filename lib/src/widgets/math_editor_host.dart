@@ -19,17 +19,12 @@ Widget buildMathEditor({
     return LinuxWebKit(
       obscured: obscured,
       onCreated: (page) async {
-        if (onCreated((method, args) async {
-          if (method == 'activate' || method == 'command') {
-            await page.setFocus(true);
-          } else if (method == 'blur') {
-            await page.setFocus(false);
-          }
-          return page.evaluateJavascript(
+        if (onCreated(
+          (method, args) => page.evaluateJavascript(
             source:
                 'window.stroomMath.$method(${args.map(jsonEncode).join(', ')})',
-          );
-        }))
+          ),
+        ))
           await page.loadEditor();
       },
       onLoaded: (page) async {
@@ -37,13 +32,18 @@ Widget buildMathEditor({
           source: """(()=>{
           const post = value => window.webkit.messageHandlers.visualMath.postMessage(value);
           document.addEventListener('pointerdown', () => post('pointer'), true);
-          window.stroomMath.connectWeb(message => post(JSON.stringify(message)));
+          window.stroomMath.connectWeb(
+            message => post(JSON.stringify(message)),
+            active => post(active ? 'focus' : 'blur')
+          );
         })()""",
         );
       },
-      onMessage: (_, payload) {
+      onMessage: (page, payload) async {
         if (payload == 'pointer') {
           onPointerDown();
+        } else if (payload == 'focus' || payload == 'blur') {
+          await page.setFocus(payload == 'focus');
         } else {
           onMessage(jsonDecode(payload) as Map<String, dynamic>);
         }

@@ -129,6 +129,28 @@ void evaluated(GObject* view, GAsyncResult* result, gpointer data) {
   fl_method_call_respond_success(call, reply, nullptr);
 }
 
+// The editor and Flutter event box are siblings. Route vertical wheel
+// and touchpad gestures to the surrounding Flutter scrollable. Leave
+// horizontal formula scrolling and the standalone plot's zoom in WebKit.
+gboolean editor_scroll(GtkWidget* view, GdkEventScroll* event,
+                       GtkWidget* renderer) {
+  if (event->direction == GDK_SCROLL_LEFT ||
+      event->direction == GDK_SCROLL_RIGHT ||
+      (event->direction == GDK_SCROLL_SMOOTH && event->delta_y == 0 &&
+       !event->is_stop))
+    return FALSE;
+  int x, y;
+  if (!gtk_widget_translate_coordinates(view, renderer, 0, 0, &x, &y))
+    return FALSE;
+  GdkEvent* copy = gdk_event_copy(reinterpret_cast<GdkEvent*>(event));
+  copy->scroll.x += x;
+  copy->scroll.y += y;
+  gboolean handled = FALSE;
+  g_signal_emit_by_name(renderer, "scroll-event", copy, &handled);
+  gdk_event_free(copy);
+  return handled;
+}
+
 gboolean flutter_event(GtkWidget*, GdkEvent* event, GtkWidget* flutter) {
   if (event->type == GDK_BUTTON_PRESS || event->type == GDK_TOUCH_BEGIN)
     gtk_widget_grab_focus(flutter);
@@ -221,6 +243,9 @@ void handle(FlMethodChannel* channel, FlMethodCall* call, gpointer data) {
       if (gtk_widget_has_focus(page.view)) gtk_widget_grab_focus(host->flutter);
       gtk_widget_hide(page.container);
     } else if (strcmp(method, "editor") == 0) {
+      g_signal_connect_object(page.view, "scroll-event",
+                              G_CALLBACK(editor_scroll), host->renderer,
+                              G_CONNECT_DEFAULT);
       load_uri(page.view, fl_value_get_string(arg(1)));
     } else if (strcmp(method, "canvas") == 0) {
       load_html(page.view, fl_value_get_string(arg(1)), nullptr);
@@ -247,8 +272,11 @@ std::atomic<bool> registered{false};
 }  // namespace
 
 extern "C" G_MODULE_EXPORT bool visual_math_webkit_available() {
+  // WebKitGTK 4.1 pulls in libsoup 3, which aborts during dlopen if the
+  // application already linked libsoup 2 (for example via WebKitGTK 4.0).
+  if (!registered || dlsym(RTLD_DEFAULT, "soup_uri_new")) return false;
   static const bool has_webkit = resolve_webkit();
-  return registered && has_webkit;
+  return has_webkit;
 }
 
 void visual_math_plugin_register_with_registrar(FlPluginRegistrar* registrar) {
