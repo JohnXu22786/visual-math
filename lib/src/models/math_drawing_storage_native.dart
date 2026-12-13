@@ -123,12 +123,19 @@ Future<List<Map<String, Object?>>> _readAuditDirectory(
     Object? source;
     try {
       source = utf8.decode(bytes);
-      final document = MathDrawingDocument.decode(source as String);
-      name ??= document.name;
     } on FormatException {
       source = bytes;
-      name ??= _legacyName(entity.uri.pathSegments.last);
     }
+    if (source is String) {
+      try {
+        final document = MathDrawingDocument.decode(source);
+        name ??= document.name;
+      } on FormatException {
+        // Keep the text so the audit can distinguish a newer version from
+        // corrupt bytes without changing or hiding the stored document.
+      }
+    }
+    name ??= _legacyName(entity.uri.pathSegments.last);
     records.add({
       'name': name,
       'source': source,
@@ -482,9 +489,13 @@ Future<void> _migrateLegacyDirectoryContents(
     final target = File(
       '${destination.path}${Platform.pathSeparator}${entity.uri.pathSegments.last}',
     );
-    if (!await target.exists()) {
-      await entity.copy(target.path);
-      continue;
+    if (await FileSystemEntity.type(target.path, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      if (await _copyMigrationFileAtomically(entity, target)) continue;
+    }
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw FileSystemException('Legacy drawing target is unsafe', target.path);
     }
     final sourceBytes = await entity.readAsBytes();
     if (base64Encode(await target.readAsBytes()) == base64Encode(sourceBytes)) {
@@ -516,23 +527,100 @@ Future<void> _migrateLegacyDirectoryContents(
         final recovered = File(
           '${destination.path}${Platform.pathSeparator}${_fileName(recoveredName)}',
         );
+        final legacyRecovered = await _legacyFiles(destination, recoveredName);
         if (await recovered.exists()) {
           if (base64Encode(await recovered.readAsBytes()) ==
               base64Encode(sourceBytes)) {
-            await _nameFile(recovered)
-                .writeAsString(recoveredName, flush: true);
+            final reservation = await _reserve(recovered);
+            try {
+              await _writeMigrationTextAtomically(
+                _nameFile(recovered),
+                recoveredName,
+              );
+            } finally {
+              await reservation.release();
+            }
             break;
           }
           index++;
           continue;
         }
-        await _nameFile(recovered).writeAsString(recoveredName, flush: true);
-        await recovered.writeAsBytes(sourceBytes, flush: true);
+        var legacyCopyExists = false;
+        for (final file in legacyRecovered) {
+          if (base64Encode(await file.readAsBytes()) ==
+              base64Encode(sourceBytes)) {
+            legacyCopyExists = true;
+            break;
+          }
+        }
+        if (legacyCopyExists) break;
+        if (legacyRecovered.isNotEmpty) {
+          index++;
+          continue;
+        }
+        final reservation = await _reserve(recovered, newName: recoveredName);
+        try {
+          await _writeDocument(
+            recovered,
+            recoveredName,
+            sourceBytes,
+            reservation,
+            overwrite: false,
+          );
+        } finally {
+          await reservation.release();
+        }
         break;
       }
     }
   }
-  await marker.writeAsString('done', flush: true);
+  final stagedMarker = File(
+    '${marker.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+  );
+  try {
+    await stagedMarker.writeAsString('done', flush: true);
+    await stagedMarker.rename(marker.path);
+  } finally {
+    if (await stagedMarker.exists()) await stagedMarker.delete();
+  }
+}
+
+Future<void> _writeMigrationTextAtomically(File target, String value) async {
+  final staged = File(
+    '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+  );
+  try {
+    await staged.writeAsString(value, flush: true);
+    await staged.rename(target.path);
+  } finally {
+    if (await staged.exists()) await staged.delete();
+  }
+}
+
+Future<bool> _copyMigrationFileAtomically(File source, File target) async {
+  final reservation = await _waitForMigrationLock('${target.path}.reserve');
+  final staged = File(
+    '${target.path}.${pid}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+  );
+  try {
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      return false;
+    }
+    await source.copy(staged.path);
+    if (!reservation.isOwner) {
+      throw FileSystemException('Lost drawing reservation', target.path);
+    }
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      return false;
+    }
+    await staged.rename(target.path);
+    return true;
+  } finally {
+    if (await staged.exists()) await staged.delete();
+    await reservation.release();
+  }
 }
 
 Future<void> _storeTail = Future<void>.value();
