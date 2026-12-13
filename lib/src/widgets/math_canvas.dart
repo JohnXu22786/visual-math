@@ -2118,13 +2118,25 @@ class MathCanvasState extends State<MathCanvas> {
     if (!value.isFinite) return value;
     if (value == 0) return upward ? double.minPositive : -double.minPositive;
     final data = ByteData(8)..setFloat64(0, value, Endian.big);
-    var bits = data.getUint64(0, Endian.big);
+    var high = data.getUint32(0, Endian.big);
+    var low = data.getUint32(4, Endian.big);
     if ((value > 0) == upward) {
-      bits++;
+      low++;
+      if (low > 0xffffffff) {
+        low = 0;
+        high = high == 0xffffffff ? 0 : high + 1;
+      }
     } else {
-      bits--;
+      if (low == 0) {
+        low = 0xffffffff;
+        high = high == 0 ? 0xffffffff : high - 1;
+      } else {
+        low--;
+      }
     }
-    data.setUint64(0, bits, Endian.big);
+    data
+      ..setUint32(0, high, Endian.big)
+      ..setUint32(4, low, Endian.big);
     return data.getFloat64(0, Endian.big);
   }
 
