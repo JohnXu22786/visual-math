@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0-rc.1 (unpublished release candidate)
 
-- Support host-owned composition of the public math controls and canvases.
-- Add initial 3D scene and camera inputs plus scene update callbacks for external hosts.
-- Preserve canvas `GlobalKey` controls; use `MathDrawingController` for complete workspace commands and snapshots.
-- Document the embedded 2D and 3D SDK contract, host integration, platform behavior, and limitations; retain existing exports and the `dart_math.dart` compatibility entry point.
-- Add a standalone SDK consumer and validation record for package, consumer, and example builds.
+- Add optional host-owned `MathCanvasController` and `MathCanvas3DController` APIs for queued updates, immutable state reads, typed results, and change notifications; retain mounted `GlobalKey` State controls.
+- Support host composition of the public math controls and canvases, including initial 3D scene/camera inputs and scene update callbacks.
+- Keep `MathDrawingController` for complete-workspace commands, callbacks, and snapshots; preserve both `visual_math.dart` and the `dart_math.dart` compatibility entry point.
+- Define callback sequencing: an initial valid 2D expression reports coordinates before `onReady` (an invalid one reports `onError` before `onReady`); on a 3D scene change `onSceneChanged` runs before `onSceneUpdated` when a scene snapshot is available.
+- Add a standalone SDK consumer and dated validation records. The records apply only to their named commits and do not establish current release-candidate or device runtime verification.
 
 ## 0.2.3
 

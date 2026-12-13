@@ -1,0 +1,137 @@
+name: SDK runtime smoke
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web browser runtime (network disabled)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Resolve package and consumer dependencies
+        run: |
+          flutter pub get
+          cd examples/sdk_consumer
+          flutter pub get
+      - name: Exercise browser rendering and host interactions offline
+        working-directory: examples/sdk_consumer
+        run: |
+          export CHROME_EXECUTABLE="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
+            FLUTTER_ROOT="$FLUTTER_ROOT" CHROME_EXECUTABLE="$CHROME_EXECUTABLE" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            unshare --net -- bash -c '
+              ip link set lo up
+              exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && flutter test --no-pub --platform chrome test/sdk_runtime_web_test.dart --reporter expanded"
+            '
+
+  linux:
+    name: Linux desktop integration (network disabled)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Install Linux runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev xvfb iproute2
+      - name: Generate Linux host and resolve dependencies
+        working-directory: examples/sdk_consumer
+        run: |
+          flutter create --platforms=linux .
+          flutter pub get
+      - name: Exercise Linux host updates and gestures offline
+        working-directory: examples/sdk_consumer
+        run: |
+          sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
+            FLUTTER_ROOT="$FLUTTER_ROOT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            unshare --net -- bash -c '
+              ip link set lo up
+              exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a flutter test --no-pub integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
+            '
+
+  android:
+    name: Android emulator integration (airplane mode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Configure Flutter to use Java 17 for Gradle
+        run: flutter config --jdk-dir="$JAVA_HOME"
+      - name: Generate Android host
+        working-directory: examples/sdk_consumer
+        run: flutter create --platforms=android .
+      - name: Pin Android Gradle versions for the WebView plugin
+        working-directory: examples/sdk_consumer
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          settings = Path('android/settings.gradle.kts')
+          settings_text, agp_replacements = re.subn(
+              r'(id\("com\.android\.application"\) version ")9\.1\.0(")',
+              r'\g<1>8.13.2\g<2>',
+              settings.read_text(),
+          )
+          if agp_replacements != 1:
+              raise SystemExit('Expected one Flutter 3.47.8 Android Gradle Plugin version.')
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          wrapper_text, gradle_replacements = re.subn(
+              r'(distributionUrl=.*gradle-)9\.3\.1(-all\.zip)',
+              r'\g<1>8.14.3\g<2>',
+              wrapper.read_text(),
+          )
+          if gradle_replacements != 1:
+              raise SystemExit('Expected one Flutter 3.47.8 Gradle wrapper version.')
+          settings.write_text(settings_text)
+          wrapper.write_text(wrapper_text)
+          PYTHON
+      - name: Resolve Android host dependencies
+        working-directory: examples/sdk_consumer
+        run: flutter pub get
+      - name: Run offline host integration test on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: yes
+        with:
+          # The API 35 Google APIs Pixel 6 image intermittently spent over
+          # 15 minutes booting under TCG and crashed before the test started.
+          # This offline canvas smoke needs no Google APIs components.
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -no-snapshot-save
+          emulator-boot-timeout: 900
+          script: |
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "1"
+            cd examples/sdk_consumer && flutter test --no-pub integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded
