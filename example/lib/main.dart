@@ -297,6 +297,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   final _files = GlobalKey<_DrawingFileManagerState>();
   final _controller = MathDrawingController();
   bool _opening = false;
+  bool _keyboardOpen = false;
 
   void _select(int index) {
     if (_opening ||
@@ -383,13 +384,20 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
         options: MathWorkspaceOptions(
           persistence: const MathWorkspacePersistence(enabled: false),
-          appBarBuilder: _drawingBar,
+          resizeToAvoidBottomInset: false,
+          appBarBuilder: (context, defaultBar) =>
+              short && media.viewInsets.bottom > 0
+              ? const PreferredSize(
+                  preferredSize: Size.zero,
+                  child: SizedBox.shrink(),
+                )
+              : _drawingBar(context, defaultBar),
+          onKeyboardVisibilityChanged: (visible) {
+            if (mounted && _keyboardOpen != visible) {
+              setState(() => _keyboardOpen = visible);
+            }
+          },
           showViewSelector: !short,
-          threeDToolsBuilder: short
-              ? null
-              : (_, tools, _) => Flexible(
-                  child: SingleChildScrollView(primary: false, child: tools),
-                ),
           presentation: MathWorkspacePresentation(
             reserveFormulaRow: true,
             sideBySide3DTools: short,
@@ -401,7 +409,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
                 : const MathWorkspaceLabels(
                     translate: _chineseFileWorkspaceLabel,
                   ),
-            responsiveBreakpoint: 720,
+            // The outer NavigationRail removes about 80 dp from the workspace;
+            // leave enough width for the split layout at 800 dp landscape.
+            responsiveBreakpoint: 700,
           ),
         ),
       ),
@@ -496,7 +506,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
           ],
         ),
       ),
-      bottomNavigationBar: wide
+      bottomNavigationBar: wide || (_selectedIndex == 0 && _keyboardOpen)
           ? null
           : NavigationBar(
               height: short ? 48 : null,
@@ -933,6 +943,7 @@ String englishWorkspaceLabel(String source) =>
       '定积分与面积': 'Definite integral and area',
       '完成': 'Done',
       '关闭': 'Close',
+      '选择工具': 'Choose tool',
       '暂不支持此语法，请切换源码':
           'This syntax is not supported yet. Switch to source mode.',
       '撤销修改': 'Undo changes',
@@ -1228,7 +1239,13 @@ String englishWorkspaceLabel(String source) =>
       '选择填充颜色': 'Choose fill color',
       '选择颜色': 'Choose color',
       '透视投影': 'Perspective projection',
+      '更多工具': 'More tools',
       '基本工具': 'Basic',
+      '显示标签': 'Show labels',
+      '隐藏标签': 'Hide labels',
+      '标签已显示': 'Labels are visible',
+      '标签已隐藏': 'Labels are hidden',
+      '已请求切换标签显示': 'Label visibility change requested',
       '编辑': 'Edit',
       '直线与多边形': 'Lines and polygons',
       '平面': 'Planes',
@@ -1276,6 +1293,8 @@ String? _englishToolLabel(String source) {
     '相交曲线': 'Intersection curve',
     '展开图': 'Unfold net',
     '显示/隐藏标签': 'Show or hide labels',
+    '显示标签': 'Show labels',
+    '隐藏标签': 'Hide labels',
     '显示/隐藏对象': 'Show or hide object',
     '删除': 'Delete',
     '视图方向': 'View direction',

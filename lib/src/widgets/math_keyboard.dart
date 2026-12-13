@@ -55,7 +55,7 @@ class MathKeyboard extends StatefulWidget {
 
 /// Gives built-in math keyboards one viewport-based host height across pages.
 double mathKeyboardHeightForViewport(double viewportHeight) =>
-    (viewportHeight * 0.32).clamp(0.0, 420.0).toDouble();
+    (viewportHeight * 0.32).clamp(0.0, 340.0).toDouble();
 
 class _MathKeyboardState extends State<MathKeyboard> {
   double _keyHeight = 44;
@@ -404,9 +404,14 @@ class _MathKeyboardState extends State<MathKeyboard> {
         top: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
+            final compactKeyboard =
+                constraints.hasBoundedHeight && constraints.maxHeight < 280;
+            final toolbarHeight = compactKeyboard ? 36.0 : 40.0;
+            final headingHeight = compactKeyboard ? 32.0 : 40.0;
+            final pagerHeight = compactKeyboard ? 36.0 : 44.0;
             _keyHeight = _resolveKeyHeight(constraints, widget.keyScale);
             final toolbar = SizedBox(
-              height: 40,
+              height: toolbarHeight,
               child: LayoutBuilder(
                 builder: (context, toolbarConstraints) {
                   final navigation = <Widget>[
@@ -474,7 +479,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
                   final gap = (slotWidth - 36).clamp(0.0, 2.0);
                   Widget slot(Widget button) => SizedBox(
                     width: slotWidth,
-                    height: 40,
+                    height: toolbarHeight,
                     child: Padding(
                       padding: EdgeInsets.symmetric(horizontal: gap / 2),
                       child: button,
@@ -511,7 +516,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
               ),
             );
             final categoryHeading = SizedBox(
-              height: 40,
+              height: headingHeight,
               child: Row(
                 children: [
                   Expanded(
@@ -585,9 +590,14 @@ class _MathKeyboardState extends State<MathKeyboard> {
               ),
             );
             final keyRows = _category == '希腊字母' ? 5 : 4;
-            final keyAreaHeight = _keyHeight * keyRows + 20;
+            const keyAreaPadding = 20.0;
+            final keyAreaHeight = _keyHeight * keyRows + keyAreaPadding;
             final availableSlack = constraints.hasBoundedHeight
-                ? constraints.maxHeight - 40 - 40 - 44 - keyAreaHeight
+                ? constraints.maxHeight -
+                      toolbarHeight -
+                      headingHeight -
+                      pagerHeight -
+                      keyAreaHeight
                 : 0.0;
             final mediaQuery = MediaQuery.of(context);
             final bottomSafeInset =
@@ -599,8 +609,9 @@ class _MathKeyboardState extends State<MathKeyboard> {
                     .clamp(0.0, double.infinity)
                     .toDouble();
             if (constraints.hasBoundedHeight && constraints.maxHeight < 180) {
-              // Leave at least one key row above the 44 dp pager.
-              final scrollPager = constraints.maxHeight < 44 + _keyHeight + 4;
+              // Below one toolbar plus pager, let both scroll together.
+              final pinPager =
+                  constraints.maxHeight >= pagerHeight + toolbarHeight;
               return Column(
                 children: [
                   Expanded(
@@ -612,12 +623,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
                           toolbar,
                           categoryHeading,
                           _keyArea(keys, keysPerPage),
-                          if (scrollPager) _pageNavigation(),
+                          if (!pinPager) _pageNavigation(height: pagerHeight),
                         ],
                       ),
                     ),
                   ),
-                  if (!scrollPager) _pageNavigation(),
+                  if (pinPager) _pageNavigation(height: pagerHeight),
                 ],
               );
             }
@@ -637,7 +648,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
                   )
                 else
                   _keyArea(keys, keysPerPage),
-                _pageNavigation(),
+                _pageNavigation(height: pagerHeight),
                 if (balancedNavigationGap > 0)
                   SizedBox(height: balancedNavigationGap),
               ],
@@ -655,7 +666,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
     var height = preferredHeight;
     if (constraints.hasBoundedHeight) {
       // Reserve room for the compact toolbars and page controls.
-      const fixedHeight = 40.0 * 2 + 44 + 20;
+      final fixedHeight = constraints.maxHeight < 280 ? 124.0 : 144.0;
       final rowCount = _category == '希腊字母' ? 5 : 4;
       final rowHeight = (constraints.maxHeight - fixedHeight) / rowCount;
       height = height < rowHeight
@@ -798,11 +809,11 @@ class _MathKeyboardState extends State<MathKeyboard> {
     );
   }
 
-  Widget _pageNavigation() {
+  Widget _pageNavigation({double height = 44}) {
     final pageCount = _pageCountFor(_category);
     final currentPage = _category == '字母' ? 1 : _page + 1;
     return SizedBox(
-      height: 44,
+      height: height,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -811,7 +822,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
             onPressed: _canNavigate(-1) ? () => _changePosition(-1) : null,
             icon: const Icon(Icons.chevron_left),
             visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+            constraints: BoxConstraints(minWidth: 36, minHeight: height),
             padding: EdgeInsets.zero,
           ),
           IgnorePointer(

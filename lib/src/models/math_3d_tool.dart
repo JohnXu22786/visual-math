@@ -72,8 +72,8 @@ enum ConstructionTool {
   polarDiameter,
 }
 
-/// Categories in the 3D toolbox. Quick access tools can also appear in their
-/// detailed category.
+/// Categories in the 3D toolbox. [edit] remains for source compatibility but
+/// the unified toolbar presents its actions in [basic].
 enum ToolGroup {
   basic('基本工具'),
   edit('编辑'),
@@ -91,17 +91,29 @@ enum ToolGroup {
   const ToolGroup(this.label);
   final String label;
 
+  static const List<ToolGroup> visible = [
+    basic,
+    points,
+    lines,
+    solids,
+    planes,
+    circles,
+    curves,
+    transforms,
+    measurement,
+    other,
+    specialLines,
+  ];
+
   List<ConstructionTool> get tools => switch (this) {
     ToolGroup.basic => const [
       ConstructionTool.move,
-      ConstructionTool.point,
-      ConstructionTool.pyramid,
-      ConstructionTool.cube,
-      ConstructionTool.sphere,
-      ConstructionTool.plane,
-      ConstructionTool.intersectionCurve,
-      ConstructionTool.unfoldNet,
+      ConstructionTool.deleteObject,
+      ConstructionTool.showHideLabels,
+      ConstructionTool.showHideObject,
+      ConstructionTool.viewDirection,
     ],
+    // Retained for callers that still consume the legacy Edit grouping.
     ToolGroup.edit => const [
       ConstructionTool.showHideLabels,
       ConstructionTool.showHideObject,
@@ -287,7 +299,7 @@ class ToolInfo {
       '显示/隐藏标签',
       Icons.label_outline,
       '切换场景中对象标签的显示',
-      ToolGroup.edit,
+      ToolGroup.basic,
       behavior: ToolBehavior.command,
     ),
     ConstructionTool.showHideObject: ToolInfo(
@@ -295,7 +307,7 @@ class ToolInfo {
       '显示/隐藏对象',
       Icons.visibility_outlined,
       '点击对象切换其显示状态',
-      ToolGroup.edit,
+      ToolGroup.basic,
       steps: ['选择要切换显示状态的对象'],
       behavior: ToolBehavior.objectAction,
     ),
@@ -304,7 +316,7 @@ class ToolInfo {
       '删除',
       Icons.delete_outline,
       '点击对象将其删除',
-      ToolGroup.edit,
+      ToolGroup.basic,
       steps: ['选择要删除的对象'],
       behavior: ToolBehavior.objectAction,
     ),
@@ -313,7 +325,7 @@ class ToolInfo {
       '视图方向',
       Icons.explore_outlined,
       '切换到标准等轴测视图',
-      ToolGroup.edit,
+      ToolGroup.basic,
       behavior: ToolBehavior.command,
     ),
     ConstructionTool.intersectionPoint: ToolInfo(

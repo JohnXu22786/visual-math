@@ -42,6 +42,7 @@ class MathFormulaField extends StatefulWidget {
   final Color? fillColor;
   final ValueChanged<bool> onModeChanged;
   final VoidCallback onActivate;
+  final VoidCallback? onActivationStarted;
 
   /// Called after the embedded editor reports losing focus.
   final VoidCallback? onNativeBlur;
@@ -61,6 +62,7 @@ class MathFormulaField extends StatefulWidget {
     required this.mathematical,
     required this.onModeChanged,
     required this.onActivate,
+    this.onActivationStarted,
     this.onNativeBlur,
     this.onNativeInputSettled,
     this.onSourceEdited,
@@ -115,6 +117,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
   int? _resumingOpenToken;
   bool _ready = false;
   bool _initializing = false;
+  int _activationGeneration = 0;
+  bool _editorDismissed = false;
   bool _sourceReady = false;
   (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
@@ -1363,18 +1367,42 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
   }
 
+  bool _reparenting = false;
+
+  @override
+  void deactivate() {
+    _reparenting = true;
+    super.deactivate();
+  }
+
+  // Keep the existing editor API without treating a GlobalKey reparent
+  // during rotation as a user request to open this editor.
   @override
   Future<void> activate() async {
     super.activate();
+    if (_reparenting) {
+      _reparenting = false;
+      return;
+    }
+    await activateInput();
+  }
+
+  Future<void> activateInput() async {
     await _activateInput();
   }
 
   Future<void> _activateInput({bool Function()? isCurrent}) async {
     final generation = _webGeneration;
+    final activation = ++_activationGeneration;
+    _editorDismissed = false;
+    widget.onActivationStarted?.call();
     _resumeOpenInput();
     _sourceFocus.unfocus();
     await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-    if (!mounted || generation != _webGeneration || isCurrent?.call() == false)
+    if (!mounted ||
+        generation != _webGeneration ||
+        activation != _activationGeneration ||
+        isCurrent?.call() == false)
       return;
     widget.onActivate();
     await _enqueue(() async {
@@ -1384,10 +1412,19 @@ class MathFormulaFieldState extends State<MathFormulaField>
     });
   }
 
-  Future<void> dismiss({bool Function()? isCurrent}) => _enqueue(() async {
-    if (_ready && isCurrent?.call() != false)
-      await _evaluateQueuedJavascript(source: 'window.stroomMath.blur()');
-  });
+  void invalidatePendingActivation() {
+    // A native activation can still be queued when the custom keyboard closes.
+    _activationGeneration++;
+    _editorDismissed = true;
+  }
+
+  Future<void> dismiss({bool Function()? isCurrent}) {
+    return _enqueue(() async {
+      if (_ready && isCurrent?.call() != false) {
+        await _evaluateQueuedJavascript(source: 'window.stroomMath.blur()');
+      }
+    });
+  }
 
   Future<void> _toggle() async {
     // Open can retire a row's bridge reply before the row is unmounted.
@@ -1398,7 +1435,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
       await flush();
       if (!isCurrentEditor()) return;
       widget.onModeChanged(true);
-      await activate();
+      await activateInput();
       return;
     }
     final blur = blurAndFlush();
@@ -1495,7 +1532,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                             _failure != null
                         ? GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap: activate,
+                            onTap: activateInput,
                             child: _failure == null
                                 ? LayoutBuilder(
                                     builder: (context, constraints) =>
@@ -1563,103 +1600,116 @@ class MathFormulaFieldState extends State<MathFormulaField>
                           )
                         : Stack(
                             children: [
-                              InAppWebView(
-                                initialFile: 'packages/visual_math/assets/vendor/mathlive/editor.html',
-                                initialSettings: InAppWebViewSettings(
-                                  javaScriptEnabled: true,
-                                  // The editor uses bundled assets. Android
-                                  // requires INTERNET permission to unblock
-                                  // network loads during WebView creation.
-                                  blockNetworkLoads: true,
-                                  transparentBackground: true,
-                                  disableContextMenu: false,
-                                  supportZoom: false,
-                                ),
-                                onWebViewCreated: (controller) {
-                                  if (!mounted ||
-                                      generation != _webGeneration ||
-                                      _failure != null)
-                                    return;
-                                  _web = controller;
-                                  controller.addJavaScriptHandler(
-                                    handlerName: 'StroomMathEditor',
-                                    callback: (args) {
-                                      if (!mounted ||
-                                          generation != _webGeneration ||
-                                          args.isEmpty ||
-                                          args[0] is! Map)
-                                        return null;
-                                      final message = Map<String, dynamic>.from(
-                                        args[0] as Map,
-                                      );
-                                      acceptSnapshot(message);
-                                      if (message['type'] == 'ready') {
-                                        unawaited(_markReady(generation));
-                                      }
-                                      if (message['revision'] == _revision &&
-                                          message['type'] ==
-                                              'native-input-settled' &&
-                                          !hasPendingNativeInput) {
-                                        if (_openInputPauses.isNotEmpty &&
-                                            message['openPaused'] == true &&
-                                            message['openPauseToken'] ==
-                                                _openPauseToken) {
-                                          _openPauseConfirmed = true;
-                                          final known = _nativeInputVersion;
-                                          if (known != null &&
-                                              known.draft ==
-                                                  (generation, _revision) &&
-                                              known.version ==
-                                                  message['inputVersion']) {
+                              Listener(
+                                // A Flutter pointer-down marks a fresh user
+                                // activation before the WebView reports focus.
+                                // Bridge messages that arrive after a dismiss
+                                // can then be rejected without blocking a new
+                                // tap from reopening the editor.
+                                onPointerDown: (_) {
+                                  _editorDismissed = false;
+                                  widget.onActivationStarted?.call();
+                                },
+                                child: InAppWebView(
+                                  initialFile: 'packages/visual_math/assets/vendor/mathlive/editor.html',
+                                  initialSettings: InAppWebViewSettings(
+                                    javaScriptEnabled: true,
+                                    // The editor uses bundled assets. Android
+                                    // requires INTERNET permission to unblock
+                                    // network loads during WebView creation.
+                                    blockNetworkLoads: true,
+                                    transparentBackground: true,
+                                    disableContextMenu: false,
+                                    supportZoom: false,
+                                  ),
+                                  onWebViewCreated: (controller) {
+                                    if (!mounted ||
+                                        generation != _webGeneration ||
+                                        _failure != null)
+                                      return;
+                                    _web = controller;
+                                    controller.addJavaScriptHandler(
+                                      handlerName: 'StroomMathEditor',
+                                      callback: (args) {
+                                        if (!mounted ||
+                                            generation != _webGeneration ||
+                                            args.isEmpty ||
+                                            args[0] is! Map)
+                                          return null;
+                                        final message =
+                                            Map<String, dynamic>.from(
+                                              args[0] as Map,
+                                            );
+                                        acceptSnapshot(message);
+                                        if (message['type'] == 'ready') {
+                                          unawaited(_markReady(generation));
+                                        }
+                                        if (message['revision'] == _revision &&
+                                            message['type'] ==
+                                                'native-input-settled' &&
+                                            !hasPendingNativeInput) {
+                                          if (_openInputPauses.isNotEmpty &&
+                                              message['openPaused'] == true &&
+                                              message['openPauseToken'] ==
+                                                  _openPauseToken) {
+                                            _openPauseConfirmed = true;
+                                            final known = _nativeInputVersion;
+                                            if (known != null &&
+                                                known.draft ==
+                                                    (generation, _revision) &&
+                                                known.version ==
+                                                    message['inputVersion']) {
+                                              _pausedPendingDraft = (
+                                                identity: (
+                                                  generation,
+                                                  _revision,
+                                                  _openPauseToken,
+                                                ),
+                                                settled: true,
+                                              );
+                                            }
+                                          }
+                                          if (_hasCurrentPausedPendingDraft) {
                                             _pausedPendingDraft = (
-                                              identity: (
-                                                generation,
-                                                _revision,
-                                                _openPauseToken,
-                                              ),
+                                              identity:
+                                                  _pausedPendingDraft!.identity,
                                               settled: true,
                                             );
                                           }
+                                          widget.onNativeInputSettled?.call();
                                         }
-                                        if (_hasCurrentPausedPendingDraft) {
-                                          _pausedPendingDraft = (
-                                            identity:
-                                                _pausedPendingDraft!.identity,
-                                            settled: true,
-                                          );
+                                        if (message['revision'] == _revision &&
+                                            (message['type'] == 'focus' ||
+                                                message['type'] == 'tap') &&
+                                            widget.mathematical &&
+                                            !_editorDismissed &&
+                                            !inputPausedForOpen) {
+                                          widget.onActivate();
                                         }
-                                        widget.onNativeInputSettled?.call();
-                                      }
-                                      if (message['revision'] == _revision &&
-                                          (message['type'] == 'focus' ||
-                                              message['type'] == 'tap') &&
-                                          widget.mathematical &&
-                                          !inputPausedForOpen) {
-                                        widget.onActivate();
-                                      }
-                                      final sequence = message['sequence'];
-                                      if (message['revision'] == _revision &&
-                                          message['type'] == 'blur' &&
-                                          !inputPausedForOpen &&
-                                          (sequence is! int ||
-                                              sequence >= _sequence)) {
-                                        widget.onNativeBlur?.call();
-                                      }
-                                      if (message['revision'] == _revision &&
-                                          message['type'] == 'submit')
-                                        widget.onSubmitted();
-                                      return null;
-                                    },
-                                  );
-                                },
-                                onLoadStop: (_, _) {},
-                                onReceivedError: (_, request, error) {
-                                  if (request.isForMainFrame == true &&
-                                      mounted &&
-                                      generation == _webGeneration) {
-                                    _markFailed(generation);
-                                  }
-                                },
+                                        final sequence = message['sequence'];
+                                        if (message['revision'] == _revision &&
+                                            message['type'] == 'blur' &&
+                                            !inputPausedForOpen &&
+                                            (sequence is! int ||
+                                                sequence >= _sequence)) {
+                                          widget.onNativeBlur?.call();
+                                        }
+                                        if (message['revision'] == _revision &&
+                                            message['type'] == 'submit')
+                                          widget.onSubmitted();
+                                        return null;
+                                      },
+                                    );
+                                  },
+                                  onLoadStop: (_, _) {},
+                                  onReceivedError: (_, request, error) {
+                                    if (request.isForMainFrame == true &&
+                                        mounted &&
+                                        generation == _webGeneration) {
+                                      _markFailed(generation);
+                                    }
+                                  },
+                                ),
                               ),
                               if (_sourceImportUnconfirmed)
                                 const Positioned.fill(child: AbsorbPointer()),

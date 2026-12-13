@@ -143,6 +143,36 @@ void main() {
     expect(focusedNode.hasFocus, isFalse);
   });
 
+  for (final (object, panel) in const [
+    (_solid, 'solid-style-controls'),
+    (Object3D.point(Point3D.origin), 'point-drag-mode'),
+  ]) {
+    testWidgets('short canvas keeps zoom clear of $panel', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(width: 320, height: 160, child: MathCanvas3D()),
+          ),
+        ),
+      );
+      final canvas = find.byType(MathCanvas3D);
+      final state = tester.state<MathCanvas3DState>(canvas);
+      state.setObjects([object]);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('放大'), findsOneWidget);
+      await tester.tapAt(tester.getCenter(canvas));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey(panel)), findsOneWidget);
+      expect(find.byTooltip('放大'), findsNothing);
+      final distance = state.camera.distance;
+      await tester.tap(find.byTooltip('3D 视图设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('放大'));
+      await tester.pumpAndSettle();
+      expect(state.camera.distance, lessThan(distance));
+    });
+  }
+
   testWidgets('solid style edits color, width, and edge visibility', (
     tester,
   ) async {
