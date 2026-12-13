@@ -1,0 +1,99 @@
+name: SDK runtime smoke
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web browser runtime (network disabled)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Resolve package and consumer dependencies
+        run: |
+          flutter pub get
+          cd examples/sdk_consumer
+          flutter pub get
+      - name: Exercise browser rendering and host interactions offline
+        working-directory: examples/sdk_consumer
+        run: |
+          export CHROME_EXECUTABLE="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
+            FLUTTER_ROOT="$FLUTTER_ROOT" CHROME_EXECUTABLE="$CHROME_EXECUTABLE" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            unshare --net -- bash -c '
+              ip link set lo up
+              exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && flutter test --platform chrome test/sdk_runtime_web_test.dart --reporter expanded"
+            '
+
+  linux:
+    name: Linux desktop integration (network disabled)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Install Linux runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev xvfb iproute2
+      - name: Generate Linux host and resolve dependencies
+        working-directory: examples/sdk_consumer
+        run: |
+          flutter create --platforms=linux .
+          flutter pub get
+      - name: Exercise Linux host updates and gestures offline
+        working-directory: examples/sdk_consumer
+        run: |
+          sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
+            FLUTTER_ROOT="$FLUTTER_ROOT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            unshare --net -- bash -c '
+              ip link set lo up
+              exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a flutter test integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
+            '
+
+  android:
+    name: Android emulator integration (airplane mode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+          pub-cache: true
+      - name: Generate Android host and resolve dependencies
+        working-directory: examples/sdk_consumer
+        run: |
+          flutter create --platforms=android .
+          flutter pub get
+      - name: Run offline host integration test on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -no-snapshot-save
+          script: |
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "1"
+            cd examples/sdk_consumer && flutter test integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded

@@ -2,20 +2,28 @@
 
 Brand asset variants and their usage are documented in [docs/brand-assets.md](docs/brand-assets.md).
 
-`visual_math` is a Flutter package for interactive 2D graphing and 3D geometry.
+`visual_math` `0.3.0-rc.1` is an unpublished release candidate for interactive
+2D graphing and 3D geometry.
 It includes expression models and parsing, formula editing, parameter controls,
 a math keyboard, and reusable 2D and 3D canvases. The package's main screen is
 `MathDrawingPage`.
 
 Source: <https://github.com/JohnXu22786/visual-math>.
 
+See the [current v0.3 contract](docs/roadmap/v0.3.md) for the exported surface
+and its ownership boundaries. The older [contract snapshot](docs/roadmap/v0.3-sdk-contract.md)
+is tied to its recorded commit.
+
 ## Install
 
-Add the package to your app's `pubspec.yaml`:
+This release candidate has not been published. To try
+the checkout from a neighboring directory, add it to your app's
+`pubspec.yaml`:
 
 ```yaml
 dependencies:
-  visual_math: ^0.2.3
+  visual_math:
+    path: ../visual-math
 ```
 
 Then resolve dependencies with `flutter pub get`. Import the public library:
@@ -84,6 +92,73 @@ MathCanvas(
   onError: (message) => debugPrint(message),
 )
 ```
+
+The canvases do not include an editor, formula list, or workspace navigation.
+Use `MathDrawingPage` for the complete workspace. For a focused 3D canvas:
+
+```dart
+MathCanvas3D(
+  initialObjects: const [Object3D.point(Point3D(1, 2, 3), label: 'P')],
+  initialCamera: const Camera3D(distance: 12),
+)
+```
+
+For programmatic 2D updates, retain a controller in host state. One controller
+can be bound to one canvas at a time and can hold an expression before mount.
+Operations return `MathCanvasResult<void>`; inspect the result rather than
+assuming a request was accepted. In the owning `State` class:
+
+```dart
+late final graphController = MathCanvasController();
+
+@override
+Widget build(BuildContext context) => MathCanvas(controller: graphController);
+
+Future<void> plot() async {
+  final result = await graphController.setExpression('sin(x)');
+  if (!result.isSuccess) debugPrint(result.error!.message);
+}
+
+@override
+void dispose() {
+  graphController.dispose();
+  super.dispose();
+}
+```
+
+For 3D use `MathCanvas3DController` with `MathCanvas3D(controller: controller)`
+and `await controller.setObjects(objects)`. Canvas controllers are host-owned
+and must be disposed by the host. Pre-mount updates are retained; operations
+that cannot be applied return typed failures. Legacy `GlobalKey` access to
+canvas State methods remains available only while the widget is mounted.
+
+### Controller lifecycle and notifications
+
+Create controllers in host state, bind each canvas controller to one live
+canvas, and dispose it from the host that created it. A canvas detaches its
+controller when removed or replaced. Controller operations expose typed
+`MathCanvasResult` failures (including not-ready, already-attached, disposed,
+invalid-input, and render-failure categories); after disposal, host operations
+are rejected. `lastChange` exposes the latest notification; `lastError` exposes
+the latest error published through `reportError`. Check each operation's
+returned
+`MathCanvasResult` for its outcome, including errors returned while detached.
+Listeners receive immutable changes tagged as initialization, host, or user
+initiated. State methods reached through a `GlobalKey` have no pre-mount or
+post-unmount contract.
+
+For 2D initialization with a valid expression, `onCoordinateUpdate` precedes
+`onReady`; an invalid initial expression reports `onError` before `onReady`.
+For 3D, `onReady` reports initialization, not an initial scene change. On a
+subsequent scene change, `onSceneChanged` runs before `onSceneUpdated` when a
+snapshot is available. `onReady` runs after the canvas has initialized and can
+accept updates. For the full workspace, `MathDrawingController.onPlotted` is
+called after a successful plot;
+`onError` reports a failed formula parse or plot. The package owns the page's
+editor resources and internal keys; the host owns a supplied
+`MathDrawingController`, but it has no `dispose` method. Its `snapshot` is null
+until attachment, commands are no-ops before attachment, and a pre-attachment
+`restore` is queued for attachment. The page detaches it on removal.
 
 The library also exports `MathCanvas3D`, `MathFormulaField`, `MathKeyboard`,
 `MathParameterControls`, `Math3DToolbar`, `MathNumericKeyboard`,
@@ -312,6 +387,13 @@ check `currentState` because key operations are available only while mounted.
 Do not read or dispose private controllers owned by package widgets. Attach one
 `MathDrawingController` to only one live `MathDrawingPage` at a time.
 
+Applications importing `package:visual_math/dart_math.dart` can migrate to
+`package:visual_math/visual_math.dart`; both currently export the same public
+library. No symbol rename is needed. `GlobalKey` remains supported for canvas
+State methods while mounted. For new integrations, the optional canvas
+controllers provide queued host updates and typed results; for a complete
+workspace, `MathDrawingController` provides page-level commands and snapshots.
+
 The focused widgets are composable pieces. For example, `MathKeyboard` and
 `Math3DToolbar` need the host to connect their callbacks to the active editor or
 canvas. `MathNumericKeyboard` is the smaller numeric-entry panel; its host
@@ -388,14 +470,17 @@ requirements described below; it is not the canvas used by
 
 For the v0.3 validation snapshot and current limitations, see the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
 
-The example's release builds passed CI in PR #301 on Linux x64 (fallback), Web, Android APK, Windows
-x64, macOS x64 and ARM64, and unsigned iOS ARM64. These are build results; they
-do not claim identical runtime behavior on each target.
+Historical build and runtime evidence is dated and tied to its recorded commit
+in the [platform validation record](docs/roadmap/v0.3-platform-validation.md).
+It is not evidence for the current release-candidate checkout; current evidence
+will be recorded separately.
 
-| Target | Formula editor in `MathDrawingPage` | Main 2D and 3D canvases |
-| --- | --- | --- |
-| Android, iOS, macOS, Windows | MathLive editor in the platform WebView | Pure-Flutter canvases |
-| Linux, Web, Fuchsia | Built-in formula preview and source editing fallback; no embedded MathLive editor | Pure-Flutter canvases |
+| Target | `MathCanvas` and `MathCanvas3D` | Formula editor | Separate `MathCanvasWebView` |
+| --- | --- | --- | --- |
+| Android, iOS, macOS, Windows | Flutter rendering; no WebView or network dependency | `MathLive` in the platform WebView when enabled and available; the source/preview fallback remains selectable | Uses the host WebView and fetches JSXGraph assets from jsDelivr |
+| Linux | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Depends on a working `flutter_inappwebview` platform implementation and network access to jsDelivr |
+| Web | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Uses an iframe and fetches JSXGraph assets from jsDelivr |
+| Fuchsia | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Not covered by this package's runtime validation; plugin support must be checked in the host |
 
 `MathFormulaField.supported` reports whether the runtime platform supports the
 embedded MathLive editor; it does not guarantee that a specific page is using
