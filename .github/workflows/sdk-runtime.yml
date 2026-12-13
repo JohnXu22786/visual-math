@@ -93,9 +93,9 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -no-snapshot-save
+          emulator-boot-timeout: 900
           script: |
             adb shell cmd connectivity airplane-mode enable
             adb shell svc wifi disable
-            adb shell svc data disable
             test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "1"
             cd examples/sdk_consumer && flutter test --no-pub integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded
