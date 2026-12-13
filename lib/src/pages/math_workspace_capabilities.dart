@@ -20,7 +20,7 @@ class MathWorkspaceCapabilities {
   /// Whether formula source editing and preview are available as fallback.
   final bool sourceEditorFallback;
 
-  /// The separately exported JSXGraph WebView canvas fetches assets online.
+  /// Whether the separate canvas needs external assets. JSXGraph is bundled.
   final bool mathCanvasWebViewRequiresNetwork;
 
   /// The package's primary Flutter 2D and 3D canvases render offline.
@@ -40,7 +40,7 @@ class MathWorkspaceCapabilities {
         _mathLivePlatforms.contains(defaultTargetPlatform) ||
         (defaultTargetPlatform == TargetPlatform.linux && hasLinuxWebKit),
     sourceEditorFallback: true,
-    mathCanvasWebViewRequiresNetwork: true,
+    mathCanvasWebViewRequiresNetwork: false,
     flutterCanvasesRequireNetwork: false,
   );
 }

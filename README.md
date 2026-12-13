@@ -460,9 +460,8 @@ compatibility change and document the replacement and migration in the
 changelog. The package is currently pre-1.0, so check release notes when
 upgrading for API changes.
 
-`MathCanvasWebView` is a separate JSXGraph-backed canvas with network
-requirements described below; it is not the canvas used by
-`MathDrawingPage`.
+`MathCanvasWebView` is an optional canvas with bundled JSXGraph.
+`MathDrawingPage` uses the Flutter canvases independently of this widget.
 
 ## Platform behavior
 
@@ -476,26 +475,22 @@ physical devices were tested.
 
 | Target | `MathCanvas` and `MathCanvas3D` | Formula editor | Separate `MathCanvasWebView` |
 | --- | --- | --- | --- |
-| Android, iOS, macOS, Windows | Flutter rendering; no WebView or network dependency | `MathLive` in the platform WebView when enabled and available; the source/preview fallback remains selectable | Uses the host WebView and fetches JSXGraph assets from jsDelivr |
-| Linux | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Depends on a working `flutter_inappwebview` platform implementation and network access to jsDelivr |
-| Web | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Uses an iframe and fetches JSXGraph assets from jsDelivr |
-| Fuchsia | Flutter rendering; no WebView or network dependency | Source editing and preview; `MathFormulaField.supported` is false | Not covered by this package's runtime validation; plugin support must be checked in the host |
+| Android, iOS, macOS, Windows | Offline Flutter rendering | MathLive in the host WebView | Bundled JSXGraph in the host WebView |
+| Linux | Offline Flutter rendering | MathLive with WebKitGTK 4.1, otherwise source and preview | Bundled JSXGraph with WebKitGTK 4.1, otherwise unavailable |
+| Web | Offline Flutter rendering | MathLive in a same-origin iframe | Bundled JSXGraph in a separate iframe |
+| Fuchsia | Flutter rendering (unverified) | Source and preview | Unavailable |
 
-`MathFormulaField.supported` reports whether the runtime platform supports the
-embedded MathLive editor; it does not guarantee that a specific page is using
-it. `initialShowWebView: false` selects the fallback even on a supported
-platform. Linux, Web, and Fuchsia use `flutter_math_fork` for formula preview
-and source input. That fallback does not provide MathLive's structured editing
-interaction. The 2D `MathCanvas` and the 3D canvas are Flutter widgets and do
-not depend on WebView.
+`MathWorkspaceCapabilities.current.mathLiveEditor` and
+`MathFormulaField.supported` report platform support. A specific editor can
+still fall back to source input and `flutter_math_fork` preview if loading
+fails. Set `initialShowWebView: false` on `MathDrawingPage` to select that
+mode explicitly. It lacks MathLive's structured editing interactions.
 
-Hosts can query `MathWorkspaceCapabilities.current` for the current runtime's
-MathLive support, source editor fallback, and the network requirement of the
-separate JSXGraph WebView canvas. The primary Flutter canvases remain offline.
-This capability object describes the current Flutter runtime; it is not a
-statement that a host build succeeded or that editor interactions are identical
-across targets. Android, iOS, macOS, and Windows use the embedded MathLive
-editor when enabled. Web, Linux, and Fuchsia use source editing and preview instead.
+Both `flutterCanvasesRequireNetwork` and `mathCanvasWebViewRequiresNetwork`
+are false. These flags describe external network requirements, not runtime
+availability. When the separate canvas is unavailable, handle its `onError`
+callback or use `MathCanvas`.
+
 `MathWorkspaceOptions.persistence` controls whether input preferences are
 stored and accepts a stable namespace for independently embedded workspaces;
 the empty namespace preserves the historical keys. Set `enabled: false` for
@@ -505,7 +500,8 @@ preserving editor selection behavior; when omitted, the workspace uses
 Flutter's platform clipboard as before. Error presentation is
 host-controlled through `MathWorkspacePresentation.errorBuilder`.
 
-Native MathLive support is provided by `flutter_inappwebview`. Use Flutter's
+On Android, iOS, macOS and Windows, both embedded views use
+`flutter_inappwebview`. Use Flutter's
 normal platform plugin setup when building the host app. The
 `flutter_inappwebview` 6.1.5 documentation lists these platform prerequisites
 for that release; the package's `^6.1.5` constraint can resolve later
@@ -529,23 +525,26 @@ The exact build toolchain may require newer versions. See the
 [`flutter_inappwebview` setup guide](https://inappwebview.dev/docs/intro/) for
 current host-project setup details.
 
-## MathLive assets and network access
+On Linux, Flutter registers the package's GTK plugin. It loads
+`libwebkit2gtk-4.1.so.0` at runtime (on Ubuntu, install `libwebkit2gtk-4.1-0`).
+A missing library or an incompatible host using libsoup 2 disables these
+views. The Flutter canvases and source editor remain usable.
 
-The formula editor loads `editor.html`, JavaScript, styles, and fonts from the
-package's bundled `assets/vendor/mathlive/` directory. The font directory is
-resolved relative to that local editor page. Normal formula entry and preview
-do not fetch MathLive or its fonts from a CDN, so this editor can work offline
-after the Flutter app has installed its assets.
+## Offline assets and Web deployment
 
-The main `MathCanvas` does not make network requests. The separately exported
-`MathCanvasWebView` builds a JSXGraph page that fetches its JavaScript and CSS
-from `https://cdn.jsdelivr.net`. That widget has no bundled JSXGraph copy or
-offline fallback: the CDN must be reachable for its board to render. The
-generated page includes inline JavaScript and styles, and the package does not
-set a Content Security Policy. If the WebView configuration applies a CSP to
-that page, allow `https://cdn.jsdelivr.net` for scripts and styles and permit
-the page's inline script and style blocks. If network access is blocked, use
-`MathCanvas`, which renders with Flutter instead.
+The editor loads `editor.html`, JavaScript, styles and fonts from the bundled
+`assets/vendor/mathlive/` directory. The separate canvas includes JSXGraph
+JavaScript and CSS directly in its generated HTML. Neither needs a third-party
+CDN. Web hosts must still serve or cache the Flutter app and its assets.
+
+Serve the complete Web build under the app's configured base URL. For example,
+use `flutter build web --base-href /math/ --no-web-resources-cdn` for a
+`/math/` deployment with local Flutter renderer assets. Keep
+`assets/packages/visual_math/assets/vendor/mathlive/editor.html` and its
+siblings accessible on the same origin. Both views require iframe support.
+The optional JSXGraph iframe uses `srcdoc`, inline scripts and styles, and
+JavaScript evaluation. If your Content Security Policy blocks these, use
+the Flutter canvases without relaxing your policy.
 
 ## Standalone example
 
@@ -559,7 +558,7 @@ flutter run -d chrome
 ```
 
 The example uses the package through the local `path: ..` dependency and opens
-`MathDrawingPage`. On Web, its formula editor uses the built-in fallback.
+`MathDrawingPage`. On Web, the default editor uses bundled MathLive.
 
 ## License and attribution
 
