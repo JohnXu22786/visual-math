@@ -20,6 +20,7 @@ class LinuxWebKitRuntime extends ChangeNotifier {
   LinuxWebKitPreference get preference => LinuxWebKitPreference.automatic;
   LinuxWebKitStatus get status => LinuxWebKitStatus.unsupportedPlatform;
   bool get preferenceLoaded => true;
+  bool get capabilityAvailable => false;
   bool get canUseEmbedded => false;
   Future<void> setPreference(LinuxWebKitPreference _) async {}
   void refresh() {}

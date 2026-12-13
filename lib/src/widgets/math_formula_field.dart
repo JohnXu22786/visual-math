@@ -123,7 +123,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   VoidCallback? _focusOnReady;
   bool _editorDismissed = false;
   bool _sourceReady = false;
-  late bool _runtimeSupported;
+  late bool _runtimeAvailable;
   (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
   bool _applyingFallbackEdit = false;
@@ -156,7 +156,11 @@ class MathFormulaFieldState extends State<MathFormulaField>
   int get revision => _revision;
   int get nativeGeneration => _webGeneration;
   bool get _usesFallback =>
-      !widget.showWebView || !MathFormulaField.supported || _failure != null;
+      !widget.showWebView || !_nativeEditorAvailable || _failure != null;
+  bool get _nativeEditorAvailable =>
+      defaultTargetPlatform == TargetPlatform.linux
+      ? LinuxWebKitRuntime.instance.canUseEmbedded
+      : MathFormulaField.supported;
   bool get _sourceImportUnconfirmed =>
       _unconfirmedSourceImport == (_webGeneration, _revision);
   bool get ready =>
@@ -190,7 +194,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   @override
   void initState() {
     super.initState();
-    _runtimeSupported = MathFormulaField.supported;
+    _runtimeAvailable = _nativeEditorAvailable;
     LinuxWebKitRuntime.instance.addListener(_onLinuxRuntimeChanged);
     _lastSource = widget.controller.text;
     _lastSelection = widget.controller.selection;
@@ -200,15 +204,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
 
   void _onLinuxRuntimeChanged() {
     if (!mounted || defaultTargetPlatform != TargetPlatform.linux) return;
-    final supported = MathFormulaField.supported;
-    if (supported == _runtimeSupported) return;
-    _runtimeSupported = supported;
+    final available = _nativeEditorAvailable;
+    if (available == _runtimeAvailable) return;
+    _runtimeAvailable = available;
     setState(_resetEditor);
   }
 
   void _startLoadTimer() {
     _loadTimer?.cancel();
-    if (!widget.showWebView || !MathFormulaField.supported) return;
+    if (!widget.showWebView || !_nativeEditorAvailable) return;
     final generation = _webGeneration;
     _loadTimer = Timer(_initialLoadTimeout, () {
       if (generation == _webGeneration && (!_sourceReady || _initializing)) {
@@ -1617,7 +1621,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                     height: _formulaInputHeight,
                     child:
                         !widget.showWebView ||
-                            !MathFormulaField.supported ||
+                            !_nativeEditorAvailable ||
                             _failure != null
                         ? GestureDetector(
                             behavior: HitTestBehavior.opaque,

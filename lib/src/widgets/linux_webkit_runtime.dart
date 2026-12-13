@@ -38,6 +38,9 @@ class LinuxWebKitRuntime extends ChangeNotifier {
   LinuxWebKitPreference get preference => _preference;
   LinuxWebKitStatus get status => _failure ?? _status;
   bool get preferenceLoaded => _preferenceLoaded;
+  bool get capabilityAvailable =>
+      status == LinuxWebKitStatus.ready &&
+      (!_preferenceLoaded || _preference == LinuxWebKitPreference.automatic);
   bool get canUseEmbedded =>
       _preferenceLoaded &&
       _preference == LinuxWebKitPreference.automatic &&
