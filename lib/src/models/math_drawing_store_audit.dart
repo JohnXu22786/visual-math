@@ -138,8 +138,8 @@ class MathDrawingStoreAuditor {
             finding: result == null
                 ? null
                 : DrawingAuditFinding(
-                    'invalid_document',
-                    result,
+                    result[0],
+                    result[1],
                     DrawingAuditSeverity.warning,
                   ),
           ),
@@ -171,14 +171,25 @@ class MathDrawingStoreAuditor {
   }
 }
 
-String? _validateDocument(List<String> arguments) {
+List<String>? _validateDocument(List<String> arguments) {
   try {
     final document = MathDrawingDocument.decode(arguments[1]);
     if (document.name != arguments[0])
-      return 'The drawing name does not match its stored name.';
+      return [
+        'invalid_document',
+        'The drawing name does not match its stored name.',
+      ];
     document.validate();
     return null;
+  } on FormatException catch (error) {
+    if (error.message.startsWith('Unsupported .vm document version:')) {
+      return [
+        'unsupported_document_version',
+        'This drawing uses an unsupported version and was left unchanged.',
+      ];
+    }
+    return ['invalid_document', 'This drawing is malformed.'];
   } on Object {
-    return 'This drawing is malformed or uses an unsupported format.';
+    return ['invalid_document', 'This drawing is malformed.'];
   }
 }

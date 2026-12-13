@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
@@ -253,6 +254,62 @@ void main() {
       expect(await File('${store.path}/good.vm').readAsBytes(), valid);
       expect(await File('${store.path}/bad.vm').readAsBytes(), invalid);
       expect(store.listSync().map((entry) => entry.path).toSet(), before);
+    },
+  );
+
+  test(
+    'flags newer drawing versions without blocking valid documents',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final parent = await Directory.systemTemp.createTemp('vm-audit-version-');
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async => parent.path);
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        if (await parent.exists()) await parent.delete(recursive: true);
+      });
+      final store = Directory('${parent.path}/visual_math')..createSync();
+      final drawing = MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+      );
+      final valid = MathDrawingDocument(name: 'Current', drawing: drawing);
+      final newerJson = jsonDecode(valid.encode()) as Map<String, dynamic>;
+      newerJson['name'] = 'Newer';
+      newerJson['version'] = MathDrawingDocument.formatVersion + 1;
+      final newer = jsonEncode(newerJson);
+      await File('${store.path}/current.vm').writeAsString(valid.encode());
+      await File('${store.path}/newer.vm').writeAsString(newer);
+      await File('${store.path}/current.vm.name').writeAsString('Current');
+      await File('${store.path}/newer.vm.name').writeAsString('Newer');
+
+      final result = await const MathDrawingStoreAuditor().audit();
+
+      expect(result.documents.map((document) => document.name), [
+        'Current',
+        'Newer',
+      ]);
+      expect(result.documents.first.isValid, isTrue);
+      expect(result.documents.last.isValid, isFalse);
+      expect(
+        result.documents.last.finding?.code,
+        'unsupported_document_version',
+      );
+      expect(
+        MathDrawingDocument.decode(
+          await File('${store.path}/current.vm').readAsString(),
+        ).name,
+        'Current',
+      );
+      expect(await File('${store.path}/newer.vm').readAsString(), newer);
     },
   );
 }
