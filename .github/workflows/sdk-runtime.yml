@@ -34,7 +34,7 @@ jobs:
             unshare --net -- bash -c '
               ip link set lo up
               exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
-                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && flutter test --platform chrome test/sdk_runtime_web_test.dart --reporter expanded"
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && flutter test --no-pub --platform chrome test/sdk_runtime_web_test.dart --reporter expanded"
             '
 
   linux:
@@ -64,7 +64,7 @@ jobs:
             unshare --net -- bash -c '
               ip link set lo up
               exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
-                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a flutter test integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
+                bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a flutter test --no-pub integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
             '
 
   android:
@@ -96,4 +96,4 @@ jobs:
             adb shell svc wifi disable
             adb shell svc data disable
             test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "1"
-            cd examples/sdk_consumer && flutter test integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded
+            cd examples/sdk_consumer && flutter test --no-pub integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded
