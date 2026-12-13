@@ -1,18 +1,28 @@
 #include "include/visual_math/visual_math_plugin.h"
 
 #include <dlfcn.h>
+#include <elf.h>
 
 #include <atomic>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 namespace {
+std::atomic<bool> registered{false};
+std::mutex probe_mutex;
+int cached_status = -1;
 // Resolve the GTK 3 ABI at runtime. Neither headers nor a linker dependency
 // on WebKitGTK are needed by consumers that only use Flutter rendering.
 void* library = nullptr;
 template <typename T>
-bool bind_symbol(T& function, const char* name) {
-  function = reinterpret_cast<T>(dlsym(library, name));
+bool bind_symbol(void* handle, T& function, const char* name) {
+  function = reinterpret_cast<T>(dlsym(handle, name));
   return function != nullptr;
 }
 
@@ -29,21 +39,180 @@ void (*evaluate)(GtkWidget*, const char*, gssize, const char*, const char*,
                  GCancellable*, GAsyncReadyCallback, gpointer);
 GObject* (*finish)(GtkWidget*, GAsyncResult*, GError**);
 
-bool resolve_webkit() {
+struct WebKitFunctions {
+  GtkWidget* (*new_view)();
+  void (*load_html)(GtkWidget*, const char*, const char*);
+  void (*load_uri)(GtkWidget*, const char*);
+  void (*set_background)(GtkWidget*, const GdkRGBA*);
+  void (*ignore_decision)(void*);
+  void* (*get_manager)(GtkWidget*);
+  gboolean (*register_handler)(void*, const char*);
+  void* (*get_value)(void*);
+  char* (*to_string)(void*);
+  void (*evaluate)(GtkWidget*, const char*, gssize, const char*, const char*,
+                   GCancellable*, GAsyncReadyCallback, gpointer);
+  GObject* (*finish)(GtkWidget*, GAsyncResult*, GError**);
+};
+
+bool resolve_functions(void* handle, WebKitFunctions& functions) {
+  return bind_symbol(handle, functions.new_view, "webkit_web_view_new") &&
+         bind_symbol(handle, functions.load_html, "webkit_web_view_load_html") &&
+         bind_symbol(handle, functions.load_uri, "webkit_web_view_load_uri") &&
+         bind_symbol(handle, functions.set_background,
+                     "webkit_web_view_set_background_color") &&
+         bind_symbol(handle, functions.ignore_decision,
+                     "webkit_policy_decision_ignore") &&
+         bind_symbol(handle, functions.get_manager,
+                     "webkit_web_view_get_user_content_manager") &&
+         bind_symbol(handle, functions.register_handler,
+                     "webkit_user_content_manager_register_script_message_handler") &&
+         bind_symbol(handle, functions.get_value,
+                     "webkit_javascript_result_get_js_value") &&
+         bind_symbol(handle, functions.to_string, "jsc_value_to_string") &&
+         bind_symbol(handle, functions.evaluate,
+                     "webkit_web_view_evaluate_javascript") &&
+         bind_symbol(handle, functions.finish,
+                     "webkit_web_view_evaluate_javascript_finish");
+}
+
+enum WebKitStatus {
+  kWebKitReady = 0,
+  kWebKitHostUnavailable = 1,
+  kWebKitMissing = 2,
+  kWebKitIncompatibleAbi = 3,
+  kWebKitSoupConflict = 4,
+  kWebKitDependencyFailure = 5,
+};
+std::string find_webkit_library() {
+  std::vector<std::string> directories;
+  if (const char* search_path = std::getenv("LD_LIBRARY_PATH")) {
+    std::string paths(search_path);
+    size_t start = 0;
+    while (start <= paths.size()) {
+      const size_t end = paths.find(':', start);
+      const std::string directory = paths.substr(start, end - start);
+      directories.push_back(directory.empty() ? "." : directory);
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+  }
+  directories.insert(directories.end(), {"/lib", "/usr/lib", "/lib64",
+                                          "/usr/lib64", "/usr/local/lib"});
+#if defined(__x86_64__)
+  constexpr const char* multiarch = "x86_64-linux-gnu";
+#elif defined(__aarch64__)
+  constexpr const char* multiarch = "aarch64-linux-gnu";
+#elif defined(__i386__)
+  constexpr const char* multiarch = "i386-linux-gnu";
+#else
+  constexpr const char* multiarch = nullptr;
+#endif
+  if (multiarch) {
+    directories.push_back(std::string("/lib/") + multiarch);
+    directories.push_back(std::string("/usr/lib/") + multiarch);
+    directories.push_back(std::string("/usr/local/lib/") + multiarch);
+  }
+  constexpr const char* soname = "libwebkit2gtk-4.1.so.0";
+  for (const auto& directory : directories) {
+    const std::string path = directory + "/" + soname;
+    if (std::FILE* file = std::fopen(path.c_str(), "rb")) {
+      std::fclose(file);
+      return path;
+    }
+  }
+  return {};
+}
+
+bool compatible_elf(const std::string& path) {
+  std::FILE* file = std::fopen(path.c_str(), "rb");
+  if (!file) return true;
+  unsigned char identification[EI_NIDENT];
+  const bool read = std::fread(identification, 1, sizeof(identification), file) ==
+                    sizeof(identification);
+  std::fclose(file);
+  if (!read || std::memcmp(identification, ELFMAG, SELFMAG) != 0) return false;
+  if (identification[EI_CLASS] != (sizeof(void*) == 8 ? ELFCLASS64 : ELFCLASS32))
+    return false;
+#if defined(__x86_64__)
+  constexpr uint16_t machine = EM_X86_64;
+#elif defined(__aarch64__)
+  constexpr uint16_t machine = EM_AARCH64;
+#elif defined(__i386__)
+  constexpr uint16_t machine = EM_386;
+#else
+  constexpr uint16_t machine = EM_NONE;
+#endif
+  if (machine == EM_NONE) return true;
+  file = std::fopen(path.c_str(), "rb");
+  if (!file) return true;
+  uint16_t actual_machine = EM_NONE;
+  if (identification[EI_CLASS] == ELFCLASS64) {
+    Elf64_Ehdr header;
+    const bool ok = std::fread(&header, 1, sizeof(header), file) == sizeof(header);
+    if (ok) actual_machine = header.e_machine;
+  } else {
+    Elf32_Ehdr header;
+    const bool ok = std::fread(&header, 1, sizeof(header), file) == sizeof(header);
+    if (ok) actual_machine = header.e_machine;
+  }
+  std::fclose(file);
+  return actual_machine == machine;
+}
+
+int probe_webkit() {
+  if (!registered) return kWebKitHostUnavailable;
+  // WebKitGTK 4.1 pulls in libsoup 3, which aborts during dlopen if the
+  // application already linked libsoup 2 (for example via WebKitGTK 4.0).
+  if (dlsym(RTLD_DEFAULT, "soup_uri_new")) return kWebKitSoupConflict;
+  if (library) {
+    WebKitFunctions verification{};
+    return resolve_functions(library, verification) ? kWebKitReady
+                                                    : kWebKitIncompatibleAbi;
+  }
+  dlerror();
   library = dlopen("libwebkit2gtk-4.1.so.0", RTLD_NOW | RTLD_LOCAL);
-  return library && bind_symbol(new_view, "webkit_web_view_new") &&
-         bind_symbol(load_html, "webkit_web_view_load_html") &&
-         bind_symbol(load_uri, "webkit_web_view_load_uri") &&
-         bind_symbol(set_background, "webkit_web_view_set_background_color") &&
-         bind_symbol(ignore_decision, "webkit_policy_decision_ignore") &&
-         bind_symbol(get_manager, "webkit_web_view_get_user_content_manager") &&
-         bind_symbol(
-             register_handler,
-             "webkit_user_content_manager_register_script_message_handler") &&
-         bind_symbol(get_value, "webkit_javascript_result_get_js_value") &&
-         bind_symbol(to_string, "jsc_value_to_string") &&
-         bind_symbol(evaluate, "webkit_web_view_evaluate_javascript") &&
-         bind_symbol(finish, "webkit_web_view_evaluate_javascript_finish");
+  if (!library) {
+    const char* error = dlerror();
+    constexpr const char* main_soname = "libwebkit2gtk-4.1.so.0";
+    if (error) {
+      const std::string loader_error(error);
+      const auto separator = loader_error.find(':');
+      if (separator != std::string::npos) {
+        const auto object = loader_error.substr(0, separator);
+        const auto slash = object.find_last_of('/');
+        const auto basename = slash == std::string::npos
+                                  ? object
+                                  : object.substr(slash + 1);
+        if (basename != main_soname) return kWebKitDependencyFailure;
+      }
+    }
+    // Inspect the main soname independently of dlerror wording and locale.
+    // A present library with an incompatible ELF header is different from a
+    // missing soname; remaining loader failures indicate a dependency issue.
+    const auto path = find_webkit_library();
+    if (path.empty()) return kWebKitMissing;
+    if (!compatible_elf(path)) return kWebKitIncompatibleAbi;
+    return kWebKitDependencyFailure;
+  }
+  WebKitFunctions functions{};
+  const bool complete = resolve_functions(library, functions);
+  if (!complete) {
+    dlclose(library);
+    library = nullptr;
+    return kWebKitIncompatibleAbi;
+  }
+  new_view = functions.new_view;
+  load_html = functions.load_html;
+  load_uri = functions.load_uri;
+  set_background = functions.set_background;
+  ignore_decision = functions.ignore_decision;
+  get_manager = functions.get_manager;
+  register_handler = functions.register_handler;
+  get_value = functions.get_value;
+  to_string = functions.to_string;
+  evaluate = functions.evaluate;
+  finish = functions.finish;
+  return kWebKitReady;
 }
 
 struct Page {
@@ -267,16 +436,22 @@ void on_restart(FlEngine*, FlMethodChannel* channel) {
   auto* host = static_cast<Host*>(g_object_get_data(G_OBJECT(channel), "host"));
   host->pages.clear();
 }
-
-std::atomic<bool> registered{false};
 }  // namespace
 
 extern "C" G_MODULE_EXPORT bool visual_math_webkit_available() {
-  // WebKitGTK 4.1 pulls in libsoup 3, which aborts during dlopen if the
-  // application already linked libsoup 2 (for example via WebKitGTK 4.0).
-  if (!registered || dlsym(RTLD_DEFAULT, "soup_uri_new")) return false;
-  static const bool has_webkit = resolve_webkit();
-  return has_webkit;
+  return visual_math_webkit_status() == kWebKitReady;
+}
+
+extern "C" G_MODULE_EXPORT int visual_math_webkit_status() {
+  std::lock_guard<std::mutex> lock(probe_mutex);
+  if (cached_status < 0) cached_status = probe_webkit();
+  return cached_status;
+}
+
+extern "C" G_MODULE_EXPORT int visual_math_webkit_refresh() {
+  std::lock_guard<std::mutex> lock(probe_mutex);
+  cached_status = probe_webkit();
+  return cached_status;
 }
 
 void visual_math_plugin_register_with_registrar(FlPluginRegistrar* registrar) {

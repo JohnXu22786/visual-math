@@ -11,6 +11,8 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import '../pages/math_workspace_capabilities.dart';
 import 'math_editor_host.dart'
     if (dart.library.js_interop) 'math_editor_host_web.dart';
+import 'linux_webkit_runtime_stub.dart'
+    if (dart.library.io) 'linux_webkit_runtime.dart';
 import 'math_ui_tokens.dart';
 
 class _RetiredNativeReply implements Exception {
@@ -121,6 +123,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   VoidCallback? _focusOnReady;
   bool _editorDismissed = false;
   bool _sourceReady = false;
+  late bool _runtimeSupported;
   (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
   bool _applyingFallbackEdit = false;
@@ -187,10 +190,20 @@ class MathFormulaFieldState extends State<MathFormulaField>
   @override
   void initState() {
     super.initState();
+    _runtimeSupported = MathFormulaField.supported;
+    LinuxWebKitRuntime.instance.addListener(_onLinuxRuntimeChanged);
     _lastSource = widget.controller.text;
     _lastSelection = widget.controller.selection;
     widget.controller.addListener(_sourceChanged);
     if (!kIsWeb) _startLoadTimer();
+  }
+
+  void _onLinuxRuntimeChanged() {
+    if (!mounted || defaultTargetPlatform != TargetPlatform.linux) return;
+    final supported = MathFormulaField.supported;
+    if (supported == _runtimeSupported) return;
+    _runtimeSupported = supported;
+    setState(_resetEditor);
   }
 
   void _startLoadTimer() {
@@ -1504,6 +1517,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _retireQueuedNativeReply();
     _notifyOpenInputResumed();
     widget.controller.removeListener(_sourceChanged);
+    LinuxWebKitRuntime.instance.removeListener(_onLinuxRuntimeChanged);
     _sourceFocus.dispose();
     super.dispose();
   }

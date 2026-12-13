@@ -1,12 +1,63 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:visual_math/src/widgets/linux_webkit_support_stub.dart'
-    if (dart.library.io) 'package:visual_math/src/widgets/linux_webkit_support.dart';
+import 'package:visual_math/src/widgets/linux_webkit_runtime_stub.dart'
+    if (dart.library.io) 'package:visual_math/src/widgets/linux_webkit_runtime.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  group('Linux WebKit runtime manager', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      debugLinuxWebKit = true;
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.automatic,
+      );
+      LinuxWebKitRuntime.instance.refresh();
+    });
+
+    tearDown(() async {
+      debugLinuxWebKit = null;
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.automatic,
+      );
+      LinuxWebKitRuntime.instance.refresh();
+    });
+
+    test(
+      'basic preference disables the embedded engine and persists',
+      () async {
+        final runtime = LinuxWebKitRuntime.instance;
+        expect(runtime.canUseEmbedded, isTrue);
+
+        await runtime.setPreference(LinuxWebKitPreference.basic);
+
+        expect(runtime.preference, LinuxWebKitPreference.basic);
+        expect(runtime.canUseEmbedded, isFalse);
+        expect(
+          (await SharedPreferences.getInstance()).getString(
+            'linux.webview.preference',
+          ),
+          'basic',
+        );
+      },
+    );
+
+    test('runtime failure disables use until a successful recheck', () {
+      final runtime = LinuxWebKitRuntime.instance;
+
+      runtime.reportRuntimeFailure();
+
+      expect(runtime.status, LinuxWebKitStatus.runtimeFailure);
+      expect(runtime.canUseEmbedded, isFalse);
+      runtime.refresh();
+      expect(runtime.status, LinuxWebKitStatus.ready);
+      expect(runtime.canUseEmbedded, isTrue);
+    });
+  }, skip: kIsWeb);
+
   for (final platform in [TargetPlatform.linux, TargetPlatform.fuchsia]) {
     testWidgets('$platform without a host reports unavailable once', (
       tester,
@@ -51,6 +102,7 @@ void main() {
 
     setUp(() {
       debugLinuxWebKit = true;
+      LinuxWebKitRuntime.instance.refresh();
       messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       calls.clear();
@@ -83,6 +135,36 @@ void main() {
       await tester.pumpWidget(host(0));
       expect(calls.last.method, 'bounds');
       expect(calls.where((call) => call.method == 'create'), hasLength(1));
+    }, variant: linux);
+
+    testWidgets('runtime mode changes retire and recreate the canvas', (
+      tester,
+    ) async {
+      await tester.pumpWidget(MaterialApp(home: MathCanvasWebView()));
+      await tester.pump();
+      expect(calls.where((call) => call.method == 'create'), hasLength(1));
+
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.basic,
+      );
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.automatic,
+      );
+      await tester.pump();
+      expect(calls.where((call) => call.method == 'create'), hasLength(2));
+
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.basic,
+      );
+      await tester.pump();
+      expect(find.text('独立画布不可用，请安装 WebKitGTK 4.1'), findsOneWidget);
+      expect(calls.where((call) => call.method == 'dispose'), hasLength(2));
+
+      await LinuxWebKitRuntime.instance.setPreference(
+        LinuxWebKitPreference.automatic,
+      );
+      await tester.pump();
+      expect(calls.where((call) => call.method == 'create'), hasLength(3));
     }, variant: linux);
 
     testWidgets('syntax warning temporarily hides the native editor', (
