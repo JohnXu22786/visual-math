@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0-rc.1 (unpublished release candidate)
+## [Unreleased]
 
 - Add optional host-owned `MathCanvasController` and `MathCanvas3DController` APIs for queued updates, immutable state reads, typed results, and change notifications; retain mounted `GlobalKey` State controls.
 - Support host composition of the public math controls and canvases, including initial 3D scene/camera inputs and scene update callbacks.

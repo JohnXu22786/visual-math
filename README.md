@@ -2,8 +2,7 @@
 
 Brand asset variants and their usage are documented in [docs/brand-assets.md](docs/brand-assets.md).
 
-`visual_math` `0.3.0-rc.1` is an unpublished release candidate for interactive
-2D graphing and 3D geometry.
+`visual_math` is a package for interactive 2D graphing and 3D geometry.
 It includes expression models and parsing, formula editing, parameter controls,
 a math keyboard, and reusable 2D and 3D canvases. The package's main screen is
 `MathDrawingPage`.
@@ -16,7 +15,7 @@ is tied to its recorded commit.
 
 ## Install
 
-This release candidate has not been published. To try
+The package has not been published. To try
 the checkout from a neighboring directory, add it to your app's
 `pubspec.yaml`:
 
@@ -516,7 +515,7 @@ compatible versions, so check the plugin's current setup guide as needed:
 - Android: AndroidX, `minSdkVersion` 19 or later, `compileSdk` 34 or later, and
   Android Gradle Plugin 7.3.0 or later. Flutter 3.47.8-generated hosts default
   to AGP 9.1.0 / Gradle 9.3.1, which is incompatible with this WebView plugin
-  release because it still references `proguard-android.txt`. The current RC
+  release because it still references `proguard-android.txt`. The current package
   Android build matrix passes with AGP 8.13.2 / Gradle 8.14.3. The offline
   Android emulator runtime test passed with Temurin 17 in [CI run
   49115507605](https://github.com/JohnXu22786/visual-math/actions/runs/49115507605)
