@@ -1233,7 +1233,7 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('uncontrolled 3D state rejects invalid replacement geometry', (
+  testWidgets('uncontrolled 3D state keeps legacy replacement behavior', (
     tester,
   ) async {
     final point = Object3D.point(Point3D.origin);
@@ -1253,7 +1253,7 @@ void main() {
       indices: const [2],
     );
     key.currentState!.setObjects([invalidMesh]);
-    expect(key.currentState!.objects.single.point, Point3D.origin);
+    expect(key.currentState!.objects.single.indices, [2]);
   });
 
   testWidgets('uncontrolled 3D state rejects invalid initial geometry', (
@@ -3489,6 +3489,66 @@ void main() {
     expect(controller.objects.single.point, initial.point);
     expect(notifications, 1);
 
+    key.currentState!.setObjects([invalidCoordinate]);
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+    expect(
+      controller.lastError?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+
+    final invalidUnusedPoint = Object3D.line(
+      Point3D.origin,
+      const Point3D(1, 0, 0),
+    ).copyWith(point: const Point3D(double.nan, 0, 0));
+    final unusedPointResult = await controller.setObjects([invalidUnusedPoint]);
+    expect(unusedPointResult.isSuccess, isFalse);
+    expect(
+      unusedPointResult.error?.category,
+      MathCanvasErrorCategory.invalidInput,
+    );
+    key.currentState!.setObjects([invalidUnusedPoint]);
+    expect(key.currentState!.objects.single.point, initial.point);
+    expect(controller.objects.single.point, initial.point);
+
+    for (final opacity in [-0.1, 1.1]) {
+      final invalidOpacity = Object3D.point(Point3D.origin, opacity: opacity);
+      final opacityResult = await controller.setObjects([invalidOpacity]);
+      expect(opacityResult.isSuccess, isFalse);
+      expect(
+        opacityResult.error?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.objects.single.point, initial.point);
+
+      key.currentState!.setObjects([invalidOpacity]);
+      expect(key.currentState!.objects.single.point, initial.point);
+      expect(controller.objects.single.point, initial.point);
+      expect(
+        controller.lastError?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+    }
+
+    final incompleteObjects = [
+      Object3D.surface(vertices: const [], indices: const []),
+      Object3D.polyhedron(vertices: const [], indices: const []),
+      Object3D.curve(points: const []),
+    ];
+    for (final incomplete in incompleteObjects) {
+      final incompleteResult = await controller.setObjects([incomplete]);
+      expect(incompleteResult.isSuccess, isFalse);
+      expect(
+        incompleteResult.error?.category,
+        MathCanvasErrorCategory.invalidInput,
+      );
+      expect(controller.objects.single.point, initial.point);
+
+      key.currentState!.setObjects([incomplete]);
+      expect(key.currentState!.objects.single.point, initial.point);
+      expect(controller.objects.single.point, initial.point);
+    }
+
     final invalidMesh = Object3D.surface(
       vertices: const [Point3D.origin],
       indices: const [1],
@@ -3525,6 +3585,29 @@ void main() {
     }
     controller.dispose();
   });
+
+  test(
+    '3D controller accepts explicitly incomplete formula geometry',
+    () async {
+      final controller = MathCanvas3DController();
+      final incompleteFormulaSurface = Object3D.surface(
+        vertices: const [],
+        indices: const [],
+      ).copyWith(formulaRowId: 'surface-row', label: 'surface formula');
+      final incompleteFormulaCurve = Object3D.curve(points: const [])
+          .copyWith(formulaRowId: 'curve-row', label: 'curve formula');
+
+      expect(
+        (await controller.setObjects([incompleteFormulaSurface])).isSuccess,
+        isTrue,
+      );
+      expect(
+        (await controller.setObjects([incompleteFormulaCurve])).isSuccess,
+        isTrue,
+      );
+      controller.dispose();
+    },
+  );
 
   testWidgets('2D callback exceptions do not suppress controller events', (
     tester,

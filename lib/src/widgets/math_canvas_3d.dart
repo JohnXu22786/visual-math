@@ -1364,10 +1364,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     bool preserveControllerSelection = false,
   }) {
     final controller = _liveController();
-    final inputError = MathCanvas3DController.validateObjects(objects);
-    if (inputError != null) {
-      controller?.reportError(inputError);
-      return;
+    // Preserve the legacy imperative State API for uncontrolled canvases.
+    // Controller driven scenes have a typed validation path in
+    // MathCanvas3DController.setObjects; keep this guard here as well for
+    // writes that arrive through a controlled canvas boundary.
+    if (controller != null) {
+      final inputError = MathCanvas3DController.validateObjects(objects);
+      if (inputError != null) {
+        controller.reportError(inputError);
+        return;
+      }
     }
     final nextObjects =
         _boundController?.preserveCanvasObjectIdentities(

@@ -665,7 +665,28 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
 
     for (var index = 0; index < objects.length; index++) {
       final object = objects[index];
-      var valid = object.opacity.isFinite && object.edgeWidth.isFinite;
+      final hasIncompleteFormulaGeometry =
+          (object.formulaRowId ?? object.detachedFormulaRowId) != null &&
+          object.label != null &&
+          object.indices.isEmpty;
+      var valid =
+          object.opacity.isFinite &&
+          object.opacity >= 0 &&
+          object.opacity <= 1 &&
+          object.edgeWidth.isFinite &&
+          finitePoint(object.point) &&
+          finitePoint(object.pointA) &&
+          finitePoint(object.pointB) &&
+          object.planeA.isFinite &&
+          object.planeB.isFinite &&
+          object.planeC.isFinite &&
+          object.planeD.isFinite &&
+          object.vertices.every(finitePoint) &&
+          object.normals.every(finiteVector) &&
+          finitePoint(object.sphereCenter) &&
+          object.sphereRadius.isFinite &&
+          finiteVector(object.vector) &&
+          (object.conic == null || _validConic(object.conic!));
       switch (object.type) {
         case Object3DType.point:
           valid = valid && finitePoint(object.point);
@@ -685,6 +706,9 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
           valid =
               valid &&
               object.vertices.every(finitePoint) &&
+              ((object.vertices.length >= 3 && object.indices.length >= 3) ||
+                  (object.type == Object3DType.surface &&
+                      hasIncompleteFormulaGeometry)) &&
               object.indices.length % 3 == 0 &&
               object.indices.every(
                 (meshIndex) =>
@@ -695,6 +719,7 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
           valid =
               valid &&
               object.vertices.every(finitePoint) &&
+              (object.vertices.isNotEmpty || hasIncompleteFormulaGeometry) &&
               object.curveStarts.every(
                 (start) => start > 0 && start < object.vertices.length,
               ) &&
