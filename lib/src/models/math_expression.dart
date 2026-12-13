@@ -39,6 +39,12 @@ class MathExpression {
   /// Values bound to parameters when this expression was compiled.
   final Map<String, double> parameterValues;
 
+  /// Values explicitly supplied when compiling this expression.
+  ///
+  /// Unlike [parameterValues], this omits inferred defaults, so callers can
+  /// preserve the distinction between an omitted value and an explicit `1`.
+  final Map<String, double> explicitParameterValues;
+
   /// For explicit functions: evaluates at a given x value.
   /// For implicit equations: evaluates f(x, y) at a given x (y defaults to 0).
   final double Function(double) evaluator;
@@ -62,6 +68,7 @@ class MathExpression {
     required this.latexDisplay,
     required this.parameters,
     this.parameterValues = const {},
+    this.explicitParameterValues = const {},
     required this.evaluator,
     this.implicitEvaluator,
     String? parseError,
@@ -153,6 +160,10 @@ class MathExpression {
       parameterValues: Map.unmodifiable({
         for (final name in params) name: parameterValues[name] ?? 1.0,
       }),
+      explicitParameterValues: Map.unmodifiable({
+        for (final name in params)
+          if (parameterValues.containsKey(name)) name: parameterValues[name]!,
+      }),
       evaluator:
           evalFn ??
           ((double x) {
@@ -188,8 +199,12 @@ class MathExpression {
   }
 
   /// Create an updated evaluator with new parameter values.
-  MathExpression withParameters(Map<String, double> parameterValues) {
+  MathExpression withParameters(
+    Map<String, double> parameterValues, {
+    Map<String, double>? explicitParameterValues,
+  }) {
     if (!isValid) return this;
+    final explicitlyProvided = explicitParameterValues ?? parameterValues;
 
     double Function(double)? evalFn;
     double Function(double, double)? implicitFn;
@@ -221,6 +236,11 @@ class MathExpression {
       parameterValues: Map.unmodifiable({
         for (final name in parameters) name: parameterValues[name] ?? 1.0,
       }),
+      explicitParameterValues: Map.unmodifiable({
+        for (final name in parameters)
+          if (explicitlyProvided.containsKey(name))
+            name: parameterValues[name] ?? 1.0,
+      }),
       evaluator:
           evalFn ??
           ((double x) {
@@ -239,6 +259,7 @@ class MathExpression {
     latexDisplay: latexDisplay,
     parameters: Set.unmodifiable(parameters),
     parameterValues: Map.unmodifiable(parameterValues),
+    explicitParameterValues: Map.unmodifiable(explicitParameterValues),
     evaluator: evaluator,
     implicitEvaluator: implicitEvaluator,
     parseError: parseError,
