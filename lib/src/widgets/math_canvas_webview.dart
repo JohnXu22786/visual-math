@@ -88,7 +88,7 @@ class MathCanvasWebView extends StatefulWidget {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <script>$jsxGraphScript</script>
+  <script id="jsxgraph-core">$jsxGraphScript</script>
   <style>$jsxGraphStyle</style>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
