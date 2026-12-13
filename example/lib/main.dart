@@ -1447,7 +1447,7 @@ class _CapabilitiesCard extends StatelessWidget {
               '${isEnglish ? 'Source editor fallback' : '源码编辑器备用模式'}: ${capabilities.sourceEditorFallback}',
             ),
             Text(
-              '${isEnglish ? 'Separate JSXGraph WebView needs network' : '独立 JSXGraph WebView 需要网络'}: '
+              '${isEnglish ? 'JSXGraph needs external network access' : 'JSXGraph 需要外网'}: '
               '${capabilities.mathCanvasWebViewRequiresNetwork}',
             ),
             Text(

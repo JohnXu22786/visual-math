@@ -6,7 +6,7 @@ void main() {
     final capabilities = MathWorkspaceCapabilities.current;
     expect(capabilities.mathLiveEditor, MathFormulaField.supported);
     expect(capabilities.sourceEditorFallback, isTrue);
-    expect(capabilities.mathCanvasWebViewRequiresNetwork, isTrue);
+    expect(capabilities.mathCanvasWebViewRequiresNetwork, isFalse);
     expect(capabilities.flutterCanvasesRequireNetwork, isFalse);
   });
 

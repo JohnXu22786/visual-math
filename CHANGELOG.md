@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Enable bundled MathLive on Web and on Linux with optional WebKitGTK 4.1.
+- Bundle JSXGraph for the separate canvas and report `mathCanvasWebViewRequiresNetwork` as false.
+
 - Add optional host-owned `MathCanvasController` and `MathCanvas3DController` APIs for queued updates, immutable state reads, typed results, and change notifications; retain mounted `GlobalKey` State controls.
 - Support host composition of the public math controls and canvases, including initial 3D scene/camera inputs and scene update callbacks.
 - Keep `MathDrawingController` for complete-workspace commands, callbacks, and snapshots; preserve both `visual_math.dart` and the `dart_math.dart` compatibility entry point.
