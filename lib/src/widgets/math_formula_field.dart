@@ -158,7 +158,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   bool get _usesFallback =>
       !widget.showWebView || !_nativeEditorAvailable || _failure != null;
   bool get _nativeEditorAvailable =>
-      defaultTargetPlatform == TargetPlatform.linux
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux
       ? LinuxWebKitRuntime.instance.canUseEmbedded
       : MathFormulaField.supported;
   bool get _sourceImportUnconfirmed =>
@@ -203,7 +203,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
   }
 
   void _onLinuxRuntimeChanged() {
-    if (!mounted || defaultTargetPlatform != TargetPlatform.linux) return;
+    if (!mounted || kIsWeb || defaultTargetPlatform != TargetPlatform.linux)
+      return;
     final available = _nativeEditorAvailable;
     if (available == _runtimeAvailable) return;
     _runtimeAvailable = available;
