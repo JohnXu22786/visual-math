@@ -33,3 +33,11 @@ Stroom tree content into this repository; rewriting them into path-filtered
 history would alter their object identities. This port therefore preserves
 traceable source commit IDs and upstream author attribution without importing
 or fabricating a partial commit history.
+
+## JSXGraph
+
+`lib/src/widgets/jsxgraph.g.dart` embeds the unmodified JavaScript and CSS
+from `jsxgraph@1.14.4` (npm tarball SHA-1 `276a7453fb0f1cf657d83ff399926233ed072eab`).
+JSXGraph is dual licensed under LGPL or MIT. This distribution uses the MIT
+option. The copyright and permission notices from `distrib/LICENSE.MIT` and
+the source headers are included in the generated HTML.

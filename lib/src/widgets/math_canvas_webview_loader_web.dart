@@ -1,25 +1,46 @@
-// Blob URLs inherit the parent origin, allowing the web plugin to access the
-// iframe. Data URLs have an opaque origin and cannot be inspected by it.
 import 'dart:js_interop';
 
+import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-
-class MathCanvasHtmlLoader {
-  String? _url;
-
-  Future<void> load(InAppWebViewController controller, String data) {
-    dispose();
-    final url = web.URL.createObjectURL(
-      web.Blob([data.toJS].toJS, web.BlobPropertyBag(type: 'text/html')),
-    );
-    _url = url;
-    return controller.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
-  }
-
-  void dispose() {
-    if (_url != null) web.URL.revokeObjectURL(_url!);
-    _url = null;
-  }
+extension type _CanvasWindow(JSObject _) implements JSObject {
+  external JSAny? eval(String source);
 }
+
+class CanvasController {
+  CanvasController(this._frame);
+  final web.HTMLIFrameElement _frame;
+
+  Future<void> load(String html) async {
+    _frame.srcdoc = html.toJS;
+  }
+
+  Future<Object?> evaluateJavascript({required String source}) async =>
+      _CanvasWindow(_frame.contentWindow!).eval(source).dartify();
+}
+
+Widget buildCanvasView({
+  required void Function(CanvasController) onCreated,
+  required void Function(CanvasController, String) onMessage,
+  required void Function(CanvasController) onLoaded,
+  required void Function(CanvasController, String) onError,
+}) => HtmlElementView.fromTagName(
+  tagName: 'iframe',
+  onElementCreated: (element) {
+    final frame = element as web.HTMLIFrameElement;
+    frame.title = 'JSXGraph';
+    frame.style.border = '0';
+    final canvas = CanvasController(frame);
+    frame.addEventListener(
+      'math-canvas',
+      ((web.CustomEvent event) {
+        onMessage(canvas, (event.detail as JSString).toDart);
+      }).toJS,
+    );
+    frame.onLoad.listen((_) {
+      if (frame.contentDocument?.URL == 'about:srcdoc') onLoaded(canvas);
+    });
+    frame.onError.listen((_) => onError(canvas, 'iframe'));
+    onCreated(canvas);
+  },
+);
