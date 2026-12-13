@@ -11,7 +11,7 @@ class MathWorkspaceCapabilities {
     required this.flutterCanvasesRequireNetwork,
   });
 
-  /// Whether this runtime supports the embedded MathLive WebView editor.
+  /// Whether this runtime supports the bundled MathLive editor.
   final bool mathLiveEditor;
 
   /// Whether formula source editing and preview are available as fallback.
@@ -33,7 +33,7 @@ class MathWorkspaceCapabilities {
   /// Capabilities detected for the current Flutter runtime.
   static MathWorkspaceCapabilities get current => MathWorkspaceCapabilities(
     mathLiveEditor:
-        !kIsWeb && _mathLivePlatforms.contains(defaultTargetPlatform),
+        kIsWeb || _mathLivePlatforms.contains(defaultTargetPlatform),
     sourceEditorFallback: true,
     mathCanvasWebViewRequiresNetwork: true,
     flutterCanvasesRequireNetwork: false,

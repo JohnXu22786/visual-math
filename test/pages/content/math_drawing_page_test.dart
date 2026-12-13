@@ -6113,6 +6113,9 @@ void editorInteractionTests() {
         await tester.tap(find.text('Insert loading formula'));
         await tester.pump();
         expect(find.text('Loading formula: x+'), findsOneWidget);
+        await tester.tap(find.byTooltip('保存绘图'));
+        await tester.pumpAndSettle();
+        expect(find.text('名称'), findsOneWidget);
         expect(tester.takeException(), isNull);
       } finally {
         foundation.debugDefaultTargetPlatformOverride = previousTargetPlatform;
@@ -6385,9 +6388,8 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
       if (sourceImportFailure case final failure?) throw failure;
       if (sourceImportResult case final result?) return result;
     }
-    if (source.contains('stroomMath.setOpenPaused(true)')) {
-      final token = RegExp(r'acceptOpenPause\((\d+), true\)')
-          .firstMatch(source);
+    if (source.contains('stroomMath.pauseInput(')) {
+      final token = RegExp(r'pauseInput\((\d+),').firstMatch(source);
       if (token != null) activePauseToken = int.parse(token.group(1)!);
       if (nextPauseBeforeCapture case final gate?) {
         nextPauseBeforeCapture = null;
@@ -6401,7 +6403,7 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
       }
       if (pauseFailure case final failure?) throw failure;
     }
-    if (source.contains('stroomMath.setOpenPaused(false)')) {
+    if (source.contains('stroomMath.resumeInput(')) {
       if (nextResumeWait case final wait?) {
         nextResumeWait = null;
         await wait;
@@ -6431,7 +6433,8 @@ class _DelayedEditorController extends PlatformInAppWebViewController {
       if (snapshotFailure case final failure?) throw failure;
       return nativeSnapshot ?? {'revision': 0, 'edited': false};
     }
-    if (source.contains('stroomMath.snapshot()')) {
+    if (source.contains('stroomMath.snapshot()') ||
+        RegExp(r'pauseInput\(\d+, true\)').hasMatch(source)) {
       snapshotCount++;
       if (!snapshotStarted.isCompleted) snapshotStarted.complete();
       if (nextSnapshot case final result?) {

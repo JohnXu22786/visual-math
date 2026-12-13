@@ -190,8 +190,9 @@
   }
   let mounted = false, readySent = false;
   const pendingMessages = [];
+  let webBridge;
   function flushBridge() {
-    const bridge = window.flutter_inappwebview;
+    const bridge = webBridge ?? window.flutter_inappwebview;
     if (!mounted || typeof bridge?.callHandler !== 'function') return;
     if (!readySent) {
       readySent = true;
@@ -208,7 +209,9 @@
   window.addEventListener('flutterInAppWebViewPlatformReady', flushBridge);
   function updateInputAvailability() {
     field.inert = openPaused || revision < 0;
-    field.readOnly = field.inert || sourceReadOnly;
+    // MathLive reads both attributes and options for physical keyboard input.
+    // Its lowercase setter clears the stale read-only attribute on resume.
+    field.readonly = field.inert || sourceReadOnly;
   }
   function notifyOpenInputChanged() {
     resumeOpenInput?.();
@@ -292,9 +295,9 @@
           if (openPaused && sourceRevision === revision && asyncPaste) {
             // Start the read on schedule. The clipboard wrapper holds the
             // value, and the field stays inert with beforeinput guarded.
-            field.readOnly = sourceReadOnly;
+            field.readonly = sourceReadOnly;
             try { dispatch(); }
-            finally { field.readOnly = true; }
+            finally { field.readonly = true; }
             return;
           }
           while (openPaused && sourceRevision === revision) await openInputResumed;
@@ -371,6 +374,18 @@
     };
   }
   window.stroomMath = {
+    connectWeb(receive) {
+      webBridge = {callHandler: (_, message) => receive(message)};
+      flushBridge();
+    },
+    pauseInput(token, capture) {
+      if (!this.acceptOpenPause(token, true)) return false;
+      const paused = setOpenPaused(true);
+      return capture ? this.withCutSelection(snapshot()) : paused;
+    },
+    resumeInput(token) {
+      return this.acceptOpenPause(token, false) ? setOpenPaused(false) : true;
+    },
     setSource(source, version, onlyIfNewer = false) {
       if (onlyIfNewer && revision >= version) return snapshot();
       importing = true;
@@ -531,5 +546,14 @@
   updateInputAvailability();
   field.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); send('submit'); }
+    // Chromium can focus the iframe's contenteditable sink without creating
+    // a DOM selection. In that case printable keys produce no input event.
+    if (webBridge && !field.readOnly && field.hasFocus() &&
+        !event.defaultPrevented && !event.isComposing && !event.ctrlKey &&
+        !event.metaKey && !event.altKey && event.key?.length === 1 &&
+        document.getSelection()?.rangeCount === 0) {
+      event.preventDefault();
+      field.executeCommand(['typedText', event.key]);
+    }
   });
 })();

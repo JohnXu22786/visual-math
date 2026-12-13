@@ -918,3 +918,40 @@ test('dismissal during deferred MathLive focus blurs the keyboard sink', async (
     assert.equal(pending, false);
   } finally { dom.window.close(); }
 });
+
+test('web connection delivers ready and edited snapshots without a WebView', async () => {
+  const {dom, w, field, bridge} = await editor();
+  try {
+    const events = [];
+    bridge.connectWeb(message => events.push(message));
+    assert.equal(events[0].type, 'ready');
+    bridge.setSource('x', 4);
+    field.hasFocus = () => true;
+    w.document.getSelection().removeAllRanges();
+    field.dispatchEvent(new w.KeyboardEvent('keydown', {key:'7', cancelable:true}));
+    assert.match(bridge.snapshot().latex, /7/);
+    const result = bridge.command('insert', String.raw`\frac{1}{\sqrt{2}}`);
+    field.dispatchEvent(new w.KeyboardEvent('keydown', {key:'Enter'}));
+    const submitted = events.find(event => event.type === 'submit');
+    assert.equal(submitted.revision, 4);
+    assert.match(submitted.latex, /\\frac.*\\sqrt/);
+    assert.equal(submitted.latex, result.latex);
+  } finally { dom.window.close(); }
+});
+
+test('editor pause snapshots include cut state and reject stale unlocks', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('x', 2);
+    field.select();
+    const snapshot = bridge.pauseInput(3, true);
+    assert.equal(snapshot.cutSelection.latex, 'x');
+    assert.equal(snapshot.openPaused, true);
+    assert.equal(bridge.resumeInput(2), true);
+    assert.equal(field.inert, true);
+    assert.equal(bridge.resumeInput(3), true);
+    assert.equal(field.readonly, false);
+    assert.equal(field.inert, false);
+    assert.equal(bridge.pauseInput(3, true), false);
+  } finally { dom.window.close(); }
+});
