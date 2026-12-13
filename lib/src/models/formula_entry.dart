@@ -58,6 +58,42 @@ class FormulaEntry {
   final String domainMaxExpression;
   final String? identity;
 
+  /// True for unresolved endpoints or an empty or reversed plotting interval.
+  bool get hasInvalidDomain =>
+      (domainMin != null && domainMax != null && domainMax! <= domainMin!) ||
+      domainMin?.isFinite == false ||
+      domainMax?.isFinite == false ||
+      (domainMin == null &&
+          (domainStartExpression?.trim().isNotEmpty == true ||
+              domainMinExpression.trim().isNotEmpty)) ||
+      (domainMax == null &&
+          (domainEndExpression?.trim().isNotEmpty == true ||
+              domainMaxExpression.trim().isNotEmpty));
+
+  /// Refresh numeric endpoints after changing the expression's bindings.
+  FormulaEntry resolveDomainBounds() {
+    final lower = domainStartExpression?.trim().isNotEmpty == true
+        ? domainStartExpression!
+        : domainMinExpression;
+    final upper = domainEndExpression?.trim().isNotEmpty == true
+        ? domainEndExpression!
+        : domainMaxExpression;
+    if (lower.isEmpty && upper.isEmpty) return this;
+    final bindings = {...?parsed?.parameterValues, ...parameterValues};
+    final min = lower.isEmpty
+        ? domainMin
+        : MathExpression.resolveDomainBound(lower, bindings);
+    final max = upper.isEmpty
+        ? domainMax
+        : MathExpression.resolveDomainBound(upper, bindings);
+    return copyWith(
+      domainMin: min,
+      domainMax: max,
+      clearDomainMin: min == null,
+      clearDomainMax: max == null,
+    );
+  }
+
   const FormulaEntry({
     this.id = '',
     required this.rawExpression,
@@ -136,8 +172,29 @@ class FormulaEntry {
       includeDomainStart: includeDomainStart ?? this.includeDomainStart,
       includeDomainEnd: includeDomainEnd ?? this.includeDomainEnd,
       parameterValues: parameterValues ?? this.parameterValues,
-      domainMin: clearDomainMin ? null : domainMin ?? this.domainMin,
-      domainMax: clearDomainMax ? null : domainMax ?? this.domainMax,
+      domainMin: clearDomainMin
+          ? null
+          : domainMin ??
+                (((clearDomainStartExpression ||
+                                domainStartExpression?.trim().isEmpty ==
+                                    true) &&
+                            this.domainStartExpression?.trim().isNotEmpty ==
+                                true) ||
+                        (domainMinExpression?.trim().isEmpty == true &&
+                            this.domainMinExpression.trim().isNotEmpty)
+                    ? null
+                    : this.domainMin),
+      domainMax: clearDomainMax
+          ? null
+          : domainMax ??
+                (((clearDomainEndExpression ||
+                                domainEndExpression?.trim().isEmpty == true) &&
+                            this.domainEndExpression?.trim().isNotEmpty ==
+                                true) ||
+                        (domainMaxExpression?.trim().isEmpty == true &&
+                            this.domainMaxExpression.trim().isNotEmpty)
+                    ? null
+                    : this.domainMax),
       includeDomainMin: includeDomainMin ?? this.includeDomainMin,
       includeDomainMax: includeDomainMax ?? this.includeDomainMax,
       domainMinExpression: domainMinExpression ?? this.domainMinExpression,
