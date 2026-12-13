@@ -1619,6 +1619,12 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
   int? _selectedPointIndex;
   int _cameraRequestId = 0;
   int _projectionRequestId = 0;
+  int? _canvasCameraCommitRequestId;
+  int? _canvasProjectionCommitRequestId;
+  int? _applyingCameraRequestId;
+  Camera3D? _applyingCameraRequestValue;
+  int? _applyingProjectionRequestId;
+  ProjectionType? _applyingProjectionRequestValue;
   Camera3D? _pendingCameraValue;
   Completer<MathCanvasResult<void>>? _pendingCameraCompletion;
   int? _pendingCameraRequestId;
@@ -1628,17 +1634,99 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
   Future<MathCanvasResult<void>> Function(Camera3D, int requestId)? _setCamera;
   Future<MathCanvasResult<void>> Function(ProjectionType, int requestId)?
   _setProjectionType;
-  Camera3D get camera => _camera;
+  Camera3D get camera =>
+      _applyingCameraRequestValue ??
+      (_pendingCameraCompletion != null && _hasCommittedCamera
+          ? _committedCamera
+          : _camera);
   Camera3D get committedCamera =>
       _hasCommittedCamera ? _committedCamera : _camera;
   bool isLatestCameraRequest(int requestId) =>
       !isDisposed && requestId == _cameraRequestId;
+
+  void restoreCommittedCameraAfterFailure(int requestId) {
+    if (_applyingCameraRequestId == requestId) {
+      _applyingCameraRequestId = null;
+      _applyingCameraRequestValue = null;
+    }
+    if (isLatestCameraRequest(requestId)) {
+      _restoreCommittedCamera();
+      if (_canvasCameraCommitRequestId == requestId) {
+        _canvasCameraCommitRequestId = null;
+      }
+    }
+  }
+
+  void beginCanvasCameraRequest(int requestId, Camera3D camera) {
+    if (!isLatestCameraRequest(requestId)) return;
+    _applyingCameraRequestId = requestId;
+    _applyingCameraRequestValue = _normalizeCommittedCamera(camera);
+  }
+
+  void commitCameraRequestFromCanvas(int requestId, Camera3D camera) {
+    if (!isLatestCameraRequest(requestId) ||
+        !_validCamera(camera, minimumDistance: 0.1)) {
+      return;
+    }
+    final committed = _normalizeCommittedCamera(camera);
+    _camera = committed;
+    _committedCamera = committed;
+    _hasCamera = true;
+    _hasCommittedCamera = true;
+    if (_applyingCameraRequestId == requestId) {
+      _applyingCameraRequestId = null;
+      _applyingCameraRequestValue = null;
+    }
+    _canvasCameraCommitRequestId = requestId;
+    _noteCanvasCommit();
+    _emit(_objects, MathCanvasChangeSource.host);
+  }
+
   bool get hasCamera => _hasCamera;
-  ProjectionType get projectionType => _projectionType;
+  ProjectionType get projectionType =>
+      _applyingProjectionRequestValue ??
+      (_pendingProjectionCompletion != null && _hasCommittedProjectionType
+          ? _committedProjectionType
+          : _projectionType);
   ProjectionType get committedProjectionType =>
       _hasCommittedProjectionType ? _committedProjectionType : _projectionType;
   bool isLatestProjectionRequest(int requestId) =>
       !isDisposed && requestId == _projectionRequestId;
+
+  void restoreCommittedProjectionAfterFailure(int requestId) {
+    if (_applyingProjectionRequestId == requestId) {
+      _applyingProjectionRequestId = null;
+      _applyingProjectionRequestValue = null;
+    }
+    if (isLatestProjectionRequest(requestId)) {
+      _restoreCommittedProjectionType();
+      if (_canvasProjectionCommitRequestId == requestId) {
+        _canvasProjectionCommitRequestId = null;
+      }
+    }
+  }
+
+  void beginCanvasProjectionRequest(int requestId, ProjectionType type) {
+    if (!isLatestProjectionRequest(requestId)) return;
+    _applyingProjectionRequestId = requestId;
+    _applyingProjectionRequestValue = type;
+  }
+
+  void commitProjectionRequestFromCanvas(int requestId, ProjectionType type) {
+    if (!isLatestProjectionRequest(requestId)) return;
+    _projectionType = type;
+    _committedProjectionType = type;
+    _hasProjectionType = true;
+    _hasCommittedProjectionType = true;
+    if (_applyingProjectionRequestId == requestId) {
+      _applyingProjectionRequestId = null;
+      _applyingProjectionRequestValue = null;
+    }
+    _canvasProjectionCommitRequestId = requestId;
+    _noteCanvasCommit();
+    _emit(_objects, MathCanvasChangeSource.host);
+  }
+
   bool get hasProjectionType => _hasProjectionType;
   Object3D? get selectedObject => _selectedObject?.immutableCopy();
   Object3D? get selectedPoint => _selectedPoint?.immutableCopy();
@@ -2034,14 +2122,32 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
       return const MathCanvasResult.failure(error);
     }
     final requestedRaw = _snapshotCamera(camera);
-    final requested = _normalizeCamera(camera);
-    if (_pendingCameraCompletion != null &&
+    final hasPendingCameraRequest =
+        _pendingCameraCompletion != null &&
+        _pendingCameraRequestId == _cameraRequestId;
+    final echoesCommittedCamera =
+        hasPendingCameraRequest &&
         _pendingCameraRequestId == _cameraRequestId &&
+        _canvasCameraCommitRequestId != _cameraRequestId &&
+        _hasCommittedCamera &&
+        _sameCamera(_committedCamera, requestedRaw);
+    final requestIsBeingApplied = _applyingCameraRequestId == _cameraRequestId;
+    if (echoesCommittedCamera && !requestIsBeingApplied) {
+      _cameraRequestId++;
+      _camera = _committedCamera;
+      _hasCamera = true;
+      return const MathCanvasResult.success(null);
+    }
+    final requested = echoesCommittedCamera
+        ? _committedCamera
+        : _normalizeCamera(camera);
+    if (hasPendingCameraRequest &&
         _pendingCameraValue != null &&
         _sameCamera(_pendingCameraValue!, requested)) {
       return await _pendingCameraCompletion!.future;
     }
-    if (_hasCamera &&
+    if (!echoesCommittedCamera &&
+        _hasCamera &&
         (_sameCamera(_camera, requestedRaw) ||
             _sameCamera(_camera, requested))) {
       return const MathCanvasResult.success(null);
@@ -2079,11 +2185,17 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
         completion?.complete(success);
         return success;
       }
+      if (_canvasCameraCommitRequestId == requestId) {
+        const success = MathCanvasResult<void>.success(null);
+        completion?.complete(success);
+        return success;
+      }
       _camera = requested;
       _hasCamera = true;
       _committedCamera = requested;
       _hasCommittedCamera = true;
-      _emit(objects, MathCanvasChangeSource.host);
+      _noteCanvasCommit();
+      _emit(_objects, MathCanvasChangeSource.host);
       const success = MathCanvasResult<void>.success(null);
       completion?.complete(success);
       return success;
@@ -2152,11 +2264,17 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
         completion?.complete(success);
         return success;
       }
+      if (_canvasProjectionCommitRequestId == requestId) {
+        const success = MathCanvasResult<void>.success(null);
+        completion?.complete(success);
+        return success;
+      }
       _projectionType = type;
       _hasProjectionType = true;
       _committedProjectionType = type;
       _hasCommittedProjectionType = true;
-      _emit(objects, MathCanvasChangeSource.host);
+      _noteCanvasCommit();
+      _emit(_objects, MathCanvasChangeSource.host);
       const success = MathCanvasResult<void>.success(null);
       completion?.complete(success);
       return success;
@@ -2190,19 +2308,23 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     final next = _normalizeCommittedCamera(camera);
     final pendingHostRequest =
         _pendingCameraCompletion != null &&
-        _pendingCameraRequestId == _cameraRequestId;
+        _pendingCameraRequestId == _cameraRequestId &&
+        _canvasCameraCommitRequestId != _cameraRequestId;
     final changed = source == MathCanvasChangeSource.user
         ? !_hasCommittedCamera ||
               !_sameCamera(_committedCamera, next) ||
               pendingHostRequest
-        : !_hasCamera || !_sameCamera(_camera, next);
+        : !_hasCamera || !_sameCamera(_camera, next) || pendingHostRequest;
     _camera = next;
     _committedCamera = next;
     _hasCommittedCamera = true;
     _hasCamera = true;
     if (changed) {
+      _applyingCameraRequestId = null;
+      _applyingCameraRequestValue = null;
+      _noteCanvasCommit();
       _cameraRequestId++;
-      _emit(objects, source);
+      _emit(_objects, source);
     }
   }
 
@@ -2219,19 +2341,23 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     if (isDisposed) return;
     final pendingHostRequest =
         _pendingProjectionCompletion != null &&
-        _pendingProjectionRequestId == _projectionRequestId;
+        _pendingProjectionRequestId == _projectionRequestId &&
+        _canvasProjectionCommitRequestId != _projectionRequestId;
     final changed = source == MathCanvasChangeSource.user
         ? !_hasCommittedProjectionType ||
               _committedProjectionType != type ||
               pendingHostRequest
-        : !_hasProjectionType || _projectionType != type;
+        : !_hasProjectionType || _projectionType != type || pendingHostRequest;
     _projectionType = type;
     _committedProjectionType = type;
     _hasCommittedProjectionType = true;
     _hasProjectionType = true;
     if (changed) {
+      _applyingProjectionRequestId = null;
+      _applyingProjectionRequestValue = null;
+      _noteCanvasCommit();
       _projectionRequestId++;
-      _emit(objects, source);
+      _emit(_objects, source);
     }
   }
 
@@ -2305,7 +2431,10 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
     _selectedPoint = point?.immutableCopy();
     _selectedObjectIndex = nextObjectIndex;
     _selectedPointIndex = nextPointIndex;
-    if (notify) _emit(objects, source);
+    if (notify) {
+      _noteCanvasCommit();
+      _emit(_objects, source);
+    }
   }
 
   int? _selectionIndexForAdoption(
@@ -2395,7 +2524,7 @@ class MathCanvas3DController extends _CanvasController<List<Object3D>> {
       // object after the scene is replaced.
       if (previousMatches.length > 1) return null;
     }
-    if (currentMatches.length > 1 && preferredIndex == null) return null;
+    if (currentMatches.length > 1) return null;
     if (currentMatches.isNotEmpty) {
       return objects.indexWhere(
         (object) => compatible(object) && _sameObject(object, selection),
