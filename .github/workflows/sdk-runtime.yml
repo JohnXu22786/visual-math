@@ -77,11 +77,38 @@ jobs:
           flutter-version: 3.47.8
           cache: true
           pub-cache: true
-      - name: Generate Android host and resolve dependencies
+      - name: Generate Android host
+        working-directory: examples/sdk_consumer
+        run: flutter create --platforms=android .
+      - name: Pin Android Gradle versions for the WebView plugin
         working-directory: examples/sdk_consumer
         run: |
-          flutter create --platforms=android .
-          flutter pub get
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          settings = Path('android/settings.gradle.kts')
+          settings_text, agp_replacements = re.subn(
+              r'(id\("com\.android\.application"\) version ")9\.1\.0(")',
+              r'\g<1>8.13.2\g<2>',
+              settings.read_text(),
+          )
+          if agp_replacements != 1:
+              raise SystemExit('Expected one Flutter 3.47.8 Android Gradle Plugin version.')
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          wrapper_text, gradle_replacements = re.subn(
+              r'(distributionUrl=.*gradle-)9\.3\.1(-all\.zip)',
+              r'\g<1>8.14.3\g<2>',
+              wrapper.read_text(),
+          )
+          if gradle_replacements != 1:
+              raise SystemExit('Expected one Flutter 3.47.8 Gradle wrapper version.')
+          settings.write_text(settings_text)
+          wrapper.write_text(wrapper_text)
+          PYTHON
+      - name: Resolve Android host dependencies
+        working-directory: examples/sdk_consumer
+        run: flutter pub get
       - name: Run offline host integration test on Android
         uses: reactivecircus/android-emulator-runner@v2
         env:
