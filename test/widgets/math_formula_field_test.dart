@@ -1153,7 +1153,7 @@ void main() {
   });
 
   testWidgets(
-    'unsupported WebView platforms keep the built-in formula editor usable',
+    'unsupported or disabled editor hosts keep the built-in formula editor usable',
     (tester) async {
       await _withTargetPlatformOverride(TargetPlatform.linux, () async {
         final source = TextEditingController(text: 'x');
@@ -1166,6 +1166,7 @@ void main() {
             body: MathFormulaField(
               key: editorKey,
               controller: source,
+              showWebView: !foundation.kIsWeb,
               mathematical: mathematical,
               onModeChanged: (value) => mathematical = value,
               onActivate: () => activated = true,
@@ -1178,7 +1179,7 @@ void main() {
 
         await tester.pumpWidget(app());
 
-        expect(MathFormulaField.supported, isFalse);
+        expect(MathFormulaField.supported, foundation.kIsWeb);
         expect(find.byType(InAppWebView), findsNothing);
         expect(find.byTooltip('切换到数学键盘（内置公式预览）'), findsOneWidget);
         expect(find.byType(TextField), findsOneWidget);
@@ -1315,6 +1316,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: MathFormulaField(
+              showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
               onModeChanged: (_) {},
@@ -1356,6 +1358,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: MathFormulaField(
+              showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
               onModeChanged: (_) {},
@@ -1408,6 +1411,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: MathFormulaField(
+              showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
               onModeChanged: (_) {},
@@ -1464,6 +1468,7 @@ void main() {
       Widget app(TextEditingController controller) => MaterialApp(
         home: Scaffold(
           body: MathFormulaField(
+            showWebView: !foundation.kIsWeb,
             controller: controller,
             mathematical: true,
             onModeChanged: (_) {},
@@ -1509,6 +1514,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: MathFormulaField(
+              showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
               onModeChanged: (_) {},
@@ -1585,6 +1591,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: MathFormulaField(
+              showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
               onModeChanged: (_) {},
@@ -1638,6 +1645,7 @@ void main() {
       Widget app(TextEditingController controller) => MaterialApp(
         home: Scaffold(
           body: MathFormulaField(
+            showWebView: !foundation.kIsWeb,
             controller: controller,
             mathematical: true,
             onModeChanged: (_) {},
@@ -1750,6 +1758,9 @@ void main() {
       );
       native.params.onWebViewCreated!(controller);
       native.params.onLoadStop!(controller, null);
+      native.controller.handler!([
+        {'type': 'ready', 'revision': -1},
+      ]);
       await tester.pumpAndSettle();
 
       final staleRevision = key.currentState!.revision;

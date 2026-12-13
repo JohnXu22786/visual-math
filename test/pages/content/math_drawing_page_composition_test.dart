@@ -90,8 +90,11 @@ void main() {
       expect(find.byType(MathCanvas), findsOneWidget);
       expect(find.byType(MathCanvas3D, skipOffstage: false), findsOneWidget);
       expect(find.byType(MathFormulaField), findsOneWidget);
-      expect(find.byType(InAppWebView), findsOneWidget);
-      expect(webViewPlatform.created, isTrue);
+      expect(
+        find.byType(kIsWeb ? HtmlElementView : InAppWebView),
+        findsOneWidget,
+      );
+      expect(webViewPlatform.created, !kIsWeb);
       expect(find.byTooltip('添加公式'), findsOneWidget);
       expect(find.byTooltip('放大'), findsOneWidget);
       expect(find.byTooltip('缩小'), findsOneWidget);
@@ -213,18 +216,17 @@ void main() {
     expect(preferences.getBool('math_drawing_mathematical_input'), isTrue);
   });
 
-  testWidgets('unsupported platform uses source editor without WebView', (
-    tester,
-  ) async {
+  testWidgets('unsupported or disabled host uses source input', (tester) async {
     final previousPlatform = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     try {
-      expect(MathFormulaField.supported, isFalse);
+      expect(MathFormulaField.supported, kIsWeb);
       await tester.pumpWidget(
         const MaterialApp(
           home: MathDrawingPage(
             initialExpression: 'x',
-            initialShowWebView: true,
+            initialShowWebView: !kIsWeb,
+            initialMathematicalMode: kIsWeb ? false : null,
           ),
         ),
       );
