@@ -24,7 +24,11 @@ void main() {
         addTearDown(tester.view.resetViewPadding);
 
         await tester.pumpWidget(
-          buildTestExampleApp(const MathDrawingStorage()),
+          await buildTestExampleApp(
+            const MathDrawingStorage(),
+            runtimeAvailable: false,
+            runtimePreference: LinuxWebKitPreference.automatic,
+          ),
         );
         await pumpStartupToWorkspace(tester);
         final page = tester.state<MathDrawingPageState>(
@@ -41,6 +45,12 @@ void main() {
         tester.view.physicalSize = const Size(800, 360);
         await tester.pumpAndSettle();
 
+        expect(
+          find.text(
+            'WebKitGTK 4.1 is missing. Source editing and preview remain available.',
+          ),
+          findsNothing,
+        );
         final keyboard = tester.getRect(find.byType(MathKeyboard));
         final canvas = tester.getRect(find.byType(MathCanvas).first);
         expect(keyboard.height, greaterThanOrEqualTo(220));
@@ -71,7 +81,9 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(buildTestExampleApp(const MathDrawingStorage()));
+      await tester.pumpWidget(
+        await buildTestExampleApp(const MathDrawingStorage()),
+      );
       await pumpStartupToWorkspace(tester);
       final page = tester.state<MathDrawingPageState>(
         find.byType(MathDrawingPage),

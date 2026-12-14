@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,7 +20,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
 
         await tester.pumpWidget(
-          buildTestExampleApp(const MathDrawingStorage()),
+          await buildTestExampleApp(const MathDrawingStorage()),
         );
         await pumpStartupToWorkspace(tester);
         await tester.tap(
@@ -37,9 +38,11 @@ void main() {
                 'Appearance',
                 'Input',
                 'Math input',
-                'Linux runtime',
-                'Math editor runtime',
-                'WebKitGTK 4.1 status',
+                if (!kIsWeb) ...[
+                  'Linux runtime',
+                  'Math editor runtime',
+                  'WebKitGTK 4.1 status',
+                ],
                 'Developer',
                 'Developer examples',
                 'Host-owned controls demo',
@@ -61,9 +64,7 @@ void main() {
                 '外观',
                 '输入',
                 '数学输入',
-                'Linux 运行环境',
-                '公式编辑运行环境',
-                'WebKitGTK 4.1 状态',
+                if (!kIsWeb) ...['Linux 运行环境', '公式编辑运行环境', 'WebKitGTK 4.1 状态'],
                 '开发者',
                 '开发者示例',
                 '宿主控件组合示例',

@@ -88,16 +88,22 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _loadLinuxSettings() async {
-    final results = await Future.wait<Object?>([
-      SharedPreferences.getInstance(),
-      Future.value(_detectLinuxInstallGuide()),
-    ]);
+    SharedPreferences? preferences;
+    try {
+      preferences = await SharedPreferences.getInstance();
+    } on Object {
+      // Runtime help remains usable if preferences are unavailable.
+    }
+    final guide = _detectLinuxInstallGuide();
     if (!mounted) return;
-    final preferences = results[0] as SharedPreferences;
     setState(() {
-      _noticeSuppressed =
-          preferences.getBool('linux.runtime.notice.disabled') ?? false;
-      _installGuide = results[1] as LinuxInstallGuide;
+      try {
+        _noticeSuppressed =
+            preferences?.getBool('linux.runtime.notice.disabled') ?? false;
+      } on Object {
+        _noticeSuppressed = false;
+      }
+      _installGuide = guide;
     });
   }
 
@@ -131,8 +137,17 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _setNoticeSuppressed(bool suppressed) async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('linux.runtime.notice.disabled', suppressed);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!await preferences.setBool(
+        'linux.runtime.notice.disabled',
+        suppressed,
+      )) {
+        return;
+      }
+    } on Object {
+      return;
+    }
     if (mounted) {
       setState(() => _noticeSuppressed = suppressed);
       widget.onNoticeSuppressionChanged(suppressed);

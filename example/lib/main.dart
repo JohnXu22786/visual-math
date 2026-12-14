@@ -362,11 +362,18 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   }
 
   Future<void> _loadRuntimeNoticePreference() async {
-    final preferences = await SharedPreferences.getInstance();
+    var suppressed = false;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      suppressed =
+          preferences.getBool('linux.runtime.notice.disabled') ?? false;
+    } on Object {
+      // A preference backend failure should leave the notice at its default
+      // enabled state without preventing entry to the drawing workspace.
+    }
     if (!mounted) return;
     setState(() {
-      _runtimeNoticeSuppressed =
-          preferences.getBool('linux.runtime.notice.disabled') ?? false;
+      _runtimeNoticeSuppressed = suppressed;
       _runtimeNoticePreferencesLoaded = true;
     });
   }
@@ -380,9 +387,17 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   }
 
   Future<void> _disableRuntimeNotices() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('linux.runtime.notice.disabled', true);
-    _syncRuntimeNoticeSuppression(true);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setBool(
+        'linux.runtime.notice.disabled',
+        true,
+      );
+      if (!saved) return;
+      _syncRuntimeNoticeSuppression(true);
+    } on Object {
+      // Keep the notice available when persistent opt-out cannot be saved.
+    }
   }
 
   void _syncRuntimeNoticeSuppression(bool suppressed) {
@@ -475,10 +490,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
                   onPressed: _dismissRuntimeNoticeForSession,
                   child: Text(isEnglish ? 'Later' : '稍后'),
                 ),
-                IconButton(
-                  tooltip: isEnglish ? 'Do not remind me' : '不再提醒',
+                TextButton(
                   onPressed: _disableRuntimeNotices,
-                  icon: const Icon(Icons.close),
+                  child: Text(isEnglish ? "Don't remind me" : '不再提醒'),
                 ),
               ],
             );
@@ -543,6 +557,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final height =
         media.size.height - media.padding.vertical - media.viewInsets.bottom;
     final short = height < 360;
+    final runtimeNoticeHasRoom =
+        height >= 480 && media.viewInsets.bottom == 0 && !_keyboardOpen;
     final titles = _destinations;
     final warning = widget.warningSummary;
     final compactWarning = warning != null && height < 480;
@@ -640,7 +656,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         bottom: false,
         child: Column(
           children: [
-            if (_showRuntimeNotice) _runtimeNotice(context),
+            if (_showRuntimeNotice && runtimeNoticeHasRoom)
+              _runtimeNotice(context),
             if (warning != null && !compactWarning)
               Container(
                 width: double.infinity,

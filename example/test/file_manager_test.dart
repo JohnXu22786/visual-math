@@ -112,7 +112,7 @@ void main() {
       });
       setScreen(tester, const Size(390, 844));
       final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
-      await tester.pumpWidget(buildTestExampleApp(storage));
+      await tester.pumpWidget(await buildTestExampleApp(storage));
       await pumpStartupToWorkspace(tester);
       await tester.tap(find.text('Files'));
       await tester.pumpAndSettle();
@@ -209,7 +209,7 @@ void main() {
       setScreen(tester, const Size(240, 240));
       tester.view.padding = FakeViewPadding(top: 24, bottom: bottom);
       addTearDown(tester.view.resetPadding);
-      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
       await pumpStartupToWorkspace(tester);
       await tester.tap(find.byTooltip('更多'));
       await tester.pumpAndSettle();
@@ -231,7 +231,7 @@ void main() {
       setScreen(tester, const Size(844, 390));
       tester.view.padding = const FakeViewPadding(top: 24);
       addTearDown(tester.view.resetPadding);
-      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
       await pumpStartupToWorkspace(tester);
       await tester.tap(find.byTooltip('添加公式'));
       await tester.pumpAndSettle();
@@ -255,7 +255,13 @@ void main() {
     setScreen(tester, const Size(320, 240));
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await tester.pumpWidget(
+      await buildTestExampleApp(
+        MemoryDrawings(),
+        runtimeAvailable: false,
+        runtimePreference: LinuxWebKitPreference.automatic,
+      ),
+    );
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
@@ -282,7 +288,7 @@ void main() {
     setScreen(tester, const Size(480, 240));
     tester.view.padding = const FakeViewPadding(top: 24);
     addTearDown(tester.view.resetPadding);
-    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
@@ -290,6 +296,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'WebKitGTK 4.1 is missing. Source editing and preview remain available.',
+      ),
+      findsNothing,
+    );
     final canvas = find.byType(MathCanvas3D);
     expect(tester.getSize(canvas).height, greaterThanOrEqualTo(48));
     final controller = tester
@@ -319,7 +331,7 @@ void main() {
     final storage = MemoryDrawings()
       ..items['A'] = document('A')
       ..loadGate = Completer<void>();
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     Future<void> tap(Finder target) async {
       await tester.tap(target);
@@ -357,7 +369,7 @@ void main() {
         return null;
       },
     );
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     Future<void> tap(Finder target) async {
       await tester.tap(target);
@@ -386,7 +398,7 @@ void main() {
       'math_drawing_mathematical_input': false,
     });
     setScreen(tester, const Size(390, 844));
-    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
     await pumpStartupToWorkspace(tester);
     final controller = tester
         .widget<MathDrawingPage>(find.byType(MathDrawingPage))
@@ -410,7 +422,13 @@ void main() {
       'math_drawing_mathematical_input': true,
     });
     setScreen(tester, const Size(390, 844));
-    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await tester.pumpWidget(
+      await buildTestExampleApp(
+        MemoryDrawings(),
+        runtimeAvailable: false,
+        runtimePreference: LinuxWebKitPreference.automatic,
+      ),
+    );
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pumpAndSettle();
@@ -456,7 +474,7 @@ void main() {
       'math_drawing_mathematical_input': true,
     });
     setScreen(tester, const Size(390, 844));
-    await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+    await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
     await pumpStartupToWorkspace(tester);
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pumpAndSettle();
@@ -481,7 +499,7 @@ void main() {
     final storage = MemoryDrawings()
       ..items['A'] = document('A')
       ..renameGate = Completer<void>();
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     Future<void> tap(Finder target) async {
       await tester.tap(target);
@@ -511,7 +529,7 @@ void main() {
       });
       setScreen(tester, const Size(1080, 720));
       final storage = MemoryDrawings()..items['A'] = document('A');
-      await tester.pumpWidget(buildTestExampleApp(storage));
+      await tester.pumpWidget(await buildTestExampleApp(storage));
       await pumpStartupToWorkspace(tester);
       Future<void> tap(Finder target) async {
         await tester.tap(target);
@@ -560,7 +578,7 @@ void main() {
       setScreen(tester, const Size(240, 700));
       tester.platformDispatcher.textScaleFactorTestValue = 1.5;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await tester.pumpWidget(buildTestExampleApp(MemoryDrawings()));
+      await tester.pumpWidget(await buildTestExampleApp(MemoryDrawings()));
       await pumpStartupToWorkspace(tester);
       final add = find.byTooltip(en ? 'Add formula' : '添加公式');
       expect(tester.getSize(add), const Size(48, 48));
@@ -602,7 +620,7 @@ void main() {
     });
     setScreen(tester, const Size(390, 844));
     final storage = MemoryDrawings()..items['A'] = document('A');
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     Future<void> tap(Finder target) async {
       await tester.tap(target);
@@ -665,7 +683,7 @@ void main() {
     final storage = MemoryDrawings()
       ..items['A'] = document('A')
       ..failSaving = true;
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     Future<void> tap(Finder target) async {
       await tester.tap(target);
@@ -698,7 +716,7 @@ void main() {
     final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
     setScreen(tester, const Size(844, 390));
     addTearDown(tester.view.resetViewInsets);
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
@@ -855,7 +873,7 @@ void main() {
       setScreen(tester, const Size(390, 844));
       final storage = MemoryDrawings()
         ..items['Existing'] = document('Existing');
-      await tester.pumpWidget(buildTestExampleApp(storage));
+      await tester.pumpWidget(await buildTestExampleApp(storage));
       await pumpStartupToWorkspace(tester);
       await tester.tap(
         find.descendant(
@@ -864,7 +882,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text(labels.examples));
+      await tester.scrollUntilVisible(
+        find.text(labels.examples),
+        250,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.text(labels.examples));
       await tester.pumpAndSettle();
       await tester.tap(find.text(labels.files));
@@ -903,7 +925,7 @@ void main() {
     });
     setScreen(tester, const Size(390, 844));
     final storage = MemoryDrawings();
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
@@ -984,7 +1006,7 @@ void main() {
       ..items.addAll({
         for (final name in ['Alpha', 'Beta', 'Gamma']) name: document(name),
       });
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
@@ -1040,7 +1062,7 @@ void main() {
     setScreen(tester, const Size(1100, 780));
     final storage = MemoryDrawings()
       ..items.addAll({'Beta': document('Beta'), 'Alpha': document('Alpha')});
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(
