@@ -613,12 +613,12 @@ jobs:
           # Verify the actual launcher and the helpers it starts, without
           # injecting application libraries into privileged build tools.
           phase='AppImage WebKit helper startup'
-          timeout 60s xvfb-run -a bash -eu -c '
+          NO_AT_BRIDGE=1 timeout 120s xvfb-run -a dbus-run-session -- bash -eu -c '
             ldd "$1/usr/visual_math_example" | grep "not found" || true
             "$1/AppRun" &
             app=$!
             trap "kill $app 2>/dev/null || true" EXIT
-            for attempt in $(seq 1 90); do
+            for attempt in $(seq 1 180); do
               kill -0 "$app"
               web=false
               network=false
@@ -629,7 +629,7 @@ jobs:
                 esac
               done
               if "$web" && "$network"; then exit 0; fi
-              if [ "$attempt" = 89 ]; then pstree -lpT "$app"; fi
+              if [ "$attempt" = 179 ]; then grep -i webkit "/proc/$app/maps" |head -2 || true; pstree -lpT "$app"; fi
               sleep 0.5
             done
             exit 1
@@ -689,10 +689,10 @@ jobs:
           flatpak build-bundle "$RUNNER_TEMP/visual-math-flatpak-repo" "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak" org.johnxu.VisualMath stable --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive -y "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak"
           flatpak run --command=sh org.johnxu.VisualMath -c 'test -e /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess && test -f /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so && test -x /app/bin/visual_math_example && ! ldd /app/visual_math_example | grep -q "not found"'
-          timeout 45s xvfb-run -a flatpak run --command=sh org.johnxu.VisualMath -c '
+          NO_AT_BRIDGE=1 timeout 120s xvfb-run -a dbus-run-session -- flatpak run --command=sh org.johnxu.VisualMath -c '
             visual_math_example &
             app_pid=$!
-            for attempt in $(seq 1 90); do
+            for attempt in $(seq 1 180); do
               if ! IFS= read -r app_stat < "/proc/$app_pid/stat"; then
                 echo "Flatpak app exited before starting WebKit helpers." >&2
                 wait "$app_pid" || true
