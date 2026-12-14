@@ -38,3 +38,6 @@ export 'src/widgets/math_canvas_webview.dart'
 export 'src/widgets/math_formula_field.dart';
 export 'src/widgets/math_keyboard.dart';
 export 'src/widgets/math_parameter_controls.dart';
+export 'src/widgets/linux_webkit_runtime_stub.dart'
+    if (dart.library.io) 'src/widgets/linux_webkit_runtime.dart'
+    show LinuxWebKitPreference, LinuxWebKitRuntime, LinuxWebKitStatus;
