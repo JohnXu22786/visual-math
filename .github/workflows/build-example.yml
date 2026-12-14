@@ -548,7 +548,13 @@ jobs:
           RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
         run: |
           cd build/linux/x64/release/bundle
-          zip -r "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.zip" .
+          archive="$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.zip"
+          zip -r "$archive" .
+          unpacked=$(mktemp -d)
+          unzip -q "$archive" -d "$unpacked"
+          status=0
+          timeout 15s xvfb-run -a "$unpacked/visual_math_example" || status=$?
+          test "$status" -eq 124
       - if: matrix.target == 'linux'
         name: Build and validate Linux packages
         working-directory: example
@@ -634,16 +640,17 @@ jobs:
           rm -rf squashfs-root
           no_webkit_status=0
           docker run --rm -v "$appimage:/tmp/visual-math.AppImage:ro" ubuntu:24.04 \
-            bash -euxc 'apt-get update; apt-get install -y xvfb libgtk-3-0t64 libgles2; if ! ldconfig -p >/tmp/ldconfig-cache.txt; then echo "ldconfig failed in no-WebKit test container" >&2; exit 1; fi; if grep -q libwebkit2gtk-4.1 /tmp/ldconfig-cache.txt; then echo "WebKitGTK is installed in no-WebKit test container" >&2; exit 1; fi; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage' \
+            bash -euxc 'apt-get update; apt-get install -y xvfb xauth libgtk-3-0t64 libgles2 libsecret-1-0 libgl1-mesa-dri libgl1 libegl1 dbus-x11;  if ! ldconfig -p >/tmp/ldconfig-cache.txt; then echo "ldconfig failed in no-WebKit test container" >&2; exit 1; fi; if grep -q libwebkit2gtk-4.1 /tmp/ldconfig-cache.txt; then echo "WebKitGTK is installed in no-WebKit test container" >&2; exit 1; fi; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage' >"$RUNNER_TEMP/appimage.log" 2>&1 \
             || no_webkit_status=$?
           if [ "$no_webkit_status" -ne 124 ]; then
-            echo "AppImage startup without system WebKitGTK exited unexpectedly: $no_webkit_status" >&2
+            tail -5 "$RUNNER_TEMP/appimage.log" | sed "s/^/::error::Container /"
+            echo "::error::AppImage startup without system WebKitGTK exited unexpectedly: $no_webkit_status" >&2
             exit 1
           fi
           appimage_status=0
           timeout 30s xvfb-run -a "$appimage" || appimage_status=$?
           if [ "$appimage_status" -ne 124 ]; then
-            echo "System-WebKit AppImage smoke run exited unexpectedly: $appimage_status" >&2
+            echo "::error::System-WebKit AppImage smoke run exited unexpectedly: $appimage_status" >&2
             exit 1
           fi
 
@@ -778,9 +785,21 @@ jobs:
           cp -R "$app_path" build/ios/ipa/Payload/
           cd build/ios/ipa
           zip -r "$GITHUB_WORKSPACE/visual-math-ios-unsigned-release-${RELEASE_TAG}.ipa" Payload/
-      - uses: actions/upload-artifact@v4
+      - if: matrix.target == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-math-linux-x64-release-${{ inputs.ref || github.ref_name }}
+          path: |
+            visual-math-linux-x64-release-${{ inputs.ref || github.ref_name }}.zip
+            visual-math-linux-x64-release-${{ inputs.ref || github.ref_name }}.deb
+            visual-math-linux-x64-release-${{ inputs.ref || github.ref_name }}.flatpak
+            visual-math-linux-x64-system-webkit-release-${{ inputs.ref || github.ref_name }}.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - if: matrix.target != 'linux'
+        uses: actions/upload-artifact@v4
         with:
           name: visual-math-${{ matrix.artifact }}-release-${{ inputs.ref || github.ref_name }}
-          path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-arm64-v8a-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}*-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
+          path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-arm64-v8a-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
           if-no-files-found: error
           retention-days: 7
