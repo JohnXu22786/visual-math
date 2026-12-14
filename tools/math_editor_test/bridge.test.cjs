@@ -976,3 +976,40 @@ test('host focus follows accepted clipboard edits and skips stale ones', async (
     assert.deepEqual(focus, [true, true, false]);
   } finally { dom.window.close(); }
 });
+
+test('a printable key mapped to Escape stays in math mode on WebKitGTK', async () => {
+  const {dom, w, field, bridge} = await editor();
+  try {
+    w.webkit = {messageHandlers: {visualMath: {}}};
+    bridge.connectWeb(() => {});
+    bridge.setSource('x', 1);
+    field.position = field.lastOffset;
+    const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    const key = new w.KeyboardEvent('keydown', {
+      key: '2', code: 'Escape', composed: true, bubbles: true, cancelable: true,
+    });
+    assert.equal(sink.dispatchEvent(key), true);
+    sink.dispatchEvent(new w.InputEvent('input', {data: '2', inputType: 'insertText'}));
+    assert.equal(bridge.snapshot().latex.replaceAll(' ', ''), 'x2');
+  } finally { dom.window.close(); }
+});
+
+test('WebKitGTK leaves Escape, shortcuts and composition with MathLive', async () => {
+  const {dom, w, field} = await editor();
+  try {
+    w.webkit = {messageHandlers: {visualMath: {}}};
+    const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    let received = 0;
+    sink.addEventListener('keydown', event => {
+      received++;
+      event.stopImmediatePropagation();
+    }, true);
+    for (const options of [{key:'Escape'}, {ctrlKey:true}, {metaKey:true},
+                           {altKey:true}, {isComposing:true}]) {
+      sink.dispatchEvent(new w.KeyboardEvent('keydown', {
+        key:'2', code:'Escape', composed:true, bubbles:true, ...options,
+      }));
+    }
+    assert.equal(received, 5);
+  } finally { dom.window.close(); }
+});

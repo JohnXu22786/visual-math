@@ -548,6 +548,16 @@
   field.addEventListener('mount', installNativeTracking);
   installNativeTracking();
   updateInputAvailability();
+  // Wayland virtual keyboards can assign a printable character to the
+  // physical Escape key. Let WebKit insert it without MathLive opening
+  // LaTeX mode on keydown. Do not cancel the browser's native input.
+  field.addEventListener('keydown', event => {
+    if (window.webkit?.messageHandlers?.visualMath &&
+        event.code === 'Escape' && event.key?.length === 1 &&
+        !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.stopPropagation();
+    }
+  }, true);
   field.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); send('submit'); }
     // Chromium can focus the iframe's contenteditable sink without creating
