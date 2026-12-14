@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'canvas_controller.dart';
+import 'linux_webkit_runtime.dart';
 
 class LinuxPage implements CanvasController {
   LinuxPage() : id = _next++;
@@ -87,15 +88,19 @@ class _LinuxWebKitState extends State<LinuxWebKit> {
         WidgetsBinding.instance.ensureVisualUpdate();
       }
     } catch (_) {
-      if (mounted) widget.onError(_page);
+      if (!mounted) return;
+      LinuxWebKitRuntime.instance.reportRuntimeFailure();
+      widget.onError(_page);
     }
   }
 
   Future<void> _receive(String event, List args) async {
+    if (!mounted) return;
     switch (event) {
       case 'message':
         widget.onMessage(_page, args[1] as String);
       case 'failed':
+        LinuxWebKitRuntime.instance.reportRuntimeFailure();
         widget.onError(_page);
       case 'loaded':
         try {

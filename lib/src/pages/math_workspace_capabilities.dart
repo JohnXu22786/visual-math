@@ -38,7 +38,8 @@ class MathWorkspaceCapabilities {
     mathLiveEditor:
         kIsWeb ||
         _mathLivePlatforms.contains(defaultTargetPlatform) ||
-        (defaultTargetPlatform == TargetPlatform.linux && hasLinuxWebKit),
+        (defaultTargetPlatform == TargetPlatform.linux &&
+            linuxWebKitCapabilityAvailable),
     sourceEditorFallback: true,
     mathCanvasWebViewRequiresNetwork: false,
     flutterCanvasesRequireNetwork: false,
