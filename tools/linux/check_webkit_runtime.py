@@ -454,6 +454,11 @@ def main() -> int:
         action="store_true",
         help="use the current display instead of starting xvfb-run (for Flatpak)",
     )
+    parser.add_argument(
+        "--preserve-library-path",
+        action="store_true",
+        help="keep LD_LIBRARY_PATH order for testing a system runtime with an application environment",
+    )
     args = parser.parse_args()
     deadline = time.monotonic() + args.timeout
     root = args.runtime_root.resolve()
@@ -481,22 +486,23 @@ def main() -> int:
         return 1
 
     env = os.environ.copy()
-    library_dirs = [library.parent]
-    for relative in (
-        "lib",
-        "lib64",
-        "lib/x86_64-linux-gnu",
-        "usr/lib",
-        "usr/lib64",
-        "usr/lib/x86_64-linux-gnu",
-    ):
-        candidate = root / relative
-        if candidate.is_dir() and candidate not in library_dirs:
-            library_dirs.append(candidate)
-    library_path = [str(path) for path in library_dirs]
-    if env.get("LD_LIBRARY_PATH"):
-        library_path.append(env["LD_LIBRARY_PATH"])
-    env["LD_LIBRARY_PATH"] = os.pathsep.join(library_path)
+    if not args.preserve_library_path:
+        library_dirs = [library.parent]
+        for relative in (
+            "lib",
+            "lib64",
+            "lib/x86_64-linux-gnu",
+            "usr/lib",
+            "usr/lib64",
+            "usr/lib/x86_64-linux-gnu",
+        ):
+            candidate = root / relative
+            if candidate.is_dir() and candidate not in library_dirs:
+                library_dirs.append(candidate)
+        library_path = [str(path) for path in library_dirs]
+        if env.get("LD_LIBRARY_PATH"):
+            library_path.append(env["LD_LIBRARY_PATH"])
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(library_path)
     env["WEBKIT_EXEC_PATH"] = str(web_process.parent)
     # Page-title verification uses X11; xvfb-run must therefore own the GTK window.
     env["GDK_BACKEND"] = "x11"

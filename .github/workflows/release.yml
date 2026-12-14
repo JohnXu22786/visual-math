@@ -50,6 +50,7 @@ jobs:
     with:
       ref: ${{ github.event.release.tag_name || inputs.tag }}
       require_android_signing: true
+      release_build: true
     secrets:
       KEYSTORE: ${{ secrets.KEYSTORE }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

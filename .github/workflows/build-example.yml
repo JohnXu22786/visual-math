@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      release_build:
+        description: Require a real semantic release tag for Linux package versions
+        required: false
+        default: false
+        type: boolean
     secrets:
       KEYSTORE:
         required: false
@@ -81,7 +86,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.release_build && format('refs/tags/{0}', inputs.ref || github.ref_name) || inputs.ref || github.ref }}
+      - name: Checkout package tooling from the workflow revision
+        if: matrix.target == 'linux'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: _package_tools
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.8
@@ -91,7 +102,7 @@ jobs:
         name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev libgles2 flatpak flatpak-builder xvfb x11-utils iproute2 patchelf
       - if: matrix.target == 'apk'
         uses: actions/setup-java@v4
         with:
@@ -538,6 +549,177 @@ jobs:
         run: |
           cd build/linux/x64/release/bundle
           zip -r "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.zip" .
+      - if: matrix.target == 'linux'
+        name: Build and validate Linux packages
+        working-directory: example
+        env:
+          RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
+          RELEASE_BUILD: ${{ inputs.release_build }}
+        run: |
+          set -euo pipefail
+          python3 ../_package_tools/tools/linux/test_package_linux.py
+          bundle="$PWD/build/linux/x64/release/bundle"
+          icon="$PWD/assets/brand/visual-math-app-icon.png"
+          package_tag="$RELEASE_TAG"
+          if [[ ! "$package_tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            if [ "$RELEASE_BUILD" = 'true' ]; then
+              echo "Unsupported Linux release tag: $RELEASE_TAG" >&2
+              exit 1
+            fi
+            package_tag="v0.0.0-ci.${GITHUB_SHA}"
+          fi
+          python3 ../_package_tools/tools/linux/package_linux.py --bundle "$bundle" --icon "$icon" --tag "$package_tag" deb \
+            --output "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb"
+          dpkg-deb --info "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb"
+          dpkg-deb --extract "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb" "$RUNNER_TEMP/visual-math-deb-check"
+          test -x "$RUNNER_TEMP/visual-math-deb-check/opt/visual-math/visual_math_example"
+          dpkg-deb --contents "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb" | grep -q 'usr/share/applications/visual-math.desktop'
+          sudo dpkg --install "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb"
+          test -x /opt/visual-math/visual_math_example
+          set +e
+          timeout 30s xvfb-run -a /opt/visual-math/visual_math_example
+          deb_status=$?
+          set -e
+          if [ "$deb_status" -ne 124 ]; then
+            echo "Debian package smoke run exited unexpectedly: $deb_status" >&2
+            exit 1
+          fi
+          sudo dpkg --remove visual-math
+          test ! -e /opt/visual-math/visual_math_example
+
+          linuxdeploy="$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
+          appimagetool="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          curl --fail --location --retry 3 --output "$linuxdeploy" https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  '"$linuxdeploy" | sha256sum --check --status
+          curl --fail --location --retry 3 --output "$appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  '"$appimagetool" | sha256sum --check --status
+          chmod +x "$linuxdeploy" "$appimagetool"
+          appdir="$RUNNER_TEMP/visual-math.AppDir"
+          python3 ../_package_tools/tools/linux/package_linux.py --bundle "$bundle" --icon "$icon" --tag "$package_tag" appdir --output "$appdir"
+          export APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="$appimagetool"
+          "$linuxdeploy" --appdir "$appdir"
+          python3 ../_package_tools/tools/linux/link_appdir_webkit.py "$appdir"
+          appimage="$GITHUB_WORKSPACE/visual-math-linux-x64-system-webkit-release-${RELEASE_TAG}.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 VERSION="$RELEASE_TAG" "$appimagetool" "$appdir" "$appimage"
+          chmod +x "$appimage"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          appdir_runtime="$PWD/squashfs-root"
+          python3 ../_package_tools/tools/linux/validate_appdir.py "$appdir_runtime"
+          export LD_LIBRARY_PATH="$appdir_runtime/usr/lib:$appdir_runtime/usr/lib/x86_64-linux-gnu"
+          python3 ../_package_tools/tools/linux/check_webkit_runtime.py /usr --timeout 45 --preserve-library-path
+          cd "$GITHUB_WORKSPACE"
+          flutter pub get
+          if [ -f test/widgets/linux_webkit_test.dart ]; then
+            flutter test --no-pub test/widgets/linux_webkit_test.dart
+          fi
+          if [ -f examples/sdk_consumer/integration_test/sdk_runtime_test.dart ]; then
+            cd examples/sdk_consumer
+            flutter create --platforms=linux .
+            flutter pub get
+            sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
+              FLUTTER_ROOT="$FLUTTER_ROOT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+              LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+              unshare --net -- bash -c '
+                ip link set lo up
+                exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
+                  bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a \
+                    flutter test --no-pub integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
+              '
+            cd "$GITHUB_WORKSPACE"
+          fi
+          cd example
+          rm -rf squashfs-root
+          set +e
+          docker run --rm -v "$appimage:/tmp/visual-math.AppImage:ro" ubuntu:24.04 \
+            bash -euxc 'apt-get update; apt-get install -y xvfb; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage'
+          no_webkit_status=$?
+          set -e
+          if [ "$no_webkit_status" -ne 124 ]; then
+            echo "AppImage startup without system WebKitGTK exited unexpectedly: $no_webkit_status" >&2
+            exit 1
+          fi
+          set +e
+          timeout 30s xvfb-run -a "$appimage"
+          appimage_status=$?
+          set -e
+          if [ "$appimage_status" -ne 124 ]; then
+            echo "System-WebKit AppImage smoke run exited unexpectedly: $appimage_status" >&2
+            exit 1
+          fi
+
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//49 org.gnome.Sdk//49
+          flatpak_source="$RUNNER_TEMP/visual-math-flatpak-source"
+          python3 ../_package_tools/tools/linux/package_linux.py --bundle "$bundle" --icon "$icon" --tag "$package_tag" flatpak-source --output "$flatpak_source"
+          cat > "$RUNNER_TEMP/org.johnxu.VisualMath.yml" <<EOF
+          app-id: org.johnxu.VisualMath
+          runtime: org.gnome.Platform
+          runtime-version: '49'
+          sdk: org.gnome.Sdk
+          command: visual_math_example
+          finish-args:
+            - --share=ipc
+            - --socket=fallback-x11
+            - --socket=wayland
+            - --device=dri
+            - --share=network
+            - --talk-name=org.freedesktop.portal.Desktop
+          modules:
+            - name: visual-math
+              buildsystem: simple
+              build-commands:
+                - install -d /app
+                - cp -a . /app/
+                - install -Dm644 visual-math.desktop /app/share/applications/org.johnxu.VisualMath.desktop
+                - install -Dm644 org.johnxu.VisualMath.png /app/share/icons/hicolor/512x512/apps/org.johnxu.VisualMath.png
+                - install -Dm755 visual-math-launcher /app/bin/visual_math_example
+                - rm -f /app/visual-math.desktop /app/org.johnxu.VisualMath.png /app/visual-math-launcher
+              sources:
+                - type: dir
+                  path: $flatpak_source
+          EOF
+          mkdir -p "$RUNNER_TEMP/visual-math-flatpak-repo"
+          flatpak-builder --user --force-clean --default-branch=stable --repo="$RUNNER_TEMP/visual-math-flatpak-repo" "$RUNNER_TEMP/visual-math-flatpak-build" "$RUNNER_TEMP/org.johnxu.VisualMath.yml"
+          flatpak build-bundle "$RUNNER_TEMP/visual-math-flatpak-repo" "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak" org.johnxu.VisualMath stable --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak"
+          flatpak run --command=sh org.johnxu.VisualMath -c 'test -e /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess && test -f /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so && test -x /app/bin/visual_math_example && ! ldd /app/visual_math_example | grep -q "not found"'
+          timeout 45s xvfb-run -a flatpak run --command=sh org.johnxu.VisualMath -c '
+            visual_math_example &
+            app_pid=$!
+            for attempt in $(seq 1 90); do
+              if ! IFS= read -r app_stat < "/proc/$app_pid/stat"; then
+                echo "Flatpak app exited before starting WebKit helpers." >&2
+                wait "$app_pid" || true
+                exit 1
+              fi
+              app_state=${app_stat##*) }
+              app_state=${app_state%% *}
+              if [ "$app_state" = Z ]; then
+                echo "Flatpak app exited before starting WebKit helpers." >&2
+                wait "$app_pid" || true
+                exit 1
+              fi
+              has_web=false
+              has_network=false
+              for process in /proc/[0-9]*; do
+                executable=$(readlink -f "$process/exe" 2>/dev/null || true)
+                if [ "$executable" = /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess ]; then has_web=true; fi
+                if [ "$executable" = /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess ]; then has_network=true; fi
+              done
+              if [ "$has_web" = true ] && [ "$has_network" = true ]; then
+                kill "$app_pid"
+                wait "$app_pid" || true
+                exit 0
+              fi
+              sleep 0.5
+            done
+            echo "Flatpak app did not launch both WebKit helper processes." >&2
+            kill "$app_pid" 2>/dev/null || true
+            wait "$app_pid" || true
+            exit 1
+          '
+          flatpak uninstall --user --noninteractive -y org.johnxu.VisualMath
       - if: matrix.target == 'web'
         name: Archive Web build
         working-directory: example
@@ -599,6 +781,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: visual-math-${{ matrix.artifact }}-release-${{ inputs.ref || github.ref_name }}
-          path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-arm64-v8a-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
+          path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-arm64-v8a-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}*-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
           if-no-files-found: error
           retention-days: 7
