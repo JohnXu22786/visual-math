@@ -17,7 +17,10 @@ bool hasPackageManager(String name) {
   ].any((path) => File(path).existsSync());
 }
 
-bool isPackagedBuild() =>
-    Platform.environment.containsKey('FLATPAK_ID') ||
-    Platform.environment.containsKey('APPIMAGE') ||
-    Platform.environment.containsKey('SNAP');
+// Our AppImage deliberately reuses the host WebKitGTK installation.
+bool isPackagedBuild([Map<String, String>? environment]) {
+  final env = environment ?? Platform.environment;
+  return env.containsKey('FLATPAK_ID') ||
+      env.containsKey('SNAP') ||
+      (environment == null && File('/.flatpak-info').existsSync());
+}

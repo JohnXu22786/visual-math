@@ -221,8 +221,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       const SizedBox(height: 12),
                       Text(
                         isEnglish
-                            ? 'The app uses the system WebKitGTK 4.1 when it is compatible. Installing a package is always your choice; this app never runs the command for you.'
-                            : '兼容时，应用会复用系统中的 WebKitGTK 4.1。是否安装由你决定；应用不会替你执行命令。',
+                            ? 'Automatic mode reuses compatible WebKitGTK 4.1. You decide whether to run any installation command.'
+                            : '自动模式会复用兼容的 WebKitGTK 4.1。安装命令由你自行决定是否执行。',
                       ),
                       const SizedBox(height: 16),
                       Text(
@@ -286,11 +286,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                       const SizedBox(height: 8),
                       _routeDescription(
                         Icons.recycling_outlined,
-                        isEnglish ? 'Reuse system WebKitGTK' : '复用系统 WebKitGTK',
+                        isEnglish ? 'Reuse WebKitGTK' : '复用 WebKitGTK',
                         _systemRouteStatus(runtime, currentGuide, isEnglish),
                         isEnglish
-                            ? 'Best fit for the inline editor and canvas; uses the system runtime and dependencies.'
-                            : '最适合内嵌编辑器和画布；复用系统运行库及其依赖。',
+                            ? 'Enables structured editing and the standalone canvas.'
+                            : '支持结构化公式编辑和独立画布。',
                       ),
                       _routeDescription(
                         Icons.inventory_2_outlined,
@@ -305,8 +305,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                         isEnglish ? 'Portable / sandboxed builds' : '便携版 / 沙盒版',
                         isEnglish ? 'Build dependent' : '取决于构建',
                         isEnglish
-                            ? 'ZIP, AppImage, or Flatpak availability depends on the build; check the release details for its runtime requirements.'
-                            : 'ZIP、AppImage 或 Flatpak 是否可用取决于具体构建；请查看该版本的运行依赖说明。',
+                            ? 'ZIP and AppImage reuse system WebKitGTK. Flatpak supplies it through a shared GNOME runtime. Check the release for available downloads.'
+                            : 'ZIP 和 AppImage 复用系统 WebKitGTK。Flatpak 通过共享的 GNOME 运行环境提供组件。可下载的版本以发布页为准。',
                       ),
                       _routeDescription(
                         Icons.edit_note_outlined,

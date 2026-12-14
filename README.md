@@ -530,6 +530,9 @@ On Linux, Flutter registers the package's GTK plugin. It loads
 A missing library or an incompatible host using libsoup 2 disables these
 views. The Flutter canvases and source editor remain usable.
 
+See the [Linux installation guide](docs/linux.md) for package choices, runtime
+checks, and reminder settings. [中文安装指南](docs/linux.md#linux-安装指南)
+
 ## Offline assets and Web deployment
 
 The editor loads `editor.html`, JavaScript, styles and fonts from the bundled

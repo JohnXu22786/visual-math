@@ -107,6 +107,19 @@ void main() {
       await tester.tap(find.text('Recheck runtime'));
       await tester.pumpAndSettle();
       expect(find.text('WebKitGTK 4.1 available'), findsOneWidget);
+      expect(find.byTooltip('Copy command'), findsNothing);
+      await tester.ensureVisible(find.text('Done'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Draw'));
+      await tester.pumpAndSettle();
+      expect(find.text('Later'), findsNothing);
+      // A new outage after recovery must rearm the session-only notice.
+      runtime.debugLinuxWebKit = false;
+      LinuxWebKitRuntime.instance.refresh();
+      await tester.pumpAndSettle();
+      expect(find.text('Later'), findsOneWidget);
     },
     variant: linux,
     skip: kIsWeb,
