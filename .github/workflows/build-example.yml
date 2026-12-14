@@ -608,6 +608,14 @@ jobs:
           python3 ../_package_tools/tools/linux/validate_appdir.py "$appdir_runtime"
           export LD_LIBRARY_PATH="$appdir_runtime/usr/lib:$appdir_runtime/usr/lib/x86_64-linux-gnu"
           python3 ../_package_tools/tools/linux/check_webkit_runtime.py /usr --timeout 45 --preserve-library-path
+          integration_libs="$RUNNER_TEMP/visual-math-appdir-sdk-libs"
+          mkdir -p "$integration_libs"
+          cp -a "$appdir_runtime/usr/lib/." "$integration_libs/"
+          for application_lib in "$bundle"/lib/*; do
+            if [ -f "$application_lib" ] || [ -L "$application_lib" ]; then
+              rm -f "$integration_libs/${application_lib##*/}"
+            fi
+          done
           cd "$GITHUB_WORKSPACE"
           flutter pub get
           if [ -f test/widgets/linux_webkit_test.dart ]; then
@@ -619,7 +627,7 @@ jobs:
             flutter pub get
             sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
               FLUTTER_ROOT="$FLUTTER_ROOT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
-              LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+              LD_LIBRARY_PATH="$integration_libs:$appdir_runtime/usr/lib/x86_64-linux-gnu" \
               unshare --net -- bash -c '
                 ip link set lo up
                 exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
@@ -632,7 +640,7 @@ jobs:
           rm -rf squashfs-root
           set +e
           docker run --rm -v "$appimage:/tmp/visual-math.AppImage:ro" ubuntu:24.04 \
-            bash -euxc 'apt-get update; apt-get install -y xvfb; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage'
+            bash -euxc 'apt-get update; apt-get install -y xvfb libgtk-3-0t64 libgles2; if ! ldconfig -p >/tmp/ldconfig-cache.txt; then echo "ldconfig failed in no-WebKit test container" >&2; exit 1; fi; if grep -q libwebkit2gtk-4.1 /tmp/ldconfig-cache.txt; then echo "WebKitGTK is installed in no-WebKit test container" >&2; exit 1; fi; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage'
           no_webkit_status=$?
           set -e
           if [ "$no_webkit_status" -ne 124 ]; then
@@ -649,13 +657,13 @@ jobs:
           fi
 
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive -y flathub org.gnome.Platform//49 org.gnome.Sdk//49
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51
           flatpak_source="$RUNNER_TEMP/visual-math-flatpak-source"
           python3 ../_package_tools/tools/linux/package_linux.py --bundle "$bundle" --icon "$icon" --tag "$package_tag" flatpak-source --output "$flatpak_source"
           cat > "$RUNNER_TEMP/org.johnxu.VisualMath.yml" <<EOF
           app-id: org.johnxu.VisualMath
           runtime: org.gnome.Platform
-          runtime-version: '49'
+          runtime-version: '51'
           sdk: org.gnome.Sdk
           command: visual_math_example
           finish-args:
