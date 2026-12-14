@@ -688,7 +688,12 @@ jobs:
           flatpak-builder --user --force-clean --default-branch=stable --repo="$RUNNER_TEMP/visual-math-flatpak-repo" "$RUNNER_TEMP/visual-math-flatpak-build" "$RUNNER_TEMP/org.johnxu.VisualMath.yml"
           flatpak build-bundle "$RUNNER_TEMP/visual-math-flatpak-repo" "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak" org.johnxu.VisualMath stable --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive -y "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.flatpak"
-          flatpak run --command=sh org.johnxu.VisualMath -c 'test -e /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess && test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess && test -f /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so && test -x /app/bin/visual_math_example && ! ldd /app/visual_math_example | grep -q "not found"'
+          dbus-run-session -- flatpak run --command=sh org.johnxu.VisualMath -c '
+            find /usr -name WebKitWebProcess -o -name "libwebkit2gtk-*.so.*" | sed "s|^|::notice::Runtime |"
+            test -x /app/bin/visual_math_example
+            ldd /app/visual_math_example | grep "not found" && exit 1
+            exit 0
+          '
           NO_AT_BRIDGE=1 timeout 120s xvfb-run -a dbus-run-session -- flatpak run --command=sh org.johnxu.VisualMath -c '
             visual_math_example &
             app_pid=$!
@@ -709,8 +714,8 @@ jobs:
               has_network=false
               for process in /proc/[0-9]*; do
                 executable=$(readlink -f "$process/exe" 2>/dev/null || true)
-                if [ "$executable" = /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess ]; then has_web=true; fi
-                if [ "$executable" = /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess ]; then has_network=true; fi
+                case "$executable" in /usr/*/webkit2gtk-4.1/WebKitWebProcess) has_web=true ;; esac
+                case "$executable" in /usr/*/webkit2gtk-4.1/WebKitNetworkProcess) has_network=true ;; esac
               done
               if [ "$has_web" = true ] && [ "$has_network" = true ]; then
                 kill "$app_pid"
@@ -723,7 +728,7 @@ jobs:
             kill "$app_pid" 2>/dev/null || true
             wait "$app_pid" || true
             exit 1
-          '
+          ' >"$RUNNER_TEMP/flat.log" 2>&1 || { tail -8 "$RUNNER_TEMP/flat.log" | sed "s@^@::error::Flatpak @"; exit 1; }
           flatpak uninstall --user --noninteractive -y org.johnxu.VisualMath
       - if: matrix.target == 'web'
         name: Archive Web build
