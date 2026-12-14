@@ -8,6 +8,7 @@ const _backupType = XTypeGroup(
 
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
+    super.key,
     required this.documentStorage,
     required this.isEnglish,
     required this.isActive,
@@ -16,7 +17,9 @@ class _SettingsDestination extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    required this.onNoticeSuppressionChanged,
     this.releaseFetcher,
+    this.linuxInstallGuideDetector,
   });
 
   final MathDrawingStorage documentStorage;
@@ -27,7 +30,9 @@ class _SettingsDestination extends StatefulWidget {
   final Future<void> Function(ThemeMode) onThemeModeChanged;
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
+  final ValueChanged<bool> onNoticeSuppressionChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
+  final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
   @override
   State<_SettingsDestination> createState() => _SettingsDestinationState();
@@ -37,11 +42,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   bool _checkingForUpdates = false;
   bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
+  LinuxWebKitRuntime? _linuxRuntime;
+  LinuxInstallGuide? _installGuide;
+  bool _noticeSuppressed = false;
+  bool _checkingLinuxRuntime = false;
+  LinuxWebKitStatus? _dialogObservedRuntimeStatus;
+  VoidCallback? _updateLinuxHelpDialog;
+
+  bool get _isLinuxHost =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
 
   @override
   void initState() {
     super.initState();
     _refreshMathematicalMode();
+    if (_isLinuxHost) {
+      _linuxRuntime = LinuxWebKitRuntime.instance
+        ..addListener(_linuxRuntimeChanged);
+      _loadLinuxSettings();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkForUpdates(silent: true);
     });
@@ -52,6 +71,479 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) _refreshMathematicalMode();
   }
+
+  @override
+  void dispose() {
+    _linuxRuntime?.removeListener(_linuxRuntimeChanged);
+    super.dispose();
+  }
+
+  void _linuxRuntimeChanged() {
+    final status = _linuxRuntime?.status;
+    if (status != _dialogObservedRuntimeStatus) {
+      _dialogObservedRuntimeStatus = status;
+      _updateLinuxHelpDialog?.call();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadLinuxSettings() async {
+    SharedPreferences? preferences;
+    try {
+      preferences = await SharedPreferences.getInstance();
+    } on Object {
+      // Runtime help remains usable if preferences are unavailable.
+    }
+    final guide = _detectLinuxInstallGuide();
+    if (!mounted) return;
+    setState(() {
+      try {
+        _noticeSuppressed =
+            preferences?.getBool('linux.runtime.notice.disabled') ?? false;
+      } on Object {
+        _noticeSuppressed = false;
+      }
+      _installGuide = guide;
+    });
+  }
+
+  Future<void> _setLinuxPreference(LinuxWebKitPreference preference) async {
+    await _linuxRuntime?.setPreference(preference);
+  }
+
+  Future<void> _refreshLinuxRuntime({bool showMessage = true}) async {
+    final runtime = _linuxRuntime;
+    if (runtime == null || _checkingLinuxRuntime) return;
+    setState(() => _checkingLinuxRuntime = true);
+    try {
+      runtime.refresh();
+      final guide = _detectLinuxInstallGuide();
+      if (mounted) setState(() => _installGuide = guide);
+      if (mounted && showMessage) {
+        final ready = runtime.status == LinuxWebKitStatus.ready;
+        _showMessage(
+          widget.isEnglish
+              ? (ready
+                    ? 'WebKitGTK 4.1 is available. Automatic mode can use it now; restart the app only if it remains unavailable.'
+                    : 'WebKitGTK 4.1 is still unavailable. Review the detected system package or use the basic preview.')
+              : (ready
+                    ? '已检测到 WebKitGTK 4.1；自动模式现在可以使用。如仍不可用，请重启应用。'
+                    : '仍未检测到可用的 WebKitGTK 4.1。请检查系统依赖，或使用基础预览。'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingLinuxRuntime = false);
+    }
+  }
+
+  Future<void> _setNoticeSuppressed(bool suppressed) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!await preferences.setBool(
+        'linux.runtime.notice.disabled',
+        suppressed,
+      )) {
+        return;
+      }
+    } on Object {
+      return;
+    }
+    if (mounted) {
+      setState(() => _noticeSuppressed = suppressed);
+      widget.onNoticeSuppressionChanged(suppressed);
+    }
+  }
+
+  LinuxInstallGuide _detectLinuxInstallGuide() =>
+      widget.linuxInstallGuideDetector?.call() ?? detectLinuxInstallGuide();
+
+  void _syncNoticeSuppressed(bool suppressed) {
+    if (mounted) setState(() => _noticeSuppressed = suppressed);
+  }
+
+  Future<void> _showLinuxHelp() async {
+    final runtime = _linuxRuntime;
+    final guide = _installGuide ?? _detectLinuxInstallGuide();
+    if (!mounted) return;
+    setState(() => _installGuide = guide);
+    final isEnglish = widget.isEnglish;
+    String? dialogFeedback;
+    String? commandFeedback;
+    String? commandFeedbackFor;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: LayoutBuilder(
+          builder: (context, constraints) => ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 620,
+              maxHeight: MediaQuery.sizeOf(context).height * .88,
+            ),
+            child: StatefulBuilder(
+              builder: (context, setDialogState) {
+                _dialogObservedRuntimeStatus = _linuxRuntime?.status;
+                _updateLinuxHelpDialog = () {
+                  if (mounted) {
+                    setDialogState(() => dialogFeedback = null);
+                  }
+                };
+                final currentGuide = _installGuide ?? guide;
+                if (commandFeedbackFor != currentGuide.command) {
+                  commandFeedbackFor = currentGuide.command;
+                  commandFeedback = null;
+                }
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.widgets_outlined),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              isEnglish ? 'Linux runtime help' : 'Linux 运行环境帮助',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: isEnglish ? 'Close' : '关闭',
+                            onPressed: () => Navigator.of(dialogContext).pop(),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _runtimeStatusChip(runtime, isEnglish),
+                      const SizedBox(height: 12),
+                      Text(
+                        isEnglish
+                            ? 'The app uses the system WebKitGTK 4.1 when it is compatible. Installing a package is always your choice; this app never runs the command for you.'
+                            : '兼容时，应用会复用系统中的 WebKitGTK 4.1。是否安装由你决定；应用不会替你执行命令。',
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        isEnglish
+                            ? 'Suggested action · ${currentGuide.nameFor(true)}'
+                            : '建议操作 · ${currentGuide.nameFor(false)}',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      if (runtime?.status == LinuxWebKitStatus.missingLibrary &&
+                          currentGuide.command != null) ...[
+                        Text(
+                          isEnglish
+                              ? 'Copy this command, review it, then run it yourself in a terminal:'
+                              : '复制以下命令，确认内容后自行在终端中运行：',
+                        ),
+                        const SizedBox(height: 8),
+                        _copyableCommand(
+                          context,
+                          currentGuide.command!,
+                          isEnglish: isEnglish,
+                          onResult: (message) {
+                            if ((_installGuide ?? guide).command ==
+                                currentGuide.command) {
+                              setDialogState(() {
+                                commandFeedbackFor = currentGuide.command;
+                                commandFeedback = message;
+                              });
+                            }
+                          },
+                        ),
+                        if (commandFeedback != null) ...[
+                          const SizedBox(height: 6),
+                          Semantics(
+                            liveRegion: true,
+                            key: const ValueKey('linux-command-copy-feedback'),
+                            child: Text(commandFeedback!),
+                          ),
+                        ],
+                      ] else
+                        Text(
+                          isEnglish
+                              ? (runtime?.status == LinuxWebKitStatus.ready
+                                    ? 'The runtime is ready. No installation is needed.'
+                                    : runtime?.status ==
+                                          LinuxWebKitStatus.missingLibrary
+                                    ? 'No verified command is available for this distribution or build. Find WebKitGTK 4.1 in your distribution package catalog (or ask the sandboxed build provider), then recheck.'
+                                    : 'No safe system install command can be suggested for this runtime state. Check that the app has its Linux WebKitGTK host and that its ABI is compatible. A package install will not fix a broken or conflicting runtime.')
+                              : (runtime?.status == LinuxWebKitStatus.ready
+                                    ? '运行环境已就绪，无需安装。'
+                                    : runtime?.status ==
+                                          LinuxWebKitStatus.missingLibrary
+                                    ? '此发行版或构建没有可核验的命令。请在发行版软件包目录（或沙盒版提供方）查找 WebKitGTK 4.1，随后重新检测。'
+                                    : '当前状态无法安全地给出系统安装命令。请确认应用包含 Linux WebKitGTK 宿主且 ABI 兼容；安装系统包不能修复损坏或冲突的运行环境。'),
+                        ),
+                      const SizedBox(height: 16),
+                      Text(
+                        isEnglish ? 'Available routes' : '可用方案',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      _routeDescription(
+                        Icons.recycling_outlined,
+                        isEnglish ? 'Reuse system WebKitGTK' : '复用系统 WebKitGTK',
+                        _systemRouteStatus(runtime, currentGuide, isEnglish),
+                        isEnglish
+                            ? 'Best fit for the inline editor and canvas; uses the system runtime and dependencies.'
+                            : '最适合内嵌编辑器和画布；复用系统运行库及其依赖。',
+                      ),
+                      _routeDescription(
+                        Icons.inventory_2_outlined,
+                        isEnglish ? 'DEB package' : 'DEB 安装包',
+                        isEnglish ? 'Check this release' : '查看当前发行版',
+                        isEnglish
+                            ? 'The package manager can resolve declared system dependencies when installing.'
+                            : '安装时由包管理器解析声明的系统依赖。',
+                      ),
+                      _routeDescription(
+                        Icons.archive_outlined,
+                        isEnglish ? 'Portable / sandboxed builds' : '便携版 / 沙盒版',
+                        isEnglish ? 'Build dependent' : '取决于构建',
+                        isEnglish
+                            ? 'ZIP, AppImage, or Flatpak availability depends on the build; check the release details for its runtime requirements.'
+                            : 'ZIP、AppImage 或 Flatpak 是否可用取决于具体构建；请查看该版本的运行依赖说明。',
+                      ),
+                      _routeDescription(
+                        Icons.edit_note_outlined,
+                        isEnglish ? 'Basic preview' : '基础预览',
+                        (runtime?.preference == LinuxWebKitPreference.basic ||
+                                (runtime?.preference ==
+                                        LinuxWebKitPreference.automatic &&
+                                    runtime?.status !=
+                                        LinuxWebKitStatus.ready &&
+                                    widget.mathematicalMode))
+                            ? (isEnglish ? 'In use' : '正在使用')
+                            : (isEnglish ? 'Available' : '可用'),
+                        isEnglish
+                            ? 'Works without WebKitGTK for source editing and offline graph preview; structured math editing is unavailable.'
+                            : '无需 WebKitGTK，可输入源码并离线预览图像；不提供结构化公式编辑。',
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _checkingLinuxRuntime
+                                ? null
+                                : () async {
+                                    await _refreshLinuxRuntime(
+                                      showMessage: false,
+                                    );
+                                    if (context.mounted) {
+                                      setDialogState(() {
+                                        final ready =
+                                            _linuxRuntime?.status ==
+                                            LinuxWebKitStatus.ready;
+                                        dialogFeedback = isEnglish
+                                            ? (ready
+                                                  ? 'WebKitGTK 4.1 is available.'
+                                                  : 'Still unavailable. Review the runtime status and save work before restarting.')
+                                            : (ready
+                                                  ? 'WebKitGTK 4.1 已可用。'
+                                                  : '仍不可用。请检查运行环境状态，并在重启前保存工作。');
+                                      });
+                                    }
+                                  },
+                            icon: _checkingLinuxRuntime
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.refresh),
+                            label: Text(isEnglish ? 'Recheck runtime' : '重新检测'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _copyText(
+                              context,
+                              'https://github.com/JohnXu22786/visual-math/releases',
+                              success: isEnglish
+                                  ? 'Release link copied.'
+                                  : '已复制发行版页面链接。',
+                              failure: isEnglish
+                                  ? 'Could not copy the link.'
+                                  : '无法复制链接。',
+                              onResult: (message) => setDialogState(
+                                () => dialogFeedback = message,
+                              ),
+                            ),
+                            icon: const Icon(Icons.link),
+                            label: Text(
+                              isEnglish
+                                  ? 'Copy release help link'
+                                  : '复制发行版帮助链接',
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.of(dialogContext).pop(),
+                            child: Text(isEnglish ? 'Done' : '完成'),
+                          ),
+                        ],
+                      ),
+                      if (dialogFeedback != null) ...[
+                        const SizedBox(height: 8),
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(dialogFeedback!),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    _updateLinuxHelpDialog = null;
+    _dialogObservedRuntimeStatus = null;
+  }
+
+  Future<void> _copyText(
+    BuildContext context,
+    String value, {
+    required String success,
+    required String failure,
+    ValueChanged<String>? onResult,
+  }) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (!context.mounted) return;
+      onResult?.call(success);
+      if (onResult == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(success)));
+      }
+    } on Object {
+      if (!context.mounted) return;
+      onResult?.call(failure);
+      if (onResult == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(failure)));
+      }
+    }
+  }
+
+  Widget _runtimeStatusChip(LinuxWebKitRuntime? runtime, bool isEnglish) {
+    final ready = runtime?.status == LinuxWebKitStatus.ready;
+    final basic = runtime?.preference == LinuxWebKitPreference.basic;
+    final icon = basic
+        ? Icons.edit_note_outlined
+        : ready
+        ? Icons.check_circle_outline
+        : Icons.warning_amber_outlined;
+    final label = basic
+        ? (isEnglish ? 'Basic mode selected' : '已选择基础模式')
+        : ready
+        ? (isEnglish ? 'WebKitGTK 4.1 available' : 'WebKitGTK 4.1 可用')
+        : (isEnglish ? 'Full runtime unavailable' : '完整运行环境不可用');
+    return Chip(avatar: Icon(icon, size: 18), label: Text(label));
+  }
+
+  Widget _copyableCommand(
+    BuildContext context,
+    String command, {
+    required bool isEnglish,
+    ValueChanged<String>? onResult,
+  }) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: SelectableText(
+            command,
+            style: const TextStyle(fontFamily: 'monospace'),
+          ),
+        ),
+        IconButton(
+          tooltip: isEnglish ? 'Copy command' : '复制命令',
+          onPressed: () => _copyText(
+            context,
+            command,
+            success: isEnglish ? 'Command copied.' : '已复制安装命令。',
+            failure: isEnglish ? 'Could not copy command.' : '无法复制命令。',
+            onResult: onResult,
+          ),
+          icon: const Icon(Icons.copy),
+        ),
+      ],
+    ),
+  );
+
+  String _systemRouteStatus(
+    LinuxWebKitRuntime? runtime,
+    LinuxInstallGuide guide,
+    bool isEnglish,
+  ) {
+    if (runtime?.status == LinuxWebKitStatus.ready) {
+      return runtime?.preference == LinuxWebKitPreference.automatic
+          ? (widget.mathematicalMode
+                ? (isEnglish ? 'Installed · in use' : '已安装 · 正在使用')
+                : (isEnglish
+                      ? 'Installed · text input selected'
+                      : '已安装 · 当前选择文本输入'))
+          : (isEnglish ? 'Installed' : '已安装');
+    }
+    if (runtime?.status == LinuxWebKitStatus.missingLibrary &&
+        guide.command != null) {
+      return isEnglish ? 'Can install' : '可安装';
+    }
+    return isEnglish ? 'Unavailable' : '不可用';
+  }
+
+  Widget _routeDescription(
+    IconData icon,
+    String title,
+    String status,
+    String details,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.circle, size: 10),
+                    label: Text(status),
+                  ),
+                ],
+              ),
+              Text(details),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _refreshMathematicalMode() async {
     final preferences = await SharedPreferences.getInstance();
@@ -159,6 +651,90 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
           ),
         ),
         const SizedBox(height: 24),
+        if (_isLinuxHost && _linuxRuntime != null) ...[
+          _sectionHeader(theme, isEnglish ? 'Linux runtime' : 'Linux 运行环境'),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                _settingHeader(
+                  Icons.widgets_outlined,
+                  isEnglish ? 'Math editor runtime' : '公式编辑运行环境',
+                  _linuxRuntimeSummary(isEnglish),
+                  theme,
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: SegmentedButton<LinuxWebKitPreference>(
+                    segments: [
+                      ButtonSegment(
+                        value: LinuxWebKitPreference.automatic,
+                        icon: const Icon(Icons.auto_awesome),
+                        label: Text(isEnglish ? 'Automatic' : '自动'),
+                      ),
+                      ButtonSegment(
+                        value: LinuxWebKitPreference.basic,
+                        icon: const Icon(Icons.edit_note),
+                        label: Text(isEnglish ? 'Basic preview' : '基础预览'),
+                      ),
+                    ],
+                    selected: {_linuxRuntime!.preference},
+                    onSelectionChanged: (selection) =>
+                        _setLinuxPreference(selection.first),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    _linuxRuntime!.status == LinuxWebKitStatus.ready
+                        ? Icons.check_circle_outline
+                        : Icons.warning_amber_outlined,
+                    color: theme.colorScheme.primary,
+                  ),
+                  title: Text(
+                    isEnglish ? 'WebKitGTK 4.1 status' : 'WebKitGTK 4.1 状态',
+                  ),
+                  subtitle: Text(_linuxStatusSummary(isEnglish)),
+                  trailing: const Icon(Icons.info_outline),
+                  onTap: _showLinuxHelp,
+                ),
+                const Divider(height: 1),
+                Wrap(
+                  alignment: WrapAlignment.start,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _checkingLinuxRuntime
+                          ? null
+                          : _refreshLinuxRuntime,
+                      icon: _checkingLinuxRuntime
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh),
+                      label: Text(isEnglish ? 'Recheck' : '重新检测'),
+                    ),
+                    TextButton.icon(
+                      onPressed: _showLinuxHelp,
+                      icon: const Icon(Icons.help_outline),
+                      label: Text(isEnglish ? 'Install help' : '安装帮助'),
+                    ),
+                    if (_noticeSuppressed)
+                      TextButton.icon(
+                        onPressed: () => _setNoticeSuppressed(false),
+                        icon: const Icon(Icons.notifications_active_outlined),
+                        label: Text(isEnglish ? 'Restore notices' : '恢复提醒'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
         _sectionHeader(theme, isEnglish ? 'Developer' : '开发者'),
         Card(
           clipBehavior: Clip.antiAlias,
@@ -420,6 +996,87 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       ),
     ),
   );
+
+  String _linuxStatusSummary(bool isEnglish) {
+    final runtime = _linuxRuntime;
+    if (runtime == null)
+      return isEnglish ? 'Not a Linux host.' : '当前设备不是 Linux。';
+    if (runtime.preference == LinuxWebKitPreference.basic) {
+      return isEnglish
+          ? (runtime.status == LinuxWebKitStatus.ready
+                ? 'Basic preview is selected. WebKitGTK is available; switch to Automatic to use the embedded editor.'
+                : 'Basic preview is selected. The full editor is unavailable until WebKitGTK is repaired and rechecked.')
+          : (runtime.status == LinuxWebKitStatus.ready
+                ? '当前使用基础预览。WebKitGTK 已可用；切回“自动”即可使用内嵌编辑器。'
+                : '当前使用基础预览。修复并重新检测 WebKitGTK 后，才能使用完整编辑器。');
+    }
+    return switch (runtime.status) {
+      LinuxWebKitStatus.ready =>
+        isEnglish
+            ? (widget.mathematicalMode
+                  ? 'Available and in use. No installation is needed.'
+                  : 'Available; text input is selected. No installation is needed.')
+            : (widget.mathematicalMode
+                  ? '已检测到并正在使用；无需安装。'
+                  : '已检测到；当前选择文本输入，无需安装。'),
+      LinuxWebKitStatus.missingLibrary =>
+        isEnglish
+            ? (_installGuide?.command != null
+                  ? (widget.mathematicalMode
+                        ? 'Library missing; basic preview is in use. Open install help for a detected system package command.'
+                        : 'Library missing; text input is selected. Open install help for a detected system package command.')
+                  : 'Library missing; no safe command is available for this distribution or build. Open install help.')
+            : (_installGuide?.command != null
+                  ? (widget.mathematicalMode
+                        ? '缺少运行库；当前使用基础预览。打开安装帮助查看适用于此发行版的系统命令。'
+                        : '缺少运行库；当前选择文本输入。打开安装帮助查看适用于此发行版的系统命令。')
+                  : '缺少运行库；此发行版或构建没有可安全建议的命令，请打开安装帮助。'),
+      LinuxWebKitStatus.hostUnavailable =>
+        isEnglish
+            ? 'Linux WebKit host is unavailable in this app build.'
+            : '此应用构建未提供可用的 Linux WebKit 宿主。',
+      LinuxWebKitStatus.incompatibleAbi =>
+        isEnglish
+            ? 'The installed WebKitGTK ABI is incompatible.'
+            : '已安装的 WebKitGTK ABI 不兼容。',
+      LinuxWebKitStatus.libsoupConflict =>
+        isEnglish
+            ? 'A libsoup version conflict prevents WebKitGTK from loading.'
+            : 'libsoup 版本冲突，WebKitGTK 无法加载。',
+      LinuxWebKitStatus.dependencyFailure =>
+        isEnglish
+            ? 'WebKitGTK has missing or broken dependencies.'
+            : 'WebKitGTK 依赖缺失或损坏。',
+      LinuxWebKitStatus.runtimeFailure =>
+        isEnglish
+            ? 'The WebKitGTK process failed. Recheck after repairing the runtime.'
+            : 'WebKitGTK 进程异常；修复运行环境后请重新检测。',
+      LinuxWebKitStatus.unsupportedPlatform =>
+        isEnglish
+            ? 'Linux WebKitGTK is not used on this platform.'
+            : '此平台不使用 Linux WebKitGTK。',
+    };
+  }
+
+  String _linuxRuntimeSummary(bool isEnglish) {
+    final runtime = _linuxRuntime;
+    if (runtime?.preference == LinuxWebKitPreference.basic) {
+      return isEnglish
+          ? 'Basic source editor and offline preview are selected by you.'
+          : '你已选择基础源码编辑和离线预览。';
+    }
+    return runtime?.status == LinuxWebKitStatus.ready
+        ? (isEnglish
+              ? (widget.mathematicalMode
+                    ? 'Automatic mode uses the compatible embedded runtime.'
+                    : 'WebKitGTK is ready; your selected text input mode is active.')
+              : (widget.mathematicalMode
+                    ? '自动模式正在使用兼容的内嵌运行环境。'
+                    : 'WebKitGTK 已就绪；当前选择文本输入模式。'))
+        : (isEnglish
+              ? 'Automatic mode keeps the source editor and preview available.'
+              : '自动模式保留源码编辑和预览。');
+  }
 
   Future<void> _exportBackup() async {
     setState(() => _managingData = true);

@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as dart_math;
 
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, defaultTargetPlatform, kIsWeb, listEquals;
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -265,9 +266,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
     _tabController.addListener(_onTabChanged);
 
-    _mathMode = widget.initialMathematicalMode ?? MathFormulaField.supported;
+    final linuxHost = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+    _mathMode =
+        widget.initialMathematicalMode ??
+        (linuxHost ? true : MathFormulaField.supported);
     if (widget.initialMathematicalMode == null &&
-        MathFormulaField.supported &&
+        (linuxHost || MathFormulaField.supported) &&
         widget.options.persistence.enabled) {
       unawaited(_restoreMode());
     }

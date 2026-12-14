@@ -12,6 +12,7 @@ import 'settings_backup.dart';
 import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
 import 'update_dialog.dart';
+import 'linux_installation.dart';
 
 part 'drawing_file_manager.dart';
 part 'drawing_bar.dart';
@@ -25,6 +26,7 @@ class VisualMathExampleApp extends StatefulWidget {
     this.documentStorage = const MathDrawingStorage(),
     this.startupAudit,
     this.releaseFetcher,
+    this.linuxInstallGuideDetector,
   });
 
   final MathDrawingStorage documentStorage;
@@ -33,6 +35,7 @@ class VisualMathExampleApp extends StatefulWidget {
   )?
   startupAudit;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
+  final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
   @override
   State<VisualMathExampleApp> createState() => _VisualMathExampleAppState();
@@ -184,6 +187,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
                   _isEnglish,
                 ),
                 releaseFetcher: widget.releaseFetcher,
+                linuxInstallGuideDetector: widget.linuxInstallGuideDetector,
               )
             : VisualMathStartupPage(
                 key: const ValueKey('startup-page'),
@@ -284,6 +288,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onMathematicalModeChanged,
     this.releaseFetcher,
     this.warningSummary,
+    this.linuxInstallGuideDetector,
   });
 
   final MathDrawingStorage documentStorage;
@@ -295,6 +300,7 @@ class _VisualMathShell extends StatefulWidget {
   final Future<void> Function(bool) onMathematicalModeChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final String? warningSummary;
+  final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
   @override
   State<_VisualMathShell> createState() => _VisualMathShellState();
@@ -306,8 +312,98 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   final _editor = GlobalKey<MathDrawingPageState>();
   final _files = GlobalKey<_DrawingFileManagerState>();
   final _controller = MathDrawingController();
+  final _settings = GlobalKey<_SettingsDestinationState>();
+  LinuxWebKitRuntime? _linuxRuntime;
+  bool _runtimeNoticeSuppressed = false;
+  bool _runtimeNoticePreferencesLoaded = false;
+  bool _runtimeNoticeDismissedForSession = false;
   bool _opening = false;
   bool _keyboardOpen = false;
+
+  bool get _isLinuxHost =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+  bool get _showRuntimeNotice {
+    final runtime = _linuxRuntime;
+    return _isLinuxHost &&
+        _selectedIndex == 0 &&
+        widget.mathematicalMode &&
+        runtime != null &&
+        runtime.preferenceLoaded &&
+        _runtimeNoticePreferencesLoaded &&
+        runtime.preference == LinuxWebKitPreference.automatic &&
+        runtime.status != LinuxWebKitStatus.ready &&
+        !_runtimeNoticeSuppressed &&
+        !_runtimeNoticeDismissedForSession;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isLinuxHost) {
+      _linuxRuntime = LinuxWebKitRuntime.instance
+        ..addListener(_linuxRuntimeChanged);
+      _loadRuntimeNoticePreference();
+    }
+  }
+
+  @override
+  void dispose() {
+    _linuxRuntime?.removeListener(_linuxRuntimeChanged);
+    super.dispose();
+  }
+
+  void _linuxRuntimeChanged() {
+    if (!mounted) return;
+    if (_linuxRuntime?.status == LinuxWebKitStatus.ready) {
+      _runtimeNoticeDismissedForSession = false;
+    }
+    setState(() {});
+  }
+
+  Future<void> _loadRuntimeNoticePreference() async {
+    var suppressed = false;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      suppressed =
+          preferences.getBool('linux.runtime.notice.disabled') ?? false;
+    } on Object {
+      // A preference backend failure should leave the notice at its default
+      // enabled state without preventing entry to the drawing workspace.
+    }
+    if (!mounted) return;
+    setState(() {
+      _runtimeNoticeSuppressed = suppressed;
+      _runtimeNoticePreferencesLoaded = true;
+    });
+  }
+
+  Future<void> _openRuntimeHelp() async {
+    await _settings.currentState?._showLinuxHelp();
+  }
+
+  void _dismissRuntimeNoticeForSession() {
+    setState(() => _runtimeNoticeDismissedForSession = true);
+  }
+
+  Future<void> _disableRuntimeNotices() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setBool(
+        'linux.runtime.notice.disabled',
+        true,
+      );
+      if (!saved) return;
+      _syncRuntimeNoticeSuppression(true);
+    } on Object {
+      // Keep the notice available when persistent opt-out cannot be saved.
+    }
+  }
+
+  void _syncRuntimeNoticeSuppression(bool suppressed) {
+    if (mounted) setState(() => _runtimeNoticeSuppressed = suppressed);
+    _settings.currentState?._syncNoticeSuppressed(suppressed);
+  }
 
   void _select(int index) {
     if (_opening ||
@@ -332,6 +428,101 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     } finally {
       if (mounted) setState(() => _opening = false);
     }
+  }
+
+  Widget _runtimeNotice(BuildContext context) {
+    final isEnglish = widget.isEnglish;
+    final status = _linuxRuntime!.status;
+    final message = switch (status) {
+      LinuxWebKitStatus.missingLibrary =>
+        isEnglish
+            ? 'WebKitGTK 4.1 is missing. Source editing and preview remain available.'
+            : '缺少 WebKitGTK 4.1；仍可使用源码编辑和预览。',
+      LinuxWebKitStatus.hostUnavailable =>
+        isEnglish
+            ? 'The Linux WebKit host is unavailable in this build.'
+            : '此构建没有可用的 Linux WebKit 宿主。',
+      LinuxWebKitStatus.incompatibleAbi =>
+        isEnglish
+            ? 'The installed WebKitGTK version is incompatible.'
+            : '已安装的 WebKitGTK 版本不兼容。',
+      LinuxWebKitStatus.libsoupConflict =>
+        isEnglish
+            ? 'A system library conflict stopped WebKitGTK.'
+            : '系统库冲突导致 WebKitGTK 无法启动。',
+      LinuxWebKitStatus.dependencyFailure =>
+        isEnglish
+            ? 'A WebKitGTK dependency is missing or broken.'
+            : 'WebKitGTK 依赖缺失或损坏。',
+      LinuxWebKitStatus.runtimeFailure =>
+        isEnglish
+            ? 'The WebKitGTK process stopped unexpectedly.'
+            : 'WebKitGTK 进程意外停止。',
+      LinuxWebKitStatus.unsupportedPlatform || LinuxWebKitStatus.ready => '',
+    };
+    if (message.isEmpty) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      color: Theme.of(context).colorScheme.tertiaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final text = Text(
+              message,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onTertiaryContainer,
+              ),
+            );
+            final icon = Icon(
+              Icons.info_outline,
+              color: Theme.of(context).colorScheme.onTertiaryContainer,
+            );
+            final actions = Wrap(
+              spacing: 4,
+              runSpacing: 0,
+              children: [
+                TextButton(
+                  onPressed: _openRuntimeHelp,
+                  child: Text(isEnglish ? 'Help' : '安装帮助'),
+                ),
+                TextButton(
+                  onPressed: _dismissRuntimeNoticeForSession,
+                  child: Text(isEnglish ? 'Later' : '稍后'),
+                ),
+                TextButton(
+                  onPressed: _disableRuntimeNotices,
+                  child: Text(isEnglish ? "Don't remind me" : '不再提醒'),
+                ),
+              ],
+            );
+            final messageRow = Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                icon,
+                const SizedBox(width: 10),
+                Expanded(child: text),
+              ],
+            );
+            if (constraints.maxWidth < 620) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [messageRow, actions],
+              );
+            }
+            return Row(
+              children: [
+                icon,
+                const SizedBox(width: 10),
+                Expanded(child: text),
+                const SizedBox(width: 8),
+                actions,
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
 
   PreferredSizeWidget _drawingBar(BuildContext context, PreferredSizeWidget _) {
@@ -366,6 +557,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     final height =
         media.size.height - media.padding.vertical - media.viewInsets.bottom;
     final short = height < 360;
+    final runtimeNoticeHasRoom =
+        height >= 480 && media.viewInsets.bottom == 0 && !_keyboardOpen;
     final titles = _destinations;
     final warning = widget.warningSummary;
     final compactWarning = warning != null && height < 480;
@@ -438,6 +631,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
       ),
       _SettingsDestination(
+        key: _settings,
         documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
@@ -446,7 +640,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onThemeModeChanged: widget.onThemeModeChanged,
         onLanguageChanged: widget.onLanguageChanged,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        onNoticeSuppressionChanged: _syncRuntimeNoticeSuppression,
         releaseFetcher: widget.releaseFetcher,
+        linuxInstallGuideDetector: widget.linuxInstallGuideDetector,
       ),
     ];
     final content = IndexedStack(index: _selectedIndex, children: pages);
@@ -460,6 +656,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         bottom: false,
         child: Column(
           children: [
+            if (_showRuntimeNotice && runtimeNoticeHasRoom)
+              _runtimeNotice(context),
             if (warning != null && !compactWarning)
               Container(
                 width: double.infinity,

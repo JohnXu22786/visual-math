@@ -98,7 +98,7 @@ void main() {
         'math_drawing_mathematical_input': false,
       });
       final storage = SerializedStorage()..files['Malformed'] = source;
-      await tester.pumpWidget(buildTestExampleApp(storage));
+      await tester.pumpWidget(await buildTestExampleApp(storage));
       await pumpStartupToWorkspace(tester);
       await tester.tap(find.text(language == 'en' ? 'Files' : '文件'));
       await tester.pumpAndSettle();
@@ -119,7 +119,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    await tester.pumpWidget(buildTestExampleApp(EmptyStorage()));
+    await tester.pumpWidget(await buildTestExampleApp(EmptyStorage()));
     await pumpStartupToWorkspace(tester);
     expect(find.byType(MathDrawingPage), findsOneWidget);
     final navigation = find.byType(NavigationBar);
@@ -143,7 +143,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final storage = SerializedStorage();
-    await tester.pumpWidget(buildTestExampleApp(storage));
+    await tester.pumpWidget(await buildTestExampleApp(storage));
     await pumpStartupToWorkspace(tester);
     await tester.tap(
       find.descendant(

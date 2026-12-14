@@ -51,6 +51,9 @@ class MathCanvasWebView extends StatefulWidget {
   /// Called when an error occurs in the WebView.
   final OnError? onError;
 
+  /// Opens the host app's Linux runtime help from an unavailable canvas state.
+  final VoidCallback? onLinuxRuntimeHelp;
+
   const MathCanvasWebView({
     super.key,
     this.initialExpression = '',
@@ -59,6 +62,7 @@ class MathCanvasWebView extends StatefulWidget {
     this.onCoordinateUpdate,
     this.onViewportChange,
     this.onError,
+    this.onLinuxRuntimeHelp,
   });
 
   /// Build a complete HTML document with JSXGraph for 2D function plotting.
@@ -442,8 +446,12 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       return null;
     }
     if (_hostFailure != null) return _hostFailure;
+    if (defaultTargetPlatform == TargetPlatform.linux &&
+        LinuxWebKitRuntime.instance.preference == LinuxWebKitPreference.basic) {
+      return '独立画布需要完整的 Linux WebKitGTK 运行环境';
+    }
     if (defaultTargetPlatform == TargetPlatform.linux && !hasLinuxWebKit) {
-      return '独立画布不可用，请安装 WebKitGTK 4.1';
+      return '独立画布不可用：Linux WebKitGTK 4.1 尚未就绪';
     }
     return null;
   }
@@ -816,7 +824,34 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     }
 
     final message = _unavailable;
-    if (message != null) return Center(child: Text(message));
+    if (message != null) {
+      final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+      final localizedMessage = message == '独立画布需要完整的 Linux WebKitGTK 运行环境'
+          ? (isEnglish
+                ? 'The standalone canvas needs the full Linux WebKitGTK runtime.'
+                : message)
+          : message == '独立画布不可用：Linux WebKitGTK 4.1 尚未就绪'
+          ? (isEnglish
+                ? 'The standalone canvas is unavailable: Linux WebKitGTK 4.1 is not ready.'
+                : message)
+          : message;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(localizedMessage, textAlign: TextAlign.center),
+            if (defaultTargetPlatform == TargetPlatform.linux)
+              TextButton.icon(
+                onPressed:
+                    widget.onLinuxRuntimeHelp ??
+                    () => _showDefaultLinuxRuntimeHelp(context),
+                icon: const Icon(Icons.help_outline),
+                label: Text(isEnglish ? 'Linux runtime help' : 'Linux 运行环境帮助'),
+              ),
+          ],
+        ),
+      );
+    }
     final cs = Theme.of(context).colorScheme;
 
     return Stack(
@@ -896,6 +931,49 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
             ),
           ),
       ],
+    );
+  }
+
+  Future<void> _showDefaultLinuxRuntimeHelp(BuildContext context) async {
+    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+    final runtime = LinuxWebKitRuntime.instance;
+    final basicSelected = runtime.preference == LinuxWebKitPreference.basic;
+    final runtimeReady = runtime.status == LinuxWebKitStatus.ready;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(isEnglish ? 'Linux runtime help' : 'Linux 运行环境帮助'),
+        content: Text(
+          basicSelected && runtimeReady
+              ? (isEnglish
+                    ? 'Basic preview disables the standalone canvas. WebKitGTK is ready; switch to Automatic to use the canvas. No installation is needed.'
+                    : '基础预览模式会停用独立画布。WebKitGTK 已就绪；切换到“自动”即可使用画布，无需安装。')
+              : (isEnglish
+                    ? 'The standalone canvas needs a compatible Linux WebKitGTK 4.1 runtime. Check your distribution or build provider for the package, then recheck the runtime. This app will not run installation commands.'
+                    : '独立画布需要兼容的 Linux WebKitGTK 4.1 运行环境。请向发行版或应用构建提供方确认软件包，然后重新检测。本应用不会替你执行安装命令。'),
+        ),
+        actions: [
+          if (basicSelected && runtimeReady)
+            TextButton(
+              onPressed: () async {
+                Navigator.of(dialogContext).pop();
+                await runtime.setPreference(LinuxWebKitPreference.automatic);
+              },
+              child: Text(isEnglish ? 'Use Automatic' : '切换到自动'),
+            ),
+          TextButton(
+            onPressed: () {
+              LinuxWebKitRuntime.instance.refresh();
+              Navigator.of(dialogContext).pop();
+            },
+            child: Text(isEnglish ? 'Recheck runtime' : '重新检测'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(isEnglish ? 'Done' : '完成'),
+          ),
+        ],
+      ),
     );
   }
 }

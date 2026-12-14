@@ -226,7 +226,7 @@ void main() {
           home: MathDrawingPage(
             initialExpression: 'x',
             initialShowWebView: !kIsWeb,
-            initialMathematicalMode: kIsWeb ? false : null,
+            initialMathematicalMode: false,
           ),
         ),
       );
