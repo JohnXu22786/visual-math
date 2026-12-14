@@ -102,7 +102,7 @@ jobs:
         name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev libgles2 flatpak flatpak-builder xvfb x11-utils iproute2 patchelf
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev libsecret-1-dev libgles2 flatpak flatpak-builder xvfb psmisc patchelf
       - if: matrix.target == 'apk'
         uses: actions/setup-java@v4
         with:
@@ -608,37 +608,29 @@ jobs:
           test -x squashfs-root/AppRun
           appdir_runtime="$PWD/squashfs-root"
           python3 ../_package_tools/tools/linux/validate_appdir.py "$appdir_runtime"
-          export LD_LIBRARY_PATH="$appdir_runtime/usr/lib:$appdir_runtime/usr/lib/x86_64-linux-gnu"
-          python3 ../_package_tools/tools/linux/check_webkit_runtime.py /usr --timeout 45 --preserve-library-path
-          integration_libs="$RUNNER_TEMP/visual-math-appdir-sdk-libs"
-          mkdir -p "$integration_libs"
-          cp -a "$appdir_runtime/usr/lib/." "$integration_libs/"
-          for application_lib in "$bundle"/lib/*; do
-            if [ -f "$application_lib" ] || [ -L "$application_lib" ]; then
-              rm -f "$integration_libs/${application_lib##*/}"
-            fi
-          done
-          cd "$GITHUB_WORKSPACE"
-          flutter pub get
-          if [ -f test/widgets/linux_webkit_test.dart ]; then
-            flutter test --no-pub test/widgets/linux_webkit_test.dart
-          fi
-          if [ -f examples/sdk_consumer/integration_test/sdk_runtime_test.dart ]; then
-            cd examples/sdk_consumer
-            flutter create --platforms=linux .
-            flutter pub get
-            sudo env PATH="$PATH" HOME="$HOME" PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}" \
-              FLUTTER_ROOT="$FLUTTER_ROOT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
-              LD_LIBRARY_PATH="$integration_libs:$appdir_runtime/usr/lib/x86_64-linux-gnu" \
-              unshare --net -- bash -c '
-                ip link set lo up
-                exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
-                  bash -c "cd \"$GITHUB_WORKSPACE/examples/sdk_consumer\" && xvfb-run -a \
-                    flutter test --no-pub integration_test/sdk_runtime_test.dart -d linux --reporter expanded"
-              '
-            cd "$GITHUB_WORKSPACE"
-          fi
-          cd example
+          # Verify the actual launcher and the helpers it starts, without
+          # injecting application libraries into privileged build tools.
+          phase='AppImage WebKit helper startup'
+          timeout 60s xvfb-run -a bash -eu -c '
+            "$1/AppRun" &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 90); do
+              kill -0 "$app"
+              web=false
+              network=false
+              for pid in $(pstree -lpT "$app" | grep -oE "[(][0-9]+[)]" | tr -d "()"); do
+                case $(readlink "/proc/$pid/exe" || true) in
+                  /usr/lib/*/webkit2gtk-4.1/WebKitWebProcess) web=true ;;
+                  /usr/lib/*/webkit2gtk-4.1/WebKitNetworkProcess) network=true ;;
+                esac
+              done
+              if "$web" && "$network"; then exit 0; fi
+              sleep 0.5
+            done
+            exit 1
+          ' bash "$appdir_runtime"
+          phase='AppImage fallback and launch'
           rm -rf squashfs-root
           no_webkit_status=0
           docker run --rm -v "$appimage:/tmp/visual-math.AppImage:ro" ubuntu:24.04 \
