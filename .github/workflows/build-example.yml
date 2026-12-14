@@ -556,7 +556,9 @@ jobs:
           RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
           RELEASE_BUILD: ${{ inputs.release_build }}
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          phase='unit and Debian packaging'
+          trap 'status=$?; echo "::error::Linux packaging failed during ${phase} at line ${LINENO} (exit ${status})"; exit "$status"' ERR
           python3 ../_package_tools/tools/linux/test_package_linux.py
           bundle="$PWD/build/linux/x64/release/bundle"
           icon="$PWD/assets/brand/visual-math-app-icon.png"
@@ -573,13 +575,12 @@ jobs:
           dpkg-deb --info "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb"
           dpkg-deb --extract "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb" "$RUNNER_TEMP/visual-math-deb-check"
           test -x "$RUNNER_TEMP/visual-math-deb-check/opt/visual-math/visual_math_example"
-          dpkg-deb --contents "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb" | grep -q 'usr/share/applications/visual-math.desktop'
+          dpkg-deb --contents "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb" > "$RUNNER_TEMP/visual-math-deb-contents.txt"
+          grep -q 'usr/share/applications/visual-math.desktop' "$RUNNER_TEMP/visual-math-deb-contents.txt"
           sudo dpkg --install "$GITHUB_WORKSPACE/visual-math-linux-x64-release-${RELEASE_TAG}.deb"
           test -x /opt/visual-math/visual_math_example
-          set +e
-          timeout 30s xvfb-run -a /opt/visual-math/visual_math_example
-          deb_status=$?
-          set -e
+          deb_status=0
+          timeout 30s xvfb-run -a /opt/visual-math/visual_math_example || deb_status=$?
           if [ "$deb_status" -ne 124 ]; then
             echo "Debian package smoke run exited unexpectedly: $deb_status" >&2
             exit 1
@@ -587,6 +588,7 @@ jobs:
           sudo dpkg --remove visual-math
           test ! -e /opt/visual-math/visual_math_example
 
+          phase='AppImage build and runtime validation'
           linuxdeploy="$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
           appimagetool="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
           curl --fail --location --retry 3 --output "$linuxdeploy" https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
@@ -638,24 +640,22 @@ jobs:
           fi
           cd example
           rm -rf squashfs-root
-          set +e
+          no_webkit_status=0
           docker run --rm -v "$appimage:/tmp/visual-math.AppImage:ro" ubuntu:24.04 \
-            bash -euxc 'apt-get update; apt-get install -y xvfb libgtk-3-0t64 libgles2; if ! ldconfig -p >/tmp/ldconfig-cache.txt; then echo "ldconfig failed in no-WebKit test container" >&2; exit 1; fi; if grep -q libwebkit2gtk-4.1 /tmp/ldconfig-cache.txt; then echo "WebKitGTK is installed in no-WebKit test container" >&2; exit 1; fi; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage'
-          no_webkit_status=$?
-          set -e
+            bash -euxc 'apt-get update; apt-get install -y xvfb libgtk-3-0t64 libgles2; if ! ldconfig -p >/tmp/ldconfig-cache.txt; then echo "ldconfig failed in no-WebKit test container" >&2; exit 1; fi; if grep -q libwebkit2gtk-4.1 /tmp/ldconfig-cache.txt; then echo "WebKitGTK is installed in no-WebKit test container" >&2; exit 1; fi; APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s xvfb-run -a /tmp/visual-math.AppImage' \
+            || no_webkit_status=$?
           if [ "$no_webkit_status" -ne 124 ]; then
             echo "AppImage startup without system WebKitGTK exited unexpectedly: $no_webkit_status" >&2
             exit 1
           fi
-          set +e
-          timeout 30s xvfb-run -a "$appimage"
-          appimage_status=$?
-          set -e
+          appimage_status=0
+          timeout 30s xvfb-run -a "$appimage" || appimage_status=$?
           if [ "$appimage_status" -ne 124 ]; then
             echo "System-WebKit AppImage smoke run exited unexpectedly: $appimage_status" >&2
             exit 1
           fi
 
+          phase='Flatpak build and runtime validation'
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51
           flatpak_source="$RUNNER_TEMP/visual-math-flatpak-source"
