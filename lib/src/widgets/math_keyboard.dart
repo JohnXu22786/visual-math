@@ -57,7 +57,8 @@ class MathKeyboard extends StatefulWidget {
 double mathKeyboardHeightForViewport(double viewportHeight) =>
     (viewportHeight * 0.32).clamp(0.0, 340.0).toDouble();
 
-class _MathKeyboardState extends State<MathKeyboard> {
+class _MathKeyboardState extends State<MathKeyboard>
+    with SingleTickerProviderStateMixin {
   double _keyHeight = 44;
   String _category = '常用';
   List<String> _categoryOrder = _defaultCategoryOrder;
@@ -66,11 +67,18 @@ class _MathKeyboardState extends State<MathKeyboard> {
   bool _categoryOrderReloading = false;
   StateSetter? _setCategoryOrderDialogState;
   int _page = 0;
-  int _transitionDirection = 1;
+  // Signed displacement of the selected grid in viewport widths.
+  late final _offset = AnimationController(
+    vsync: this,
+    lowerBound: -1,
+    value: 0,
+  );
+  ({String category, int page})? _neighbor;
   bool _shifted = false;
   final _categoryScrollController = ScrollController();
   final _keyScrollController = ScrollController();
   double _keyGridDragDistance = 0;
+  bool _dragCanceled = false;
   final _categoryKeys = {
     for (final category in _groups.keys) category: GlobalKey(),
   };
@@ -105,6 +113,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
 
   @override
   void dispose() {
+    _offset.dispose();
     _categoryScrollController.dispose();
     _keyScrollController.dispose();
     super.dispose();
@@ -116,15 +125,12 @@ class _MathKeyboardState extends State<MathKeyboard> {
       category: category,
       page: 0,
     ));
-    _transitionDirection = firstPageIndex >= currentIndex ? 1 : -1;
-    setState(() {
-      _category = category;
-      _page = 0;
-    });
-    if (_keyScrollController.hasClients) {
+    if (category == _category) _ensureCategoryVisible(category);
+    if (firstPageIndex != currentIndex) {
+      _changePosition(firstPageIndex - currentIndex);
+    } else if (_keyScrollController.hasClients) {
       _keyScrollController.jumpTo(0);
     }
-    _ensureCategoryVisible(category);
   }
 
   Future<void> _loadCategoryOrder() async {
@@ -306,14 +312,16 @@ class _MathKeyboardState extends State<MathKeyboard> {
     return '${_label(next.category)} ${next.page + 1}/${_pageCountFor(next.category)}';
   }
 
-  void _changePosition(int direction) {
+  void _changePosition(int direction, {bool fromDrag = false}) {
     final index = _navigationIndex;
     final positions = _navigationPositions;
     final nextIndex = index + direction;
     if (nextIndex < 0 || nextIndex >= positions.length) return;
-    final next = positions[nextIndex];
-    final categoryChanged = next.category != _category;
-    _transitionDirection = direction;
+    // An interrupted category jump can still show a non-adjacent grid.
+    final next = fromDrag ? _neighbor! : positions[nextIndex];
+    // Rebase the two pages at release so neither moves on the first frame.
+    _neighbor = positions[index];
+    _offset.value = direction.sign + (fromDrag ? _offset.value : 0.0);
     setState(() {
       _category = next.category;
       _page = next.page;
@@ -321,18 +329,53 @@ class _MathKeyboardState extends State<MathKeyboard> {
     if (_keyScrollController.hasClients) {
       _keyScrollController.jumpTo(0);
     }
-    if (categoryChanged) _ensureCategoryVisible(next.category);
+    if (next.category != _neighbor!.category) {
+      _ensureCategoryVisible(next.category);
+    }
+    _settle();
   }
 
-  void _updateKeyGridDrag(DragUpdateDetails details) {
+  void _settle() {
+    _offset
+        .animateTo(
+          0,
+          duration: Duration(
+            milliseconds: 140 + (120 * _offset.value.abs()).round(),
+          ),
+          curve: Curves.easeOutCubic,
+        )
+        .whenComplete(() {
+          if (mounted && _neighbor != null) setState(() => _neighbor = null);
+        });
+  }
+
+  void _updateKeyGridDrag(DragUpdateDetails details, double width) {
+    if (width <= 0) return;
     _keyGridDragDistance += details.primaryDelta ?? 0;
+    final fraction = (_keyGridDragDistance / width).clamp(-1.0, 1.0);
+    if (fraction.sign != _offset.value.sign) {
+      final direction = -fraction.sign.toInt();
+      final positions = _navigationPositions;
+      final index = _navigationIndex + direction;
+      final neighbor = direction != 0 && index >= 0 && index < positions.length
+          ? positions[index]
+          : null;
+      if (neighbor != _neighbor) setState(() => _neighbor = neighbor);
+    }
+    _offset.value = _neighbor == null ? fraction * 0.16 : fraction;
   }
 
-  void _endKeyGridDrag() {
-    final distance = _keyGridDragDistance;
-    _keyGridDragDistance = 0;
-    if (distance.abs() < 40) return;
-    _changePosition(distance < 0 ? 1 : -1);
+  void _endKeyGridDrag(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    final offset = _offset.value;
+    final advance = velocity.abs() >= 500
+        ? velocity * offset > 0
+        : offset.abs() >= 0.22;
+    if (!_dragCanceled && advance && _neighbor != null) {
+      _changePosition(-offset.sign.toInt(), fromDrag: true);
+    } else {
+      _settle();
+    }
   }
 
   KeyEventResult _handleKeyGridKeyEvent(KeyEvent event) {
@@ -393,11 +436,6 @@ class _MathKeyboardState extends State<MathKeyboard> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final keys = _category == '希腊字母' && _shifted
-        ? _greekUpperKeys
-        : _groups[_category]!;
-    final pageCount = _pageCountFor(_category);
-    final keysPerPage = (keys.length / pageCount).ceil();
     return Material(
       color: cs.surfaceContainer,
       child: SafeArea(
@@ -622,7 +660,7 @@ class _MathKeyboardState extends State<MathKeyboard> {
                         children: [
                           toolbar,
                           categoryHeading,
-                          _keyArea(keys, keysPerPage),
+                          _keyArea(),
                           if (!pinPager) _pageNavigation(height: pagerHeight),
                         ],
                       ),
@@ -643,11 +681,11 @@ class _MathKeyboardState extends State<MathKeyboard> {
                   Expanded(
                     child: SingleChildScrollView(
                       controller: _keyScrollController,
-                      child: _keyArea(keys, keysPerPage),
+                      child: _keyArea(),
                     ),
                   )
                 else
-                  _keyArea(keys, keysPerPage),
+                  _keyArea(),
                 _pageNavigation(height: pagerHeight),
                 if (balancedNavigationGap > 0)
                   SizedBox(height: balancedNavigationGap),
@@ -687,10 +725,15 @@ class _MathKeyboardState extends State<MathKeyboard> {
     return height;
   }
 
-  Widget _keyArea(List<_MathKey> keys, int keysPerPage) {
-    final keyGrid = Padding(
+  Widget _grid(String category, int page) {
+    final keys = category == '希腊字母' && _shifted
+        ? _greekUpperKeys
+        : _groups[category]!;
+    final pageCount = _pageCountFor(category);
+    final keysPerPage = (keys.length / pageCount).ceil();
+    return Padding(
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
-      child: _category == '字母'
+      child: category == '字母'
           ? _latinKeys()
           : Column(
               children: [
@@ -704,11 +747,9 @@ class _MathKeyboardState extends State<MathKeyboard> {
                             child: _key(
                               col < 3
                                   ? (row * 3 + col < keysPerPage &&
-                                            _page * keysPerPage +
-                                                    row * 3 +
-                                                    col <
+                                            page * keysPerPage + row * 3 + col <
                                                 keys.length
-                                        ? keys[_page * keysPerPage +
+                                        ? keys[page * keysPerPage +
                                               row * 3 +
                                               col]
                                         : null)
@@ -728,6 +769,36 @@ class _MathKeyboardState extends State<MathKeyboard> {
               ],
             ),
     );
+  }
+
+  Widget _slide(String category, int page, {bool neighbor = false}) =>
+      AnimatedBuilder(
+        key: ValueKey((category, page)),
+        animation: _offset,
+        child: KeyedSubtree(
+          key: ValueKey('$category-$page'),
+          child: _grid(category, page),
+        ),
+        builder: (context, child) {
+          final dx = _offset.value;
+          if (neighbor && dx == 0) return const SizedBox.shrink();
+          return ExcludeFocus(
+            excluding: neighbor,
+            child: ExcludeSemantics(
+              excluding: neighbor,
+              child: IgnorePointer(
+                ignoring: neighbor,
+                child: FractionalTranslation(
+                  translation: Offset(neighbor ? dx - dx.sign : dx, 0),
+                  child: child,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+  Widget _keyArea() {
     final pageCount = _pageCountFor(_category);
     final currentPage = _category == '字母' ? 1 : _page + 1;
     final canPrevious = _canNavigate(-1);
@@ -748,41 +819,36 @@ class _MathKeyboardState extends State<MathKeyboard> {
           child: Focus(
             canRequestFocus: false,
             onKeyEvent: (_, event) => _handleKeyGridKeyEvent(event),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              excludeFromSemantics: true,
-              onHorizontalDragStart: (_) => _keyGridDragDistance = 0,
-              onHorizontalDragUpdate: _updateKeyGridDrag,
-              onHorizontalDragEnd: (_) => _endKeyGridDrag(),
-              onHorizontalDragCancel: () => _keyGridDragDistance = 0,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (child, animation) {
-                  final childKey = child.key;
-                  return AnimatedBuilder(
-                    animation: animation,
-                    child: child,
-                    builder: (context, transitioningChild) {
-                      final isCurrentChild =
-                          childKey == ValueKey('$_category-$_page');
-                      final enteringFrom = isCurrentChild
-                          ? _transitionDirection
-                          : -_transitionDirection;
-                      return FractionalTranslation(
-                        translation: Offset(
-                          (1 - animation.value) * enteringFrom,
-                          0,
-                        ),
-                        child: transitioningChild,
-                      );
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                // Flutter also reports an accepted drag as ended on pointer cancel.
+                return Listener(
+                  onPointerCancel: (_) => _dragCanceled = true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    excludeFromSemantics: true,
+                    dragStartBehavior: DragStartBehavior.down,
+                    onHorizontalDragStart: (_) {
+                      _dragCanceled = false;
+                      _offset.stop();
+                      _keyGridDragDistance = _offset.value * width;
                     },
-                  );
-                },
-                child: KeyedSubtree(
-                  key: ValueKey('$_category-$_page'),
-                  child: keyGrid,
-                ),
-              ),
+                    onHorizontalDragUpdate: (details) =>
+                        _updateKeyGridDrag(details, width),
+                    onHorizontalDragEnd: _endKeyGridDrag,
+                    child: ClipRect(
+                      child: Stack(
+                        children: [
+                          _slide(_category, _page),
+                          if (_neighbor case final other?)
+                            _slide(other.category, other.page, neighbor: true),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ),
