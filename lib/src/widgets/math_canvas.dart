@@ -3370,6 +3370,7 @@ class MathCanvasState extends State<MathCanvas> {
                     elevation: 2,
                     shape: const CircleBorder(),
                     child: PlotToolsButton(
+                      canvasWidth: constraints.maxWidth,
                       title: _label('绘图工具'),
                       sections: [
                         PlotToolSection(_label('分析与测量'), [
