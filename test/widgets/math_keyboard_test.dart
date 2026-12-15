@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -57,6 +58,88 @@ Future<void> _pumpKeyboard(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('grid follows touch and snaps back without typing', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    await _pumpKeyboard(tester, commands);
+    final key = find.byTooltip('7');
+    final origin = tester.getCenter(key);
+    final drag = await tester.startGesture(origin);
+    await drag.moveBy(const Offset(-40, 0));
+    await tester.pump();
+    expect(tester.getCenter(key.first).dx, closeTo(origin.dx - 40, 1));
+    expect(tester.getCenter(key.last).dx, closeTo(origin.dx + 280, 1));
+    await tester.pump(const Duration(milliseconds: 200));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(key), origin);
+    expect(find.text('1/2'), findsOneWidget);
+    final reverse = await tester.startGesture(origin);
+    await reverse.moveBy(const Offset(80, 0));
+    await tester.pump();
+    expect(
+      tester.getCenter(key).dx,
+      inExclusiveRange(origin.dx, origin.dx + 80),
+    );
+    await reverse.moveBy(const Offset(-200, 0));
+    await tester.pump();
+    expect(tester.getCenter(key.first).dx, closeTo(origin.dx - 120, 1));
+    await reverse.cancel();
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    // Interrupt a jump over page two and return to the grid still on screen.
+    await tester.tap(find.text('字母'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.dragFrom(origin, const Offset(90, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    expect(commands, isEmpty);
+  });
+
+  testWidgets('grid follows mouse and settles on the next page', (
+    tester,
+  ) async {
+    await _pumpKeyboard(tester, [], width: 700);
+    final key = find.byTooltip('7');
+    final origin = tester.getCenter(key);
+    final drag = await tester.startGesture(
+      origin,
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag.moveBy(const Offset(-200, 0));
+    await tester.pump();
+    expect(tester.getCenter(key.first).dx, closeTo(origin.dx - 200, 1));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    expect(tester.getCenter(key), origin);
+    final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await pad.panZoomStart(origin);
+    await pad.panZoomUpdate(origin, pan: const Offset(200, 0));
+    await tester.pump();
+    expect(tester.getCenter(key.first).dx, closeTo(origin.dx + 200, 1));
+    await pad.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+  });
+
+  testWidgets('short quick flick advances the grid', (tester) async {
+    await _pumpKeyboard(tester, []);
+    final drag = await tester.startGesture(
+      tester.getCenter(find.byTooltip('7')),
+    );
+    for (var i = 1; i <= 3; i++) {
+      await drag.moveBy(
+        const Offset(-12, 0),
+        timeStamp: Duration(milliseconds: i * 12),
+      );
+    }
+    await drag.up(timeStamp: const Duration(milliseconds: 36));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+  });
 
   testWidgets('keyboard resolves category, description, and plot labels', (
     tester,
