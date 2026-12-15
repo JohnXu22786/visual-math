@@ -312,7 +312,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.snapshot!.camera3D.theta, isNot(before));
     final distance = controller.snapshot!.camera3D.distance;
-    await tester.tap(find.byTooltip('3D 视图设置'));
+    await tester.tap(find.byTooltip('3D 绘图工具'));
     await tester.pumpAndSettle();
     expect(find.text('缩放至适合'), findsOneWidget);
     expect(find.text('缩小'), findsOneWidget);

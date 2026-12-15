@@ -2699,7 +2699,7 @@ void main() {
 
     key.currentState!.setProjectionType(ProjectionType.perspective);
     expect(controller.lastChange?.source, MathCanvasChangeSource.host);
-    await tester.tap(find.byTooltip('3D 视图设置'));
+    await tester.tap(find.byTooltip('3D 绘图工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('平行投影'));
     await tester.pumpAndSettle();

@@ -1231,7 +1231,7 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byTooltip('en:3D 视图设置'));
+    await tester.tap(find.byTooltip('en:3D 绘图工具'));
     await tester.pumpAndSettle();
 
     expect(find.text('en:坐标轴'), findsOneWidget);

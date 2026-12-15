@@ -600,7 +600,7 @@ void main() {
       await _plotWithKeyboard(tester, 0);
       await tester.pumpAndSettle();
 
-      final menu = find.byTooltip('视图设置');
+      final menu = find.byTooltip('绘图工具');
       expect(menu, findsOneWidget);
       await tester.ensureVisible(menu);
       await tester.tap(menu);

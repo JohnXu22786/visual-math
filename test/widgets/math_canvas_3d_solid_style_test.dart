@@ -165,7 +165,7 @@ void main() {
       expect(find.byKey(ValueKey(panel)), findsOneWidget);
       expect(find.byTooltip('放大'), findsNothing);
       final distance = state.camera.distance;
-      await tester.tap(find.byTooltip('3D 视图设置'));
+      await tester.tap(find.byTooltip('3D 绘图工具'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('放大'));
       await tester.pumpAndSettle();

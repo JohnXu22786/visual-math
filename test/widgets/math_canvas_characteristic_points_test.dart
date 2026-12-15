@@ -10,7 +10,7 @@ void main() {
   );
 
   Future<void> openSettings(WidgetTester tester) async {
-    await tester.tap(find.byTooltip('视图设置'));
+    await tester.tap(find.byTooltip('绘图工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('特征点显示'));
     await tester.pumpAndSettle();

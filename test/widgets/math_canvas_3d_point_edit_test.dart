@@ -2581,7 +2581,7 @@ void main() {
     final state = await setup(tester);
     state.setObjects([const Object3D.point(Point3D(0, 0, 12))]);
     await tester.pump();
-    await tester.tap(find.byTooltip('3D 视图设置'));
+    await tester.tap(find.byTooltip('3D 绘图工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('俯视 xOy'));
     await tester.pumpAndSettle();

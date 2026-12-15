@@ -1138,8 +1138,12 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
 // Unmapped text intentionally remains the package's source-language label.
 String englishWorkspaceLabel(String source) =>
     const {
-      '3D 视图设置': '3D view settings',
-      '视图设置': 'View settings',
+      '3D 绘图工具': '3D graph tools',
+      '分析与测量': 'Analysis and measurement',
+      '视图与显示': 'View and display',
+      '显示与投影': 'Display and projection',
+      '缩放': 'Zoom',
+      '绘图工具': 'Graph tools',
       '特征点显示': 'Characteristic points',
       '全部显示': 'Show all',
       '极值点': 'Extrema',

@@ -18,6 +18,7 @@ import '../models/math_3d_tool.dart';
 import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
 import 'math_ui_tokens.dart';
+import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
 
 // Re-export so pages can use these without direct imports
@@ -7862,107 +7863,19 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     );
   }
 
-  PopupMenuItem<_ViewAction> _menuToggle({
-    required _ViewAction value,
-    required IconData icon,
-    required String label,
-    required bool selected,
-  }) {
-    return PopupMenuItem(
-      value: value,
-      child: Row(
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 12),
-          Expanded(child: Text(_label(label))),
-          if (selected) const Icon(Icons.check, size: 18),
-        ],
-      ),
-    );
-  }
-
-  List<PopupMenuEntry<_ViewAction>> _viewMenuItems() => [
-    _menuToggle(
-      value: _ViewAction.toggleAxes,
-      icon: Icons.straighten,
-      label: '坐标轴',
-      selected: _showAxes,
-    ),
-    _menuToggle(
-      value: _ViewAction.togglePlane,
-      icon: Icons.crop_square,
-      label: 'xOy 平面',
-      selected: _showPlane,
-    ),
-    _menuToggle(
-      value: _ViewAction.toggleGrid,
-      icon: Icons.grid_on,
-      label: '网格',
-      selected: _showGrid,
-    ),
-    const PopupMenuDivider(),
-    PopupMenuItem(
-      value: _ViewAction.parallelProjection,
-      child: Row(
-        children: [
-          const Icon(Icons.view_in_ar, size: 20),
-          const SizedBox(width: 12),
-          Expanded(child: Text(_label('平行投影'))),
-          if (_projectionType == ProjectionType.parallel)
-            const Icon(Icons.check, size: 18),
-        ],
-      ),
-    ),
-    PopupMenuItem(
-      value: _ViewAction.perspectiveProjection,
-      child: Row(
-        children: [
-          const Icon(Icons.vrpano, size: 20),
-          const SizedBox(width: 12),
-          Expanded(child: Text(_label('透视投影'))),
-          if (_projectionType == ProjectionType.perspective)
-            const Icon(Icons.check, size: 18),
-        ],
-      ),
-    ),
-    const PopupMenuDivider(),
-    PopupMenuItem(
-      value: _ViewAction.standardView,
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.home_outlined, size: 20),
-        title: Text(_label('标准视图')),
-      ),
-    ),
-    PopupMenuItem(
-      value: _ViewAction.topView,
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.vertical_align_bottom, size: 20),
-        title: Text(_label('俯视 xOy')),
-      ),
-    ),
-    PopupMenuItem(
-      value: _ViewAction.frontView,
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.crop_landscape, size: 20),
-        title: Text(_label('正视 xOz')),
-      ),
-    ),
-    PopupMenuItem(
-      value: _ViewAction.sideView,
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.crop_portrait, size: 20),
-        title: Text(_label('侧视 yOz')),
-      ),
-    ),
-  ];
+  Widget _tool(
+    IconData icon,
+    String label,
+    _ViewAction action, {
+    bool? enabled,
+    bool? selected,
+  }) => PlotTool(
+    icon,
+    _label(label),
+    () => _handleViewAction(action),
+    enabled: enabled,
+    selected: selected,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -8148,32 +8061,72 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                       color: cs.surface,
                       elevation: 2,
                       shape: const CircleBorder(),
-                      child: PopupMenuButton<_ViewAction>(
-                        tooltip: _label('3D 视图设置'),
-                        icon: const Icon(Icons.settings, size: 21),
-                        onSelected: _handleViewAction,
-                        itemBuilder: (_) => [
-                          if (zoomInMenu) ...[
-                            PopupMenuItem(
-                              value: _ViewAction.fit,
-                              child: Text(_label('缩放至适合')),
+                      child: PlotToolsButton(
+                        title: _label('3D 绘图工具'),
+                        sections: [
+                          if (zoomInMenu)
+                            PlotToolSection(_label('缩放'), [
+                              _tool(Icons.fit_screen, '缩放至适合', _ViewAction.fit),
+                              _tool(Icons.add, '放大', _ViewAction.zoomIn),
+                              _tool(Icons.remove, '缩小', _ViewAction.zoomOut),
+                            ]),
+                          PlotToolSection(_label('显示与投影'), [
+                            _tool(
+                              Icons.straighten,
+                              '坐标轴',
+                              _ViewAction.toggleAxes,
+                              enabled: _showAxes,
                             ),
-                            PopupMenuItem(
-                              value: _ViewAction.zoomIn,
-                              child: Text(_label('放大')),
+                            _tool(
+                              Icons.crop_square,
+                              'xOy 平面',
+                              _ViewAction.togglePlane,
+                              enabled: _showPlane,
                             ),
-                            PopupMenuItem(
-                              value: _ViewAction.zoomOut,
-                              child: Text(_label('缩小')),
+                            _tool(
+                              Icons.grid_on,
+                              '网格',
+                              _ViewAction.toggleGrid,
+                              enabled: _showGrid,
                             ),
-                            const PopupMenuDivider(),
-                          ],
-                          ..._viewMenuItems(),
+                            _tool(
+                              Icons.view_in_ar,
+                              '平行投影',
+                              _ViewAction.parallelProjection,
+                              selected:
+                                  _projectionType == ProjectionType.parallel,
+                            ),
+                            _tool(
+                              Icons.threed_rotation,
+                              '透视投影',
+                              _ViewAction.perspectiveProjection,
+                              selected:
+                                  _projectionType == ProjectionType.perspective,
+                            ),
+                          ]),
+                          PlotToolSection(_label('视图方向'), [
+                            _tool(
+                              Icons.center_focus_strong,
+                              '标准视图',
+                              _ViewAction.standardView,
+                            ),
+                            _tool(
+                              Icons.crop_square,
+                              '俯视 xOy',
+                              _ViewAction.topView,
+                            ),
+                            _tool(
+                              Icons.crop_landscape,
+                              '正视 xOz',
+                              _ViewAction.frontView,
+                            ),
+                            _tool(
+                              Icons.crop_portrait,
+                              '侧视 yOz',
+                              _ViewAction.sideView,
+                            ),
+                          ]),
                         ],
-                        style: IconButton.styleFrom(
-                          fixedSize: const Size(40, 40),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
                       ),
                     ),
                   ),

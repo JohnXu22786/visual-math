@@ -529,9 +529,11 @@ void main() {
     final panel = find.text('选择函数与分析位置');
     MathCanvas canvas() => tester.widget<MathCanvas>(find.byType(MathCanvas));
     Future<void> toggle() async {
-      await tester.tap(find.byTooltip('视图设置'));
+      await tester.tap(find.byTooltip('绘图工具'));
       await _pumpWorkspace(tester);
       await tester.tap(find.text('局部分析'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byType(CloseButton));
       await _pumpWorkspace(tester);
     }
 
