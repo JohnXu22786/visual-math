@@ -8055,6 +8055,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                       ),
                     ),
                   Positioned(
+                    key: const ValueKey('plot-tools'),
                     top: 8,
                     right: 8,
                     child: Material(
@@ -8062,6 +8063,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                       elevation: 2,
                       shape: const CircleBorder(),
                       child: PlotToolsButton(
+                        canvasWidth: constraints.maxWidth,
                         title: _label('3D 绘图工具'),
                         sections: [
                           if (zoomInMenu)

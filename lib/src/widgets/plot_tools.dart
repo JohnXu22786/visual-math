@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 class PlotToolsButton extends StatefulWidget {
   const PlotToolsButton({
     super.key,
+    required this.canvasWidth,
     required this.title,
     required this.sections,
   });
 
+  final double canvasWidth;
   final String title;
   final List<Widget> sections;
 
@@ -20,13 +22,50 @@ class PlotToolsButton extends StatefulWidget {
 class _PlotToolsButtonState extends State<PlotToolsButton> {
   final _updates = ValueNotifier(0);
   ModalRoute<void>? _route;
+  Offset _anchor = Offset.zero;
+
+  void _measureAnchor() {
+    final box = context.findRenderObject()! as RenderBox;
+    _anchor = box.localToGlobal(
+      box.size.topRight(Offset.zero),
+      ancestor: Navigator.of(context).overlay!.context.findRenderObject(),
+    );
+  }
+
+  void _syncPresentation() {
+    final route = _route;
+    if (!mounted || route == null || !route.isActive) return;
+    if (route.navigator != Navigator.of(context)) {
+      final wasCurrent = route.isCurrent;
+      route.navigator!.removeRoute(route);
+      _route = null;
+      if (wasCurrent) _open();
+    } else if (route.isCurrent &&
+        _compact != (route is ModalBottomSheetRoute<void>)) {
+      _open();
+    }
+  }
 
   @override
   void didUpdateWidget(PlotToolsButton oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _scheduleUpdate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _scheduleUpdate();
+  }
+
+  void _scheduleUpdate() {
     if (_route != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _updates.value++;
+        final route = _route;
+        if (!mounted || route == null || !route.isActive) return;
+        _syncPresentation();
+        if (_route is DialogRoute<void>) _measureAnchor();
+        _updates.value++;
       });
     }
   }
@@ -44,7 +83,11 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
   }
 
   Widget _panel(BuildContext context) {
-    _route = ModalRoute.of<void>(context);
+    if (!mounted) return const SizedBox.shrink();
+    // A host dialog may have covered this route during a resize.
+    if (ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncPresentation());
+    }
     return ValueListenableBuilder(
       valueListenable: _updates,
       builder: (context, value, _) {
@@ -81,62 +124,89 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
     );
   }
 
-  Future<void> _open() async {
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
-    if (overlay.size.width < 600) {
-      await showModalBottomSheet<void>(
-        context: context,
-        useSafeArea: true,
-        isScrollControlled: true,
-        constraints: BoxConstraints(maxHeight: overlay.size.height * .85),
+  bool get _compact =>
+      widget.canvasWidth < 600 ||
+      Navigator.of(context).overlay!.context.size!.width < 600;
+
+  void _open() {
+    final navigator = Navigator.of(context);
+    final themes = InheritedTheme.capture(from: context, to: navigator.context);
+    final labels = MaterialLocalizations.of(context);
+    late final ModalRoute<void> route;
+    if (_compact) {
+      route = _ToolsSheetRoute(
+        onLayout: _syncPresentation,
+        capturedThemes: themes,
+        barrierLabel: labels.scrimLabel,
+        barrierOnTapHint: labels.scrimOnTapHint(labels.bottomSheetLabel),
+        modalBarrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor,
         builder: (context) => SafeArea(top: false, child: _panel(context)),
       );
     } else {
-      final box = context.findRenderObject()! as RenderBox;
-      final anchor = box.localToGlobal(
-        box.size.topRight(Offset.zero),
-        ancestor: overlay,
-      );
-      await showDialog<void>(
+      _measureAnchor();
+      route = DialogRoute<void>(
         context: context,
-        useRootNavigator: false,
+        themes: themes,
         useSafeArea: false,
         barrierColor: Colors.black12,
-        builder: (context) => LayoutBuilder(
-          builder: (context, bounds) {
-            final safe = MediaQuery.paddingOf(context);
-            final right = (bounds.maxWidth - anchor.dx).clamp(
-              12.0,
-              max(12.0, bounds.maxWidth - 344),
-            );
-            final top = anchor.dy.clamp(
-              12.0,
-              max(12.0, bounds.maxHeight - 540),
-            );
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                12,
-                top.toDouble(),
-                right.toDouble(),
-                12,
-              ).add(safe),
-              child: Align(
-                alignment: Alignment.topRight,
-                child: Material(
-                  elevation: 8,
-                  borderRadius: BorderRadius.circular(22),
-                  clipBehavior: Clip.antiAlias,
-                  color: Theme.of(context).colorScheme.surfaceContainerLow,
-                  child: SizedBox(width: 320, child: _panel(context)),
+        builder: (context) => !mounted
+            ? const SizedBox.shrink()
+            : ValueListenableBuilder(
+                valueListenable: _updates,
+                builder: (_, _, _) => LayoutBuilder(
+                  builder: (context, bounds) {
+                    if (!mounted) return const SizedBox.shrink();
+                    // Resizing the overlay may move a fixed-size canvas.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (!mounted || _route != route) return;
+                      final previous = _anchor;
+                      _measureAnchor();
+                      if (_anchor != previous) _updates.value++;
+                    });
+                    final safe = MediaQuery.paddingOf(context);
+                    final right = (bounds.maxWidth - _anchor.dx).clamp(
+                      12.0,
+                      max(12.0, bounds.maxWidth - 344),
+                    );
+                    final top = _anchor.dy.clamp(
+                      12.0,
+                      max(12.0, bounds.maxHeight - 540),
+                    );
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        top.toDouble(),
+                        right.toDouble(),
+                        12,
+                      ).add(safe),
+                      child: Align(
+                        alignment: Alignment.topRight,
+                        child: Material(
+                          elevation: 8,
+                          borderRadius: BorderRadius.circular(22),
+                          clipBehavior: Clip.antiAlias,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerLow,
+                          child: SizedBox(width: 320, child: _panel(context)),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
-            );
-          },
-        ),
       );
     }
-    _route = null;
+    final replacing = _route?.isCurrent ?? false;
+    _route = route;
+    if (replacing) {
+      navigator.pushReplacement<void, void>(route);
+    } else {
+      navigator.push(route);
+    }
+    route.popped.then((_) {
+      if (_route == route) _route = null;
+    });
   }
 
   @override
@@ -149,6 +219,39 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
   );
+}
+
+// Observe the navigator bounds before a host theme limits the sheet width.
+class _ToolsSheetRoute extends ModalBottomSheetRoute<void> {
+  _ToolsSheetRoute({
+    required this.onLayout,
+    required super.builder,
+    required super.capturedThemes,
+    required super.barrierLabel,
+    required super.barrierOnTapHint,
+    required super.modalBarrierColor,
+  }) : super(
+         useSafeArea: true,
+         isScrollControlled: false,
+         scrollControlDisabledMaxHeightRatio: .85,
+       );
+
+  final VoidCallback onLayout;
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final page = super.buildPage(context, animation, secondaryAnimation);
+    return LayoutBuilder(
+      builder: (_, _) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => onLayout());
+        return page;
+      },
+    );
+  }
 }
 
 class PlotToolSection extends StatelessWidget {
