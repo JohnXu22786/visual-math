@@ -4,6 +4,121 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  for (final three in [false, true]) {
+    testWidgets('${three ? '3D' : '2D'} tools follow alignment alone', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final align = ValueNotifier(Alignment.centerLeft);
+      addTearDown(align.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<Alignment>(
+              valueListenable: align,
+              child: SizedBox(
+                width: 640,
+                height: 320,
+                child: three ? const MathCanvas3D() : const MathCanvas(),
+              ),
+              builder: (_, a, c) => Align(alignment: a, child: c),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = find.byTooltip(three ? '3D 绘图工具' : '绘图工具');
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+
+      final panel = find.byType(SingleChildScrollView);
+      final scroll = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      scroll.jumpTo(24);
+      await tester.pumpAndSettle();
+      for (final alignment in [
+        Alignment.center,
+        Alignment.centerRight,
+        Alignment.centerLeft,
+      ]) {
+        align.value = alignment;
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(panel).right,
+          tester.getRect(button).right.clamp(0, 1188),
+        );
+        expect(
+          tester.state<ScrollableState>(find.byType(Scrollable)).position,
+          same(scroll),
+        );
+        expect(scroll.pixels, 24);
+      }
+      await tester.ensureVisible(find.text('坐标轴'));
+      await tester.tap(find.text('坐标轴'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Switch>(
+              find.descendant(
+                of: find.widgetWithText(ListTile, '坐标轴'),
+                matching: find.byType(Switch),
+              ),
+            )
+            .value,
+        isFalse,
+      );
+      align.value = Alignment.centerRight;
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byType(CloseButton));
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+    });
+  }
+
+  testWidgets(
+    'tools settle while the canvas is collapsed and follow its return',
+    (tester) async {
+      final width = ValueNotifier(640.0);
+      addTearDown(width.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: width,
+              child: const SizedBox(
+                width: 640,
+                height: 480,
+                child: MathCanvas(),
+              ),
+              builder: (_, w, child) => SizedBox(
+                width: w,
+                child: FittedBox(child: child),
+              ),
+            ),
+          ),
+        ),
+      );
+      final button = find.byTooltip('绘图工具');
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      final panel = find.byType(SingleChildScrollView);
+      final before = tester.getRect(panel);
+      width.value = 0;
+      await tester.pumpAndSettle(
+        const Duration(milliseconds: 100),
+        EnginePhase.sendSemanticsUpdate,
+        const Duration(seconds: 2),
+      );
+      expect(tester.getRect(panel), before);
+      width.value = 720;
+      await tester.pumpAndSettle();
+      expect(tester.getRect(panel).right, tester.getRect(button).right);
+    },
+  );
+
   testWidgets(
     '2D tools stay open for consecutive changes and close with Escape',
     (tester) async {

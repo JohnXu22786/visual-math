@@ -1,6 +1,7 @@
 import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 /// Keeps the open route in sync with the canvas, including host-owned toggles.
 class PlotToolsButton extends StatefulWidget {
@@ -26,10 +27,12 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
 
   void _measureAnchor() {
     final box = context.findRenderObject()! as RenderBox;
-    _anchor = box.localToGlobal(
+    final anchor = box.localToGlobal(
       box.size.topRight(Offset.zero),
       ancestor: Navigator.of(context).overlay!.context.findRenderObject(),
     );
+    // A collapsed FittedBox can yield NaN until the canvas is visible again.
+    if (anchor.isFinite) _anchor = anchor;
   }
 
   void _syncPresentation() {
@@ -156,13 +159,6 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
                 builder: (_, _, _) => LayoutBuilder(
                   builder: (context, bounds) {
                     if (!mounted) return const SizedBox.shrink();
-                    // Resizing the overlay may move a fixed-size canvas.
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted || _route != route) return;
-                      final previous = _anchor;
-                      _measureAnchor();
-                      if (_anchor != previous) _updates.value++;
-                    });
                     final safe = MediaQuery.paddingOf(context);
                     final right = (bounds.maxWidth - _anchor.dx).clamp(
                       12.0,
@@ -172,23 +168,33 @@ class _PlotToolsButtonState extends State<PlotToolsButton> {
                       12.0,
                       max(12.0, bounds.maxHeight - 540),
                     );
-                    return Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        12,
-                        top.toDouble(),
-                        right.toDouble(),
-                        12,
-                      ).add(safe),
-                      child: Align(
-                        alignment: Alignment.topRight,
-                        child: Material(
-                          elevation: 8,
-                          borderRadius: BorderRadius.circular(22),
-                          clipBehavior: Clip.antiAlias,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerLow,
-                          child: SizedBox(width: 320, child: _panel(context)),
+                    return _AnchorObserver(
+                      onComposite: () {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted || _route != route) return;
+                          final previous = _anchor;
+                          _measureAnchor();
+                          if (_anchor != previous) _updates.value++;
+                        });
+                      },
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          top.toDouble(),
+                          right.toDouble(),
+                          12,
+                        ).add(safe),
+                        child: Align(
+                          alignment: Alignment.topRight,
+                          child: Material(
+                            elevation: 8,
+                            borderRadius: BorderRadius.circular(22),
+                            clipBehavior: Clip.antiAlias,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerLow,
+                            child: SizedBox(width: 320, child: _panel(context)),
+                          ),
                         ),
                       ),
                     );
@@ -323,5 +329,46 @@ class PlotTool extends StatelessWidget {
         onTap();
       },
     );
+  }
+}
+
+// An ancestor can reposition the canvas without rebuilding or laying out
+// either the button or dialog. Observe composed frames only while it's open.
+class _AnchorObserver extends SingleChildRenderObjectWidget {
+  const _AnchorObserver({required this.onComposite, required super.child});
+  final VoidCallback onComposite;
+
+  @override
+  _RenderAnchorObserver createRenderObject(BuildContext context) =>
+      _RenderAnchorObserver(onComposite);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderAnchorObserver renderObject,
+  ) {
+    renderObject.onComposite = onComposite;
+  }
+}
+
+class _RenderAnchorObserver extends RenderProxyBox {
+  _RenderAnchorObserver(this.onComposite);
+  VoidCallback onComposite;
+  VoidCallback? _cancel;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    _cancel?.call();
+    _cancel = context.addCompositionCallback((layer) {
+      if (layer.attached) onComposite();
+    });
+    super.paint(context, offset);
+  }
+
+  @override
+  void detach() {
+    _cancel?.call();
+    _cancel = null;
+    super.detach();
   }
 }
