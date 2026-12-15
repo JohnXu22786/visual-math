@@ -439,7 +439,7 @@ void main() {
     final canvas = tester.getRect(find.byType(MathCanvas).first);
     expect(keyboard.height, greaterThan(0));
     expect(keyboard.bottom, lessThanOrEqualTo(250));
-    final settings = find.byTooltip('视图设置');
+    final settings = find.byTooltip('绘图工具');
     final zoom = find.byTooltip('缩小');
     expect(settings.hitTestable(), findsOneWidget);
     expect(zoom.hitTestable(), findsOneWidget);
@@ -466,7 +466,7 @@ void main() {
     await tester.tap(find.byType(MathFormulaField).first);
     await tester.pumpAndSettle();
     expect(find.byType(MathKeyboard), findsOneWidget);
-    final settings = find.byTooltip('3D 视图设置');
+    final settings = find.byTooltip('3D 绘图工具');
     expect(settings.hitTestable(), findsOneWidget);
     final before = controller.snapshot!.camera3D.distance;
     await tester.tap(settings);
@@ -492,7 +492,7 @@ void main() {
     }
     expect(find.byType(MathKeyboard), findsOneWidget);
     expect(find.byTooltip('⌫').hitTestable(), findsOneWidget);
-    final settings = find.byTooltip('3D 视图设置');
+    final settings = find.byTooltip('3D 绘图工具');
     expect(settings.hitTestable(), findsOneWidget);
     for (final name in ['缩放至适合', '放大', '缩小']) {
       final control = find.byTooltip(name);

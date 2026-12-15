@@ -12,6 +12,7 @@ import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
+import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
 
 /// Callback types for canvas → parent communication.
@@ -2536,15 +2537,6 @@ class MathCanvasState extends State<MathCanvas> {
       case 'localAnalysis':
         widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
         return;
-      case 'area':
-        widget.onDefiniteIntegralRequest?.call();
-        return;
-      case 'standardView':
-        await resetView();
-        return;
-      case 'characteristicPoints':
-        await _openCharacteristicSettings();
-        return;
     }
   }
 
@@ -3377,89 +3369,63 @@ class MathCanvasState extends State<MathCanvas> {
                     color: cs.surface,
                     elevation: 2,
                     shape: const CircleBorder(),
-                    child: PopupMenuButton<String>(
-                      tooltip: _label('视图设置'),
-                      icon: const Icon(Icons.settings, size: 21),
-                      onSelected: _handleViewSetting,
-                      constraints: const BoxConstraints(minWidth: 232),
-                      color: cs.surfaceContainerHigh,
-                      surfaceTintColor: Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: 0.35),
-                          width: 0.5,
-                        ),
-                      ),
-                      itemBuilder: (_) => [
-                        _viewToggle(
-                          value: 'axes',
-                          icon: Icons.straighten,
-                          label: _label('坐标轴'),
-                          selected: _showAxes,
-                        ),
-                        _viewToggle(
-                          value: 'grid',
-                          icon: Icons.grid_on,
-                          label: _label('网格'),
-                          selected: _showGrid,
-                        ),
-                        _viewToggle(
-                          value: 'zeros',
-                          icon: Icons.radio_button_checked,
-                          label: _label('零点'),
-                          selected: _showZeros,
-                        ),
-                        _viewToggle(
-                          value: 'extrema',
-                          icon: Icons.change_history,
-                          label: _label('极值点'),
-                          selected: _showExtrema,
-                        ),
-                        if (widget.onLocalAnalysisChanged != null)
-                          _viewToggle(
-                            value: 'localAnalysis',
-                            icon: Icons.functions,
-                            label: _label('局部分析'),
-                            selected: widget.showLocalAnalysis,
+                    child: PlotToolsButton(
+                      title: _label('绘图工具'),
+                      sections: [
+                        PlotToolSection(_label('分析与测量'), [
+                          PlotTool(
+                            Icons.radio_button_checked,
+                            _label('零点'),
+                            () => _handleViewSetting('zeros'),
+                            enabled: _showZeros,
                           ),
-                        PopupMenuItem(
-                          value: 'characteristicPoints',
-                          child: ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(Icons.tune, size: 20),
-                            title: Text(_label('特征点显示')),
+                          PlotTool(
+                            Icons.change_history,
+                            _label('极值点'),
+                            () => _handleViewSetting('extrema'),
+                            enabled: _showExtrema,
                           ),
-                        ),
-                        if (widget.onDefiniteIntegralRequest != null) ...[
-                          const PopupMenuDivider(),
-                          PopupMenuItem(
-                            value: 'area',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.area_chart, size: 20),
-                              title: Text(_label('定积分与面积')),
+                          PlotTool(
+                            Icons.tune,
+                            _label('特征点显示'),
+                            _openCharacteristicSettings,
+                            opensDialog: true,
+                          ),
+                          if (widget.onLocalAnalysisChanged != null)
+                            PlotTool(
+                              Icons.functions,
+                              _label('局部分析'),
+                              () => _handleViewSetting('localAnalysis'),
+                              enabled: widget.showLocalAnalysis,
                             ),
+                          if (widget.onDefiniteIntegralRequest != null)
+                            PlotTool(
+                              Icons.area_chart_outlined,
+                              _label('定积分与面积'),
+                              widget.onDefiniteIntegralRequest!,
+                              opensDialog: true,
+                            ),
+                        ]),
+                        PlotToolSection(_label('视图与显示'), [
+                          PlotTool(
+                            Icons.straighten,
+                            _label('坐标轴'),
+                            () => _handleViewSetting('axes'),
+                            enabled: _showAxes,
                           ),
-                          const PopupMenuDivider(),
-                        ] else
-                          const PopupMenuDivider(),
-                        PopupMenuItem(
-                          value: 'standardView',
-                          child: ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(Icons.home_outlined, size: 20),
-                            title: Text(_label('标准视图')),
+                          PlotTool(
+                            Icons.grid_on,
+                            _label('网格'),
+                            () => _handleViewSetting('grid'),
+                            enabled: _showGrid,
                           ),
-                        ),
+                          PlotTool(
+                            Icons.center_focus_strong,
+                            _label('标准视图'),
+                            () => resetView(),
+                          ),
+                        ]),
                       ],
-                      style: IconButton.styleFrom(
-                        fixedSize: const Size(40, 40),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
                     ),
                   ),
                 ),
@@ -3470,23 +3436,6 @@ class MathCanvasState extends State<MathCanvas> {
       },
     );
   }
-
-  PopupMenuItem<String> _viewToggle({
-    required String value,
-    required IconData icon,
-    required String label,
-    required bool selected,
-  }) => PopupMenuItem(
-    value: value,
-    child: Row(
-      children: [
-        Icon(icon, size: 20),
-        const SizedBox(width: 12),
-        Expanded(child: Text(label)),
-        if (selected) const Icon(Icons.check, size: 18),
-      ],
-    ),
-  );
 }
 
 /// Arrow direction for axis tips.

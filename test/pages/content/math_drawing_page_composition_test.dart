@@ -592,7 +592,7 @@ void main() {
       tester.widget<MathCanvas3D>(find.byType(MathCanvas3D)).allowMouseGestures,
       isFalse,
     );
-    expect(find.byTooltip('Localized 3D 视图设置'), findsOneWidget);
+    expect(find.byTooltip('Localized 3D 绘图工具'), findsOneWidget);
     expect(find.byTooltip('Localized 放大'), findsOneWidget);
   });
 

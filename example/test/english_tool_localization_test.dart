@@ -257,7 +257,7 @@ void main() {
 
   test('English workspace labels cover package-exposed UI sources', () {
     const sources = [
-      '3D 视图设置',
+      '3D 绘图工具',
       '体积',
       '侧视 yOz',
       '俯视 xOy',
@@ -299,7 +299,7 @@ void main() {
       '局部分析',
       '特征点显示',
       '网格',
-      '视图设置',
+      '绘图工具',
       '零点',
       '使用数学键盘',
       '滑块从最小值按步长递增；最大值不在步长刻度上时，最大值仍可作为最后一个较短步长到达。数值可直接输入。',
