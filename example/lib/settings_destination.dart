@@ -5,6 +5,7 @@ const _backupType = XTypeGroup(
   extensions: ['zip'],
   mimeTypes: ['application/zip'],
 );
+const _acceptPreviewUpdatesKey = 'visual_math_accept_preview_updates';
 
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
@@ -40,6 +41,7 @@ class _SettingsDestination extends StatefulWidget {
 
 class _SettingsDestinationState extends State<_SettingsDestination> {
   bool _checkingForUpdates = false;
+  bool _acceptPreviewUpdates = false;
   bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
   LinuxWebKitRuntime? _linuxRuntime;
@@ -56,6 +58,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   void initState() {
     super.initState();
     _refreshMathematicalMode();
+    _loadPreviewUpdatePreference();
     if (_isLinuxHost) {
       _linuxRuntime = LinuxWebKitRuntime.instance
         ..addListener(_linuxRuntimeChanged);
@@ -64,6 +67,33 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkForUpdates(silent: true);
     });
+  }
+
+  Future<void> _loadPreviewUpdatePreference() async {
+    var enabled = false;
+    try {
+      enabled =
+          (await SharedPreferences.getInstance()).getBool(
+            _acceptPreviewUpdatesKey,
+          ) ??
+          false;
+    } on Object {
+      // Keep stable updates as the safe default when preferences are unavailable.
+    }
+    if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+  }
+
+  Future<void> _setAcceptPreviewUpdates(bool enabled) async {
+    try {
+      final saved = await (await SharedPreferences.getInstance()).setBool(
+        _acceptPreviewUpdatesKey,
+        enabled,
+      );
+      if (!saved) return;
+      if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+    } on Object catch (error) {
+      debugPrint('Visual Math preview preference unavailable: $error');
+    }
   }
 
   @override
@@ -892,6 +922,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 onTap: _checkingForUpdates ? null : _checkForUpdates,
               ),
               const Divider(height: 1),
+              ListTile(
+                leading: Icon(
+                  Icons.science,
+                  color: _acceptPreviewUpdates ? Colors.orange : Colors.grey,
+                ),
+                title: Text(isEnglish ? 'Preview Updates' : '接收预览版'),
+                subtitle: Text(
+                  isEnglish
+                      ? 'Enable checks for preview releases'
+                      : '开启后可检查预览版更新',
+                ),
+                trailing: Switch(
+                  value: _acceptPreviewUpdates,
+                  activeThumbColor: Colors.orange,
+                  onChanged: _setAcceptPreviewUpdates,
+                ),
+                onTap: () => _setAcceptPreviewUpdates(!_acceptPreviewUpdates),
+              ),
+              const Divider(height: 1),
               _aboutLink(
                 icon: Icons.link,
                 title: isEnglish ? 'Project homepage' : '项目主页',
@@ -1311,10 +1360,13 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _checkForUpdates({bool silent = false}) async {
+    await _loadPreviewUpdatePreference();
     if (_checkingForUpdates) return;
     setState(() => _checkingForUpdates = true);
     try {
-      final release = await (widget.releaseFetcher ?? fetchLatestRelease)();
+      final release = _acceptPreviewUpdates
+          ? await fetchLatestRelease(includePrereleases: true)
+          : await (widget.releaseFetcher ?? fetchLatestRelease)();
       if (!mounted) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
