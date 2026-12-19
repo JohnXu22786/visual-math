@@ -26,6 +26,9 @@ part of 'math_expression.dart';
   return null;
 }
 
+/// Why the adaptive sampler omitted a t interval.
+enum ParametricGap { invalid, uncertain, unresolved }
+
 typedef _Sample = Map<String, double>;
 
 /// Compile once per set of slider bindings. Keep t local to the curve.
@@ -34,8 +37,16 @@ class _ParametricCurve {
   final double Function(Map<String, num>) y;
 
   _ParametricCurve(String xSource, String ySource, Set<String> names)
-    : x = MathExpressionParser.parse(xSource, variables: {'t', ...names}),
-      y = MathExpressionParser.parse(ySource, variables: {'t', ...names});
+    : x = MathExpressionParser.parse(
+        xSource,
+        variables: {'t', ...names},
+        requireFinite: true,
+      ),
+      y = MathExpressionParser.parse(
+        ySource,
+        variables: {'t', ...names},
+        requireFinite: true,
+      );
 
   List<List<_Sample>> sample(
     Map<String, double> bindings,
@@ -43,14 +54,17 @@ class _ParametricCurve {
     double end,
     int seeds,
     double tolerance,
-    void Function(double, double, bool)? onGap,
+    void Function(double, double, ParametricGap)? onGap,
   ) {
     final values = {...bindings};
+    final uncertain = <double>{};
     _Sample? at(double t) {
       values['t'] = t;
       try {
         final px = x(values), py = y(values);
         if (px.isFinite && py.isFinite) return {'t': t, 'x': px, 'y': py};
+      } on UncertainEvaluation {
+        uncertain.add(t);
       } catch (_) {
         // Domain errors such as non-integral factorials also break the path.
       }
@@ -64,8 +78,19 @@ class _ParametricCurve {
       if (a >= b) return;
       var split = a + (b - a) / 2;
       var m = at(split);
+      ParametricGap reason() {
+        if (uncertain.contains(a) ||
+            uncertain.contains(b) ||
+            uncertain.contains(split)) {
+          return ParametricGap.uncertain;
+        }
+        return p == null || q == null || m == null
+            ? ParametricGap.invalid
+            : ParametricGap.unresolved;
+      }
+
       if (p == null && q == null && m == null) {
-        onGap?.call(a, b, true);
+        onGap?.call(a, b, reason());
         line = [];
         return;
       }
@@ -100,7 +125,7 @@ class _ParametricCurve {
       // Cap work independently per seed so a pole can't starve later runs.
       // Drop unresolved edges instead of connecting across a possible jump.
       if (depth == 16 || --remaining < 0 || split <= a || split >= b) {
-        onGap?.call(a, b, p == null || q == null || m == null);
+        onGap?.call(a, b, reason());
         line = [];
         return;
       }

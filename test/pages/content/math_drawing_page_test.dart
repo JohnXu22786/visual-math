@@ -781,6 +781,7 @@ void main() {
         of: find.byType(Dialog),
         matching: find.byType(TextField),
       );
+      await tester.enterText(fields.first, '1/(1/B)-1');
       await tester.enterText(fields.last, 'A');
       await tester.tap(find.text('应用'));
       await tester.pumpAndSettle();
@@ -790,6 +791,14 @@ void main() {
       await tester.pump();
       expect(canvas(tester).curvePoints.first['x'], 2);
       expect(canvas(tester).curvePoints.last['t'], 2);
+      controls(tester)
+          .onChanged('B', controls(tester).parameters['B']!.withValue(0));
+      await tester.pump();
+      expect(canvas(tester).curvePoints, isEmpty);
+      controls(tester)
+          .onChanged('B', controls(tester).parameters['B']!.withValue(1));
+      await tester.pump();
+      expect(canvas(tester).curvePoints.first['x'], 2);
     });
 
     testWidgets(

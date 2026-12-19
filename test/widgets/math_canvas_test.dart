@@ -792,6 +792,48 @@ void main() {
       expect(reportedPoints, plottedPoints);
     });
 
+    testWidgets(
+      '2D parametric endpoints coexist with a strict region boundary',
+      (tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: MathCanvas())),
+        );
+        final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+        await canvas.setFormulas(const [
+          FormulaEntry(
+            rawExpression: '(t,floor(t))',
+            domainMin: 0,
+            domainMax: 1,
+            color: Colors.green,
+          ),
+          FormulaEntry(rawExpression: 'x^2+y^2=1', color: Colors.red),
+        ]);
+        await tester.pumpAndSettle();
+        Future<void> tap(String text) async {
+          await tester.tap(find.text(text));
+          await tester.pumpAndSettle();
+        }
+
+        await tester.tap(find.byTooltip('视图设置'));
+        await tester.pumpAndSettle();
+        expect(find.text('曲线交点'), findsNothing);
+        await tap('复合区域');
+        await tap('绘制');
+        final graph = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((w) => w.painter)
+            .whereType<GraphPainter>()
+            .single;
+        expect(graph.dashedCurves, isNotEmpty);
+        final endpoint = graph.curves.singleWhere(
+          (line) => line.length == 1 && line.first['t'] == 1,
+        );
+        expect(graph.curveColors[graph.curves.indexOf(endpoint)], Colors.green);
+        expect(graph.dashedCurves.contains(endpoint), isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     test('2D parametric clipping rejects a distant diagonal', () {
       final recorder = TestRecordingCanvas();
       const GraphPainter(
@@ -890,6 +932,47 @@ void main() {
         final open = key.currentState!.curvePoints;
         expect(open.first['t'], greaterThan(0));
         expect(open.last['t'], lessThan(2 * math.pi));
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t,t)',
+            domainStartExpression: 'ceil(sin(pi))',
+            domainEndExpression: '1',
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.first['t'], 0);
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t,floor(t))',
+            domainStartExpression: '0',
+            domainMax: 1,
+            includeDomainMax: false,
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.last['t'], lessThan(1));
+        for (final y in ['ceil(1+t)', 't*t']) {
+          await key.currentState!.setFormulas([
+            FormulaEntry(
+              rawExpression: '(t,$y)',
+              domainMin: 0,
+              domainMax: 1,
+              includeDomainMin: false,
+            ),
+          ]);
+          final point = key.currentState!.curvePoints.first;
+          expect(point['endpoint'], 0);
+          expect(point['t'], greaterThan(0));
+          expect(point['y'], closeTo(y == 't*t' ? 0 : 2, 1e-9));
+        }
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(1000000000000*t,0)',
+            domainMin: 0,
+            domainMax: 1,
+            includeDomainMin: false,
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.first['x'], closeTo(0, 2 / 300));
+        expect(key.currentState!.curvePoints.first['endpoint'], 0);
         for (final include in [true, false]) {
           await key.currentState!.setFormulas([
             FormulaEntry(

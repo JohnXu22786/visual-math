@@ -54,8 +54,17 @@ void main() {
   test(
     '2D parametric segments split on off-grid poles, steps and invalid spans',
     () {
-      for (final y in ['sqrt(t)', 'floor(t)']) {
-        final reasons = <bool>{};
+      for (final y in [
+        'sqrt(t)',
+        'floor(t)',
+        'exp(1000)/exp(1000)',
+        'ceil(10^(-400))',
+        '1/0',
+        'ln(0)',
+        '0^(-1)',
+        'coth(0)',
+      ]) {
+        final reasons = <ParametricGap>{};
         MathExpression.fromInput('(t,$y)').samplePointSegments(
           xMin: -1,
           xMax: 1,
@@ -64,8 +73,33 @@ void main() {
             reasons.add(invalid);
           },
         );
-        expect(reasons, {y == 'sqrt(t)'});
+        expect(reasons, {
+          switch (y) {
+            'sqrt(t)' ||
+            '1/0' ||
+            'ln(0)' ||
+            '0^(-1)' ||
+            'coth(0)' => ParametricGap.invalid,
+            'floor(t)' => ParametricGap.unresolved,
+            _ => ParametricGap.uncertain,
+          },
+        });
       }
+      expect(MathExpression.fromInput('(t,1/(1/0))').samplePoints(), isEmpty);
+      final masked = MathExpression.fromInput('(t,1/(1/t))')
+          .samplePointSegments(xMin: -1, xMax: 1, numPoints: 65);
+      expect(masked, hasLength(2));
+      expect(masked.first.last['t'], lessThan(0));
+      expect(masked.last.first['t'], greaterThan(0));
+      final poles = MathExpression.fromInput('(t,0*tan(t))')
+          .samplePointSegments(xMin: 0, xMax: 2 * math.pi, numPoints: 65);
+      expect(poles, hasLength(3));
+      expect(poles.first.last['t'], lessThan(math.pi / 2));
+      expect(poles.last.first['t'], greaterThan(3 * math.pi / 2));
+      expect(
+        MathExpression.fromInput('(t,log(0,t))').samplePoints(xMin: 1, xMax: 2),
+        isEmpty,
+      );
       const hole = 0.3819660112501051;
       final runs = MathExpression.fromInput('(t,0/(t-$hole))')
           .samplePointSegments(xMin: 0, xMax: 1, numPoints: 2);

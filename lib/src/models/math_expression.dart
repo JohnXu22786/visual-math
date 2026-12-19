@@ -222,8 +222,9 @@ class MathExpression {
   /// Evaluate a scalar domain bound without treating coordinates as constants.
   static double? resolveDomainBound(
     String? source,
-    Map<String, double> parameterValues,
-  ) {
+    Map<String, double> parameterValues, {
+    bool parametric = false,
+  }) {
     if (source == null || source.trim().isEmpty || source.contains('=')) {
       return null;
     }
@@ -236,7 +237,14 @@ class MathExpression {
       return null;
     }
     try {
-      final value = expression.evaluator(0);
+      if (parametric && expression.parameters.contains('t')) return null;
+      final value = parametric
+          ? MathExpressionParser.parse(
+              expression.normalizedExpression,
+              variables: expression.parameters,
+              requireFinite: true,
+            )(expression.parameterValues)
+          : expression.evaluator(0);
       return value.isFinite ? value : null;
     } catch (_) {
       return null;
@@ -314,6 +322,18 @@ class MathExpression {
     parseError: parseError,
   );
 
+  /// Evaluate a parameter pair for an interior endpoint probe.
+  /// Returns null for an invalid or numerically uncertain position.
+  (double, double)? parametricPoint(double t) {
+    if (_curve == null || !t.isFinite) return null;
+    final bindings = {...parameterValues, 't': t};
+    try {
+      return (_curve.x(bindings), _curve.y(bindings));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Sample the function at [numPoints] points within [xMin]..[xMax].
   ///
   /// Returns a list of (x, y) coordinate pairs. Points where the function
@@ -334,14 +354,14 @@ class MathExpression {
   /// For a parametric pair the interval is in t, [numPoints] seeds adaptive
   /// sampling, and [parametricTolerance] is a per-coordinate chord error
   /// target in world units at interior probes, not a global error bound.
-  /// [onParametricGap] receives rejected t intervals and whether an invalid
-  /// sample was observed, as opposed to a finite but unresolved edge.
+  /// [onParametricGap] receives rejected t intervals and their causes.
   List<List<Map<String, double>>> samplePointSegments({
     double xMin = -10,
     double xMax = 10,
     int numPoints = 200,
     double parametricTolerance = 0.001,
-    void Function(double start, double end, bool invalid)? onParametricGap,
+    void Function(double start, double end, ParametricGap reason)?
+    onParametricGap,
   }) {
     if (!isValid ||
         !xMin.isFinite ||

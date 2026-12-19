@@ -6,11 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
-import '../models/math_expression.dart' show MathExpression, MathExpressionType;
-import '../models/math_expression_parser.dart' show MathExpressionParser;
+import '../models/math_expression.dart'
+    show MathExpression, MathExpressionType, ParametricGap;
+import '../models/math_expression_parser.dart'
+    show MathExpressionParser, exactGraphPoint;
 import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
+import 'curve_intersection_dialog.dart';
+import 'inequality_overlay.dart';
+import '../models/implicit_region.dart';
+import 'implicit_region_overlay.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
 
@@ -114,7 +120,7 @@ class MathCanvas extends StatefulWidget {
 class _FormulaCurve {
   final FormulaEntry formula;
   final List<List<Map<String, double>>> polylines;
-  final List<(double, double, bool)> gaps;
+  final List<(double, double, ParametricGap)> gaps;
   const _FormulaCurve({
     required this.formula,
     required this.polylines,
@@ -126,7 +132,20 @@ class _GraphPoint {
   final double x, y;
   final Color color;
   final String kind;
-  const _GraphPoint(this.x, this.y, this.color, this.kind);
+  final FormulaEntry formula;
+  final FormulaEntry? other;
+  final (double, double)? segment;
+  // One visible marker can have several independent symbolic derivations.
+  final coincident = <_GraphPoint>[];
+  _GraphPoint(
+    this.x,
+    this.y,
+    this.color,
+    this.kind,
+    this.formula, {
+    this.other,
+    this.segment,
+  });
 }
 
 /// The state class for [MathCanvas], exposing methods that can be
@@ -158,6 +177,37 @@ class MathCanvasState extends State<MathCanvas> {
   bool _gestureViewportPending = false;
   double? _lastScale;
   bool _isReady = false;
+  InequalityChoice? _inequality;
+  RegionChoice? _region;
+  Map<String, FormulaEntry> _inequalityFormulas({
+    bool includeImplicit = false,
+  }) {
+    final rows = <String, FormulaEntry>{};
+    final occurrences = <String, int>{};
+    for (final formula in _formulaEntries) {
+      final identity = _formulaSettingsKey(formula);
+      final key =
+          '${formula.id.length}:${formula.id}:${identity.length}:$identity:${formula.rawExpression}';
+      final index = occurrences.update(key, (n) => n + 1, ifAbsent: () => 0);
+      if (formula.visible &&
+          (formula.parsed?.type == MathExpressionType.explicit ||
+              (includeImplicit &&
+                  formula.parsed?.type == MathExpressionType.implicit))) {
+        rows['$index:$key'] = formula;
+      }
+    }
+    return rows;
+  }
+
+  InequalityChoice? _visibleInequality(Map<String, FormulaEntry> formulas) {
+    final choice = _inequality;
+    return choice != null &&
+            formulas.containsKey(choice.f) &&
+            (choice.g == null || formulas.containsKey(choice.g))
+        ? choice
+        : null;
+  }
+
   bool _showZeros = false;
   bool _showExtrema = false;
 
@@ -1931,30 +1981,48 @@ class MathCanvasState extends State<MathCanvas> {
   // Build helpers for painter
   // ==================================================================
 
-  /// Flatten all formula polylines into a list for the painter.
-  List<List<Map<String, double>>> _buildCurvesList() {
-    final result = <List<Map<String, double>>>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2 ||
-            (poly.isNotEmpty && poly.first.containsKey('endpoint')))
-          result.add(poly);
+  /// Keep colors and dash styles aligned when a checked region boundary
+  /// must be split at an invalid or uncertain sample.
+  ({
+    List<List<Map<String, double>>> lines,
+    List<Color> colors,
+    Set<List<Map<String, double>>> dashed,
+  })
+  _paintCurves(FormulaEntry? boundary, Map<FormulaEntry, String> rules) {
+    final lines = <List<Map<String, double>>>[];
+    final colors = <Color>[];
+    final dashed = <List<Map<String, double>>>{};
+    for (final curve in _formulaCurves) {
+      if (identical(curve.formula, boundary)) continue;
+      final op = rules[curve.formula];
+      final condition = op == null ? null : RegionCondition(curve.formula, op);
+      void add(List<Map<String, double>> line) {
+        if (line.isEmpty ||
+            (line.length == 1 && !line.first.containsKey('endpoint')))
+          return;
+        lines.add(line);
+        colors.add(curve.formula.color);
+        if (op == '<' || op == '>') dashed.add(line);
       }
-    }
-    return result;
-  }
 
-  /// Build a parallel list of colors matching [_buildCurvesList].
-  List<Color> _buildColorsList() {
-    final result = <Color>[];
-    for (final fc in _formulaCurves) {
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2 ||
-            (poly.isNotEmpty && poly.first.containsKey('endpoint')))
-          result.add(fc.formula.color);
+      for (final poly in curve.polylines) {
+        if (condition == null) {
+          add(poly);
+          continue;
+        }
+        var line = <Map<String, double>>[];
+        for (final point in poly) {
+          if (!condition.canDraw(Offset(point['x']!, point['y']!))) {
+            add(line);
+            line = [];
+          } else {
+            line.add(point);
+          }
+        }
+        add(line);
       }
     }
-    return result;
+    return (lines: lines, colors: colors, dashed: dashed);
   }
 
   List<(double, double, Color)> _buildCharacteristicPoints() {
@@ -2160,15 +2228,15 @@ class MathCanvasState extends State<MathCanvas> {
     FormulaEntry formula, {
     bool includePanMargin = true,
   }) {
-    final gaps = <(double, double, bool)>[];
+    final gaps = <(double, double, ParametricGap)>[];
     final lines = _sampleCurve(
       formula,
       includePanMargin: includePanMargin,
-      onGap: (a, b, invalid) {
-        if (gaps.isNotEmpty && gaps.last.$2 == a && gaps.last.$3 == invalid) {
-          gaps.last = (gaps.last.$1, b, invalid);
+      onGap: (a, b, reason) {
+        if (gaps.isNotEmpty && gaps.last.$2 == a && gaps.last.$3 == reason) {
+          gaps.last = (gaps.last.$1, b, reason);
         } else {
-          gaps.add((a, b, invalid));
+          gaps.add((a, b, reason));
         }
       },
     );
@@ -2183,7 +2251,7 @@ class MathCanvasState extends State<MathCanvas> {
   List<List<Map<String, double>>> _sampleCurve(
     FormulaEntry formula, {
     required bool includePanMargin,
-    required void Function(double, double, bool) onGap,
+    required void Function(double, double, ParametricGap) onGap,
   }) {
     if (!formula.isValid) return [];
     final parameterValues = _currentParameterValues(formula);
@@ -2202,24 +2270,23 @@ class MathCanvasState extends State<MathCanvas> {
         : (formula.domainMaxExpression.isNotEmpty
               ? formula.domainMaxExpression
               : null);
-    final domainStart = domainStartExpression == null
+    final parametric = parsed.type == MathExpressionType.parametric;
+    final domainStart = parametric || domainStartExpression == null
         ? formula.domainMin
         : _resolveDomainValue(domainStartExpression, parameterValues);
-    final domainEnd = domainEndExpression == null
+    final domainEnd = parametric || domainEndExpression == null
         ? formula.domainMax
         : _resolveDomainValue(domainEndExpression, parameterValues);
-    // Blank t bounds have finite defaults. Match the workspace's choice of
-    // endpoint controls even when a legacy endpoint has no expression.
-    final legacyPair =
-        parsed.type == MathExpressionType.parametric &&
-        (formula.domainStartExpression != null ||
-            formula.domainEndExpression != null);
-    final includeDomainStart =
-        legacyPair || formula.domainStartExpression?.trim().isNotEmpty == true
+    final useStart = parametric
+        ? formula.usesLegacyTStart
+        : formula.domainStartExpression?.trim().isNotEmpty == true;
+    final useEnd = parametric
+        ? formula.usesLegacyTEnd
+        : formula.domainEndExpression?.trim().isNotEmpty == true;
+    final includeDomainStart = useStart
         ? formula.includeDomainStart
         : formula.includeDomainMin;
-    final includeDomainEnd =
-        legacyPair || formula.domainEndExpression?.trim().isNotEmpty == true
+    final includeDomainEnd = useEnd
         ? formula.includeDomainEnd
         : formula.includeDomainMax;
     if ((domainStartExpression?.trim().isNotEmpty == true &&
@@ -2227,28 +2294,56 @@ class MathCanvasState extends State<MathCanvas> {
         (domainEndExpression?.trim().isNotEmpty == true && domainEnd == null)) {
       return [];
     }
-    if (parsed.type == MathExpressionType.parametric) {
+    if (parametric) {
       if (formula.hasInvalidDomain) return [];
       final lower = domainStart ?? 0.0;
       final upper = domainEnd ?? 2 * dart_math.pi;
-      final start = includeDomainStart
-          ? lower
-          : _adjacentFloat(lower, upward: true);
-      final end = includeDomainEnd
-          ? upper
-          : _adjacentFloat(upper, upward: false);
+      final tolerance = (_xMax - _xMin) / dart_math.max(1, _canvasWidth) * 0.5;
+      // Approach an excluded boundary from inside, keeping the marker only
+      // when successive estimates agree within the display tolerance.
+      (double, bool) endpoint(double bound, bool included, bool upward) {
+        if (included) return (bound, true);
+        final nearest = _adjacentFloat(bound, upward: upward);
+        var inset = dart_math.min(upper - lower, 1.0) * 1e-9;
+        (double, double)? previous;
+        var t = nearest;
+        for (var step = 0; step < 24; step++) {
+          t = upward
+              ? dart_math.max(bound + inset, nearest)
+              : dart_math.min(bound - inset, nearest);
+          final point = parsed.parametricPoint(t);
+          if (point != null &&
+              previous != null &&
+              (previous.$1 - point.$1).abs() <= tolerance &&
+              (previous.$2 - point.$2).abs() <= tolerance)
+            return (t, true);
+          if (t == nearest) break;
+          previous = point;
+          inset /= 1000;
+        }
+        onGap(
+          dart_math.min(t, bound),
+          dart_math.max(t, bound),
+          ParametricGap.uncertain,
+        );
+        return (t, false);
+      }
+
+      final (start, markStart) = endpoint(lower, includeDomainStart, true);
+      final (end, markEnd) = endpoint(upper, includeDomainEnd, false);
       final lines = parsed.samplePointSegments(
         xMin: start,
         xMax: end,
         numPoints: 65,
         onParametricGap: onGap,
-        parametricTolerance:
-            (_xMax - _xMin) / dart_math.max(1, _canvasWidth) * 0.5,
+        parametricTolerance: tolerance,
       );
       if (lines.isNotEmpty) {
         final first = lines.first.first, last = lines.last.last;
-        if (first['t'] == start) first['endpoint'] = includeDomainStart ? 1 : 0;
-        if (last['t'] == end) last['endpoint'] = includeDomainEnd ? 1 : 0;
+        if (markStart && first['t'] == start)
+          first['endpoint'] = includeDomainStart ? 1 : 0;
+        if (markEnd && last['t'] == end)
+          last['endpoint'] = includeDomainEnd ? 1 : 0;
       }
       return lines;
     }
@@ -2573,8 +2668,54 @@ class MathCanvasState extends State<MathCanvas> {
         setState(() => _showExtrema = !_showExtrema);
         widget.onDisplaySettingsChanged?.call();
         return;
+      case 'region':
+        final rows = _inequalityFormulas(includeImplicit: true);
+        if (rows.isEmpty) return;
+        final current = _region;
+        final selection = await chooseRegion(
+          context,
+          rows,
+          current != null && current.rules.keys.every(rows.containsKey)
+              ? current
+              : null,
+          _label,
+        );
+        if (mounted && selection != null)
+          setState(() {
+            _region = selection.rules.isEmpty ? null : selection;
+            _inequality = null;
+          });
+        return;
+      case 'inequality':
+        final formulas = _inequalityFormulas();
+        if (formulas.isEmpty) return;
+        final choice = await chooseInequality(
+          context,
+          formulas,
+          _visibleInequality(formulas),
+          _label,
+        );
+        if (mounted && choice != null)
+          setState(() {
+            _inequality = choice.relation.isEmpty ? null : choice;
+            _region = null;
+          });
+        return;
       case 'localAnalysis':
         widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
+        return;
+      case 'intersections':
+        final curves = _cartesianCurves.map((curve) => curve.formula).toList();
+        if (curves.length < 2) return;
+        final (left, bottom, right, top) = viewport;
+        await showDialog<void>(
+          context: context,
+          builder: (_) => CurveIntersectionDialog(
+            formulas: curves,
+            bounds: Rect.fromLTRB(left, bottom, right, top),
+            label: _label,
+          ),
+        );
         return;
       case 'area':
         widget.onDefiniteIntegralRequest?.call();
@@ -2777,7 +2918,16 @@ class MathCanvasState extends State<MathCanvas> {
               ay != by) {
             final rootX = ax + (bx - ax) * (-ay) / (by - ay);
             if (_includesDomainX(formula, rootX)) {
-              found.add(_GraphPoint(rootX, 0, formula.color, 'X轴交点'));
+              found.add(
+                _GraphPoint(
+                  rootX,
+                  0,
+                  formula.color,
+                  'X轴交点',
+                  formula,
+                  segment: (ax, bx),
+                ),
+              );
             }
           }
           if (enabled.contains('X轴交点') &&
@@ -2794,7 +2944,9 @@ class MathCanvasState extends State<MathCanvas> {
                 minimum: isMinimum,
               );
               if (tangentX != null && _includesDomainX(formula, tangentX)) {
-                found.add(_GraphPoint(tangentX, 0, formula.color, 'X轴交点'));
+                found.add(
+                  _GraphPoint(tangentX, 0, formula.color, 'X轴交点', formula),
+                );
               }
             }
           }
@@ -2803,7 +2955,16 @@ class MathCanvasState extends State<MathCanvas> {
               ax != bx) {
             final rootY = ay + (by - ay) * (-ax) / (bx - ax);
             if (_includesDomainX(formula, 0)) {
-              found.add(_GraphPoint(0, rootY, formula.color, 'Y轴交点'));
+              found.add(
+                _GraphPoint(
+                  0,
+                  rootY,
+                  formula.color,
+                  'Y轴交点',
+                  formula,
+                  segment: (ay, by),
+                ),
+              );
             }
           }
           if (formula.parsed?.type == MathExpressionType.explicit &&
@@ -2823,7 +2984,14 @@ class MathCanvasState extends State<MathCanvas> {
               );
               if (_includesDomainX(formula, refined.$1)) {
                 found.add(
-                  _GraphPoint(refined.$1, refined.$2, formula.color, '极值点'),
+                  _GraphPoint(
+                    refined.$1,
+                    refined.$2,
+                    formula.color,
+                    '极值点',
+                    formula,
+                    segment: (ax, line[i + 1]['x']!),
+                  ),
                 );
               }
             }
@@ -2904,6 +3072,8 @@ class MathCanvasState extends State<MathCanvas> {
                         (firstY + secondY) / 2,
                         intersectionColor,
                         '图像交点',
+                        explicit[a].formula,
+                        other: explicit[b].formula,
                       ),
                     );
                   }
@@ -2990,6 +3160,9 @@ class MathCanvasState extends State<MathCanvas> {
                         (firstY + secondY) / 2,
                         intersectionColor,
                         '图像交点',
+                        explicit[a].formula,
+                        segment: (previousX, x),
+                        other: explicit[b].formula,
                       ),
                     );
                   }
@@ -3064,6 +3237,9 @@ class MathCanvasState extends State<MathCanvas> {
                       (firstY + secondY) / 2,
                       intersectionColor,
                       '图像交点',
+                      explicit[a].formula,
+                      segment: (before.$1, after.$1),
+                      other: explicit[b].formula,
                     ),
                   );
                 }
@@ -3107,6 +3283,8 @@ class MathCanvasState extends State<MathCanvas> {
                           y1 + t * (y2 - y1),
                           intersectionColor,
                           '图像交点',
+                          explicit[a].formula,
+                          other: explicit[b].formula,
                         ),
                       );
                     }
@@ -3127,7 +3305,7 @@ class MathCanvasState extends State<MathCanvas> {
           point.y < bounds.$1 ||
           point.y > bounds.$2)
         continue;
-      if (unique.any((other) {
+      final index = unique.indexWhere((other) {
         if (other.kind != point.kind) return false;
         final xTolerance = coordinateTolerance(
           dart_math.max(other.x.abs(), point.x.abs()),
@@ -3137,9 +3315,12 @@ class MathCanvasState extends State<MathCanvas> {
         );
         return (other.x - point.x).abs() <= xTolerance &&
             (other.y - point.y).abs() <= yTolerance;
-      }))
-        continue;
-      unique.add(point);
+      });
+      if (index < 0) {
+        unique.add(point);
+      } else {
+        unique[index].coincident.add(point);
+      }
     }
     return unique;
   }
@@ -3175,9 +3356,14 @@ class MathCanvasState extends State<MathCanvas> {
     if (curve.polylines.isEmpty && curve.gaps.isEmpty) {
       return Text(_label('未取得可绘制的连续采样段，请检查参数区间或函数定义域。'));
     }
+    String gapLabel(ParametricGap reason) => switch (reason) {
+      ParametricGap.invalid => _label('含无效采样点'),
+      ParametricGap.uncertain => _label('数值无法确认'),
+      ParametricGap.unresolved => _label('未达到误差目标'),
+    };
     final rows = <String>[
-      for (final (a, b, invalid) in curve.gaps)
-        '${_label(invalid ? '含无效采样点' : '未达到误差目标')}  t ∈ [$a, $b]',
+      for (final (a, b, reason) in curve.gaps)
+        '${gapLabel(reason)}  t ∈ [$a, $b]',
       for (final line in curve.polylines) ...[
         if (line.length > 1)
           '${_label('抽查误差达标')}  t ∈ [${line.first['t']}, ${line.last['t']}]',
@@ -3325,6 +3511,36 @@ class MathCanvasState extends State<MathCanvas> {
     }
   }
 
+  (String, String)? _exactCoordinates(_GraphPoint marker) {
+    for (final point in [marker, ...marker.coincident]) {
+      final parsed = point.formula.parsed;
+      final other = point.other;
+      bool contains(FormulaEntry formula, double x) =>
+          (formula.domainMin == null || x >= formula.domainMin!) &&
+          (formula.domainMax == null || x <= formula.domainMax!) &&
+          _includesDomainX(formula, x);
+      final exact =
+          parsed == null ||
+              parsed.parameters.isNotEmpty ||
+              other?.parsed?.parameters.isNotEmpty == true
+          ? null
+          : exactGraphPoint(
+              parsed.normalizedExpression,
+              point.kind,
+              point.x,
+              point.y,
+              other: other?.parsed?.normalizedExpression,
+              segment: point.segment,
+              unitsPerPixel: (_xMax - _xMin) / _canvasWidth,
+              inDomain: (x) =>
+                  contains(point.formula, x) &&
+                  (other == null || contains(other, x)),
+            );
+      if (exact != null) return exact;
+    }
+    return null;
+  }
+
   void _inspectCharacteristicPoint(Offset position) {
     final bounds = _effectiveYBounds();
     for (final point in _characteristicPoints) {
@@ -3332,19 +3548,41 @@ class MathCanvasState extends State<MathCanvas> {
       final sy =
           (bounds.$2 - point.y) / (bounds.$2 - bounds.$1) * _canvasHeight;
       if ((Offset(sx, sy) - position).distance < 16) {
+        final exact = _exactCoordinates(point);
+        var showExact = false;
         showDialog<void>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: Text(_label(point.kind)),
-            content: Text(
-              'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(_label('关闭')),
+          builder: (context) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+              scrollable: true,
+              title: Text(_label(point.kind)),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    showExact && exact != null
+                        ? 'x = ${exact.$1}\ny = ${exact.$2}'
+                        : 'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
+                  ),
+                  if (exact == null)
+                    Text(
+                      _label('无法确定精确值，显示近似值'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ],
               ),
-            ],
+              actions: [
+                if (exact != null)
+                  TextButton(
+                    onPressed: () => update(() => showExact = !showExact),
+                    child: Text(_label(showExact ? '近似值' : '精确值')),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(_label('关闭')),
+                ),
+              ],
+            ),
           ),
         );
         return;
@@ -3440,6 +3678,18 @@ class MathCanvasState extends State<MathCanvas> {
           });
         }
 
+        final formulas = _inequalityFormulas();
+        final choice = _visibleInequality(formulas);
+        final rows = _inequalityFormulas(includeImplicit: true);
+        final selection = _region;
+        final rules = <FormulaEntry, String>{
+          if (selection != null && selection.rules.keys.every(rows.containsKey))
+            for (final item in selection.rules.entries)
+              rows[item.key]!: item.value,
+        };
+        final (left, bottom, right, top) = visibleBounds;
+        final boundary = choice?.plane == true ? formulas[choice!.f] : null;
+        final curves = _paintCurves(boundary, rules);
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures
             ? null
@@ -3473,8 +3723,9 @@ class MathCanvasState extends State<MathCanvas> {
                       yMin: _yMin,
                       xMax: _xMax,
                       yMax: _yMax,
-                      curves: _buildCurvesList(),
-                      curveColors: _buildColorsList(),
+                      curves: curves.lines,
+                      curveColors: curves.colors,
+                      dashedCurves: curves.dashed,
                       showAxes: _showAxes,
                       showGrid: _showGrid,
                       characteristicPoints: _buildCharacteristicPoints(),
@@ -3488,6 +3739,26 @@ class MathCanvasState extends State<MathCanvas> {
                     size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
+                if (rules.isNotEmpty)
+                  Positioned.fill(
+                    child: ImplicitRegionOverlay(
+                      region: ImplicitRegion(
+                        Rect.fromLTRB(left, bottom, right, top),
+                        rules,
+                        union: selection!.union,
+                      ),
+                      label: _label,
+                    ),
+                  ),
+                if (choice != null)
+                  Positioned.fill(
+                    child: InequalityOverlay(
+                      choice: choice,
+                      formulas: formulas,
+                      bounds: visibleBounds,
+                      label: _label,
+                    ),
+                  ),
                 Positioned(
                   right: 8,
                   top: 8,
@@ -3534,6 +3805,20 @@ class MathCanvasState extends State<MathCanvas> {
                           label: _label('极值点'),
                           selected: _showExtrema,
                         ),
+                        if (formulas.isNotEmpty)
+                          _viewToggle(
+                            value: 'inequality',
+                            icon: Icons.compare,
+                            label: _label('不等式区域'),
+                            selected: choice != null,
+                          ),
+                        if (rows.isNotEmpty)
+                          _viewToggle(
+                            value: 'region',
+                            icon: Icons.layers_outlined,
+                            label: _label('复合区域'),
+                            selected: rules.isNotEmpty,
+                          ),
                         if (widget.onLocalAnalysisChanged != null)
                           _viewToggle(
                             value: 'localAnalysis',
@@ -3550,6 +3835,16 @@ class MathCanvasState extends State<MathCanvas> {
                             title: Text(_label('特征点显示')),
                           ),
                         ),
+                        if (_cartesianCurves.length >= 2)
+                          PopupMenuItem(
+                            value: 'intersections',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.close, size: 20),
+                              title: Text(_label('曲线交点')),
+                            ),
+                          ),
                         if (widget.onDefiniteIntegralRequest != null) ...[
                           const PopupMenuDivider(),
                           PopupMenuItem(
@@ -3651,6 +3946,7 @@ class GraphPainter extends CustomPainter {
 
   /// Colors for each curve.
   final List<Color> curveColors;
+  final Set<List<Map<String, double>>> dashedCurves;
   final bool showAxes;
   final bool showGrid;
   final List<(double, double, Color)> characteristicPoints;
@@ -3669,6 +3965,7 @@ class GraphPainter extends CustomPainter {
     required this.yMax,
     this.curves = const [],
     this.curveColors = const [],
+    this.dashedCurves = const {},
     this.showAxes = true,
     this.showGrid = true,
     this.characteristicPoints = const [],
@@ -3710,6 +4007,7 @@ class GraphPainter extends CustomPainter {
         oldDelegate.axisColor != axisColor ||
         oldDelegate.labelColor != labelColor ||
         oldDelegate.curveColors != curveColors ||
+        oldDelegate.dashedCurves != dashedCurves ||
         oldDelegate.showAxes != showAxes ||
         oldDelegate.showGrid != showGrid ||
         oldDelegate.characteristicPoints != characteristicPoints ||
@@ -4293,6 +4591,7 @@ class GraphPainter extends CustomPainter {
         continue;
       }
       final path = Path();
+      final dashPoints = dashedCurves.contains(points) ? <Offset?>[] : null;
       bool inSegment = false;
       bool pathHasContent = false;
 
@@ -4308,6 +4607,10 @@ class GraphPainter extends CustomPainter {
           final clampedX = screenPos.dx.clamp(-10000.0, size.width + 10000.0);
           final clampedY = screenPos.dy.clamp(-10000.0, size.height + 10000.0);
 
+          if (dashPoints != null) {
+            dashPoints.add(Offset(clampedX, clampedY));
+            continue;
+          }
           if (!inSegment) {
             path.moveTo(clampedX, clampedY);
             inSegment = true;
@@ -4316,11 +4619,15 @@ class GraphPainter extends CustomPainter {
             path.lineTo(clampedX, clampedY);
           }
         } else {
+          dashPoints?.add(null);
           inSegment = false;
         }
       }
 
-      if (pathHasContent) {
+      if (dashPoints != null) {
+        final strokes = regionDashes(dashPoints, size);
+        canvas.drawPath(strokes, curvePaint..strokeCap = StrokeCap.butt);
+      } else if (pathHasContent) {
         canvas.drawPath(path, curvePaint);
       }
     }

@@ -60,21 +60,24 @@ class FormulaEntry {
   final String domainMaxExpression;
   final String? identity;
 
+  // Choose each t boundary independently. A blank legacy field owns the
+  // default only when no numeric or newer expression bound replaces it.
+  bool get usesLegacyTStart =>
+      domainStartExpression?.trim().isNotEmpty == true ||
+      (domainStartExpression != null &&
+          domainMinExpression.trim().isEmpty &&
+          domainMin == null);
+
+  bool get usesLegacyTEnd =>
+      domainEndExpression?.trim().isNotEmpty == true ||
+      (domainEndExpression != null &&
+          domainMaxExpression.trim().isEmpty &&
+          domainMax == null);
+
   /// True for unresolved endpoints or an empty or reversed plotting interval.
   bool get hasInvalidDomain =>
       (parsed?.type == MathExpressionType.parametric &&
-          ((domainMin ?? 0) >= (domainMax ?? 2 * math.pi) ||
-              [
-                domainStartExpression,
-                domainEndExpression,
-                domainMinExpression,
-                domainMaxExpression,
-              ].any(
-                (input) =>
-                    input != null &&
-                    input.isNotEmpty &&
-                    MathExpression.fromInput(input).parameters.contains('t'),
-              ))) ||
+          (domainMin ?? 0) >= (domainMax ?? 2 * math.pi)) ||
       (domainMin != null && domainMax != null && domainMax! <= domainMin!) ||
       domainMin?.isFinite == false ||
       domainMax?.isFinite == false ||
@@ -95,12 +98,21 @@ class FormulaEntry {
         : domainMaxExpression;
     if (lower.isEmpty && upper.isEmpty) return this;
     final bindings = {...?parsed?.parameterValues, ...parameterValues};
+    final parametric = parsed?.type == MathExpressionType.parametric;
     final min = lower.isEmpty
         ? domainMin
-        : MathExpression.resolveDomainBound(lower, bindings);
+        : MathExpression.resolveDomainBound(
+            lower,
+            bindings,
+            parametric: parametric,
+          );
     final max = upper.isEmpty
         ? domainMax
-        : MathExpression.resolveDomainBound(upper, bindings);
+        : MathExpression.resolveDomainBound(
+            upper,
+            bindings,
+            parametric: parametric,
+          );
     return copyWith(
       domainMin: min,
       domainMax: max,
