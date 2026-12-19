@@ -14,6 +14,8 @@ import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'curve_intersection_dialog.dart';
 import 'inequality_overlay.dart';
+import '../models/implicit_region.dart';
+import 'implicit_region_overlay.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
 
@@ -170,7 +172,10 @@ class MathCanvasState extends State<MathCanvas> {
   double? _lastScale;
   bool _isReady = false;
   InequalityChoice? _inequality;
-  Map<String, FormulaEntry> get _inequalityFormulas {
+  RegionChoice? _region;
+  Map<String, FormulaEntry> _inequalityFormulas({
+    bool includeImplicit = false,
+  }) {
     final rows = <String, FormulaEntry>{};
     final occurrences = <String, int>{};
     for (final formula in _formulaEntries) {
@@ -179,7 +184,8 @@ class MathCanvasState extends State<MathCanvas> {
           '${formula.id.length}:${formula.id}:${identity.length}:$identity:${formula.rawExpression}';
       final index = occurrences.update(key, (n) => n + 1, ifAbsent: () => 0);
       if (formula.visible &&
-          formula.parsed?.type == MathExpressionType.explicit) {
+          (includeImplicit ||
+              formula.parsed?.type == MathExpressionType.explicit)) {
         rows['$index:$key'] = formula;
       }
     }
@@ -1985,28 +1991,46 @@ class MathCanvasState extends State<MathCanvas> {
   // Build helpers for painter
   // ==================================================================
 
-  /// Flatten all formula polylines into a list for the painter.
-  List<List<Map<String, double>>> _buildCurvesList(FormulaEntry? boundary) {
-    final result = <List<Map<String, double>>>[];
-    for (final fc in _formulaCurves) {
-      if (identical(fc.formula, boundary)) continue;
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(poly);
+  /// Keep colors and dash styles aligned when a checked region boundary
+  /// must be split at an invalid or uncertain sample.
+  ({
+    List<List<Map<String, double>>> lines,
+    List<Color> colors,
+    Set<List<Map<String, double>>> dashed,
+  })
+  _paintCurves(FormulaEntry? boundary, Map<FormulaEntry, String> rules) {
+    final lines = <List<Map<String, double>>>[];
+    final colors = <Color>[];
+    final dashed = <List<Map<String, double>>>{};
+    for (final curve in _formulaCurves) {
+      if (identical(curve.formula, boundary)) continue;
+      final op = rules[curve.formula];
+      final condition = op == null ? null : RegionCondition(curve.formula, op);
+      void add(List<Map<String, double>> line) {
+        if (line.length < 2) return;
+        lines.add(line);
+        colors.add(curve.formula.color);
+        if (op == '<' || op == '>') dashed.add(line);
       }
-    }
-    return result;
-  }
 
-  /// Build a parallel list of colors matching [_buildCurvesList].
-  List<Color> _buildColorsList(FormulaEntry? boundary) {
-    final result = <Color>[];
-    for (final fc in _formulaCurves) {
-      if (identical(fc.formula, boundary)) continue;
-      for (final poly in fc.polylines) {
-        if (poly.length >= 2) result.add(fc.formula.color);
+      for (final poly in curve.polylines) {
+        if (condition == null) {
+          add(poly);
+          continue;
+        }
+        var line = <Map<String, double>>[];
+        for (final point in poly) {
+          if (!condition.canDraw(Offset(point['x']!, point['y']!))) {
+            add(line);
+            line = [];
+          } else {
+            line.add(point);
+          }
+        }
+        add(line);
       }
     }
-    return result;
+    return (lines: lines, colors: colors, dashed: dashed);
   }
 
   List<(double, double, Color)> _buildCharacteristicPoints() {
@@ -2577,8 +2601,26 @@ class MathCanvasState extends State<MathCanvas> {
         setState(() => _showExtrema = !_showExtrema);
         widget.onDisplaySettingsChanged?.call();
         return;
+      case 'region':
+        final rows = _inequalityFormulas(includeImplicit: true);
+        if (rows.isEmpty) return;
+        final current = _region;
+        final selection = await chooseRegion(
+          context,
+          rows,
+          current != null && current.rules.keys.every(rows.containsKey)
+              ? current
+              : null,
+          _label,
+        );
+        if (mounted && selection != null)
+          setState(() {
+            _region = selection.rules.isEmpty ? null : selection;
+            _inequality = null;
+          });
+        return;
       case 'inequality':
-        final formulas = _inequalityFormulas;
+        final formulas = _inequalityFormulas();
         if (formulas.isEmpty) return;
         final choice = await chooseInequality(
           context,
@@ -2587,7 +2629,10 @@ class MathCanvasState extends State<MathCanvas> {
           _label,
         );
         if (mounted && choice != null)
-          setState(() => _inequality = choice.relation.isEmpty ? null : choice);
+          setState(() {
+            _inequality = choice.relation.isEmpty ? null : choice;
+            _region = null;
+          });
         return;
       case 'localAnalysis':
         widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
@@ -3485,9 +3530,18 @@ class MathCanvasState extends State<MathCanvas> {
           });
         }
 
-        final formulas = _inequalityFormulas;
+        final formulas = _inequalityFormulas();
         final choice = _visibleInequality(formulas);
+        final rows = _inequalityFormulas(includeImplicit: true);
+        final selection = _region;
+        final rules = <FormulaEntry, String>{
+          if (selection != null && selection.rules.keys.every(rows.containsKey))
+            for (final item in selection.rules.entries)
+              rows[item.key]!: item.value,
+        };
+        final (left, bottom, right, top) = visibleBounds;
         final boundary = choice?.plane == true ? formulas[choice!.f] : null;
+        final curves = _paintCurves(boundary, rules);
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures
             ? null
@@ -3521,8 +3575,9 @@ class MathCanvasState extends State<MathCanvas> {
                       yMin: _yMin,
                       xMax: _xMax,
                       yMax: _yMax,
-                      curves: _buildCurvesList(boundary),
-                      curveColors: _buildColorsList(boundary),
+                      curves: curves.lines,
+                      curveColors: curves.colors,
+                      dashedCurves: curves.dashed,
                       showAxes: _showAxes,
                       showGrid: _showGrid,
                       characteristicPoints: _buildCharacteristicPoints(),
@@ -3536,6 +3591,17 @@ class MathCanvasState extends State<MathCanvas> {
                     size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
+                if (rules.isNotEmpty)
+                  Positioned.fill(
+                    child: ImplicitRegionOverlay(
+                      region: ImplicitRegion(
+                        Rect.fromLTRB(left, bottom, right, top),
+                        rules,
+                        union: selection!.union,
+                      ),
+                      label: _label,
+                    ),
+                  ),
                 if (choice != null)
                   Positioned.fill(
                     child: InequalityOverlay(
@@ -3597,6 +3663,13 @@ class MathCanvasState extends State<MathCanvas> {
                             icon: Icons.compare,
                             label: _label('不等式区域'),
                             selected: choice != null,
+                          ),
+                        if (rows.isNotEmpty)
+                          _viewToggle(
+                            value: 'region',
+                            icon: Icons.layers_outlined,
+                            label: _label('复合区域'),
+                            selected: rules.isNotEmpty,
                           ),
                         if (widget.onLocalAnalysisChanged != null)
                           _viewToggle(
@@ -3728,6 +3801,7 @@ class GraphPainter extends CustomPainter {
 
   /// Colors for each curve.
   final List<Color> curveColors;
+  final Set<List<Map<String, double>>> dashedCurves;
   final bool showAxes;
   final bool showGrid;
   final List<(double, double, Color)> characteristicPoints;
@@ -3746,6 +3820,7 @@ class GraphPainter extends CustomPainter {
     required this.yMax,
     this.curves = const [],
     this.curveColors = const [],
+    this.dashedCurves = const {},
     this.showAxes = true,
     this.showGrid = true,
     this.characteristicPoints = const [],
@@ -3787,6 +3862,7 @@ class GraphPainter extends CustomPainter {
         oldDelegate.axisColor != axisColor ||
         oldDelegate.labelColor != labelColor ||
         oldDelegate.curveColors != curveColors ||
+        oldDelegate.dashedCurves != dashedCurves ||
         oldDelegate.showAxes != showAxes ||
         oldDelegate.showGrid != showGrid ||
         oldDelegate.characteristicPoints != characteristicPoints ||
@@ -4347,6 +4423,7 @@ class GraphPainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round;
 
       final path = Path();
+      final dashPoints = dashedCurves.contains(points) ? <Offset?>[] : null;
       bool inSegment = false;
       bool pathHasContent = false;
 
@@ -4362,6 +4439,10 @@ class GraphPainter extends CustomPainter {
           final clampedX = screenPos.dx.clamp(-10000.0, size.width + 10000.0);
           final clampedY = screenPos.dy.clamp(-10000.0, size.height + 10000.0);
 
+          if (dashPoints != null) {
+            dashPoints.add(Offset(clampedX, clampedY));
+            continue;
+          }
           if (!inSegment) {
             path.moveTo(clampedX, clampedY);
             inSegment = true;
@@ -4370,11 +4451,15 @@ class GraphPainter extends CustomPainter {
             path.lineTo(clampedX, clampedY);
           }
         } else {
+          dashPoints?.add(null);
           inSegment = false;
         }
       }
 
-      if (pathHasContent) {
+      if (dashPoints != null) {
+        final strokes = regionDashes(dashPoints, size);
+        canvas.drawPath(strokes, curvePaint..strokeCap = StrokeCap.butt);
+      } else if (pathHasContent) {
         canvas.drawPath(path, curvePaint);
       }
     }
