@@ -1222,6 +1222,7 @@ String englishWorkspaceLabel(String source) =>
       '共轭径线': 'Conjugate diameter',
       '保存': 'Save',
       '公式操作': 'Formula actions',
+      '公式已隐藏': 'Formula hidden',
       '边数：': 'Sides: ',
       '结束工具，返回移动': 'End tool and return to Move',
       '命令：': 'Command: ',
