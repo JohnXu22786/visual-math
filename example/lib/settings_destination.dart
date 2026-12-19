@@ -42,6 +42,8 @@ class _SettingsDestination extends StatefulWidget {
 class _SettingsDestinationState extends State<_SettingsDestination> {
   bool _checkingForUpdates = false;
   bool _acceptPreviewUpdates = false;
+  int _updateGeneration = 0;
+  late final Future<void> _previewPreferenceLoaded;
   bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
   LinuxWebKitRuntime? _linuxRuntime;
@@ -58,7 +60,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   void initState() {
     super.initState();
     _refreshMathematicalMode();
-    _loadPreviewUpdatePreference();
+    _previewPreferenceLoaded = _loadPreviewUpdatePreference();
     if (_isLinuxHost) {
       _linuxRuntime = LinuxWebKitRuntime.instance
         ..addListener(_linuxRuntimeChanged);
@@ -80,19 +82,35 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     } on Object {
       // Keep stable updates as the safe default when preferences are unavailable.
     }
-    if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+    if (mounted && _updateGeneration == 0) {
+      setState(() => _acceptPreviewUpdates = enabled);
+    }
+  }
+
+  void _applyPreviewPreference(bool enabled) {
+    setState(() {
+      _updateGeneration++;
+      _acceptPreviewUpdates = enabled;
+      _latestRelease = null;
+      _checkingForUpdates = false;
+    });
   }
 
   Future<void> _setAcceptPreviewUpdates(bool enabled) async {
+    final previous = _acceptPreviewUpdates;
+    _applyPreviewPreference(enabled);
+    final generation = _updateGeneration;
     try {
       final saved = await (await SharedPreferences.getInstance()).setBool(
         _acceptPreviewUpdatesKey,
         enabled,
       );
-      if (!saved) return;
-      if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+      if (saved) return;
     } on Object catch (error) {
       debugPrint('Visual Math preview preference unavailable: $error');
+    }
+    if (mounted && generation == _updateGeneration) {
+      _applyPreviewPreference(previous);
     }
   }
 
@@ -1360,18 +1378,21 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _checkForUpdates({bool silent = false}) async {
-    await _loadPreviewUpdatePreference();
-    if (_checkingForUpdates) return;
+    final generation = _updateGeneration;
+    bool isCurrent() => mounted && generation == _updateGeneration;
+
+    await _previewPreferenceLoaded;
+    if (!isCurrent() || _checkingForUpdates) return;
     setState(() => _checkingForUpdates = true);
     try {
       final release = _acceptPreviewUpdates
           ? await fetchLatestRelease(includePrereleases: true)
           : await (widget.releaseFetcher ?? fetchLatestRelease)();
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
         final skipped = silent && await _isVersionSkipped(release.version);
-        if (!mounted) return;
+        if (!isCurrent()) return;
         if (!skipped) {
           await _showUpdateDialog(release);
         }
@@ -1382,7 +1403,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       }
     } catch (error) {
       debugPrint('Visual Math update check failed: $error');
-      if (mounted && !silent) {
+      if (isCurrent() && !silent) {
         _showMessage(
           widget.isEnglish
               ? 'Could not check for updates. Please try again later.'
@@ -1390,7 +1411,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _checkingForUpdates = false);
+      if (isCurrent()) setState(() => _checkingForUpdates = false);
     }
   }
 

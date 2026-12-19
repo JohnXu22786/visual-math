@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
@@ -34,6 +36,69 @@ void main() {
       'visual_math_app_language': 'en',
     }),
   );
+
+  for (final pending in [false, true]) {
+    testWidgets(
+      'preview opt-out discards ${pending ? 'pending' : 'cached'} releases',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'visual_math_app_language': 'en',
+          'visual_math_accept_preview_updates': true,
+          if (!pending) 'visual_math_skipped_update_version': '99.0.0-beta',
+        });
+        final response = Completer<http.Response>();
+        final preview = http.Response(
+          '[{"tag_name":"v99.0.0-beta","prerelease":true,'
+          '"html_url":"https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0-beta"}]',
+          200,
+        );
+        if (!pending) response.complete(preview);
+        var requested = false;
+        await http.runWithClient(
+          () => _pumpToShell(
+            tester,
+            VisualMathExampleApp(
+              startupAudit: (_) async =>
+                  const MathDrawingStoreAudit(documents: [], findings: []),
+            ),
+          ),
+          () => MockClient((_) {
+            requested = true;
+            return response.future;
+          }),
+        );
+        expect(requested, isTrue);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(NavigationRail),
+            matching: find.text('Settings'),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        final toggle = find.text('Preview Updates');
+        await tester.scrollUntilVisible(
+          toggle,
+          300,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.ensureVisible(toggle);
+        await tester.pump();
+        final available = find.text('Version 99.0.0-beta is available');
+        if (!pending) expect(available, findsOneWidget);
+        await tester.tap(toggle);
+        await tester.pump(const Duration(milliseconds: 300));
+        if (pending) response.complete(preview);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Update available'), findsNothing);
+        expect(available, findsNothing);
+        expect(
+          find.text('Current version v$visualMathVersion'),
+          findsOneWidget,
+        );
+      },
+    );
+  }
 
   testWidgets('checks once after startup and keeps the result across tabs', (
     tester,
