@@ -20,6 +20,7 @@ import '../models/math_local_analysis.dart';
 import '../models/math_expression_3d.dart';
 import '../models/math_parameter.dart';
 import '../models/formula_entry.dart';
+import '../widgets/cubature_dialog.dart';
 import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
 import '../widgets/math_3d_toolbar.dart';
@@ -4117,6 +4118,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
               switch (action) {
                 case 'visibility':
                   _toggleVisibility(index);
+                case 'planar' || 'volume' || 'surface':
+                  showDialog<void>(
+                    context: context,
+                    builder: (context) =>
+                        widget.options.presentation.buildDialog(
+                          context,
+                          CubatureDialog(
+                            kind: CubatureKind.values.byName(action),
+                            resolve: widget.options.presentation.labels.resolve,
+                          ),
+                        ),
+                  );
                 case 'domain':
                   _editDomain(f, index);
                 case 'math_keyboard':
@@ -4180,6 +4193,20 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
+              for (final kind
+                  in _currentView == ViewMode.mode2D
+                      ? const [CubatureKind.planar]
+                      : const [CubatureKind.volume, CubatureKind.surface])
+                PopupMenuItem(
+                  value: kind.name,
+                  child: ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.calculate_outlined),
+                    title: Text(
+                      widget.options.presentation.labels.resolve(kind.title),
+                    ),
+                  ),
+                ),
               const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'remove',
