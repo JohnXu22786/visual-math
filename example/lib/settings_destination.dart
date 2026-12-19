@@ -137,6 +137,19 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     });
   }
 
+  Future<void> _savePreference(Future<void> Function() save) async {
+    try {
+      await save();
+    } on Object {
+      if (!mounted) return;
+      _showMessage(
+        widget.isEnglish
+            ? 'Could not save this setting. Please try again.'
+            : '无法保存此设置，请重试。',
+      );
+    }
+  }
+
   Future<void> _setLinuxPreference(LinuxWebKitPreference preference) async {
     await _linuxRuntime?.setPreference(preference);
   }
@@ -611,8 +624,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ButtonSegment(value: true, label: Text('English')),
                   ],
                   selected: {isEnglish},
-                  onSelectionChanged: (selection) =>
-                      widget.onLanguageChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onLanguageChanged(selection.first),
+                  ),
                 ),
               ),
               const Divider(height: 1),
@@ -640,8 +654,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.themeMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onThemeModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onThemeModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
@@ -673,8 +688,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.mathematicalMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onMathematicalModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onMathematicalModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
