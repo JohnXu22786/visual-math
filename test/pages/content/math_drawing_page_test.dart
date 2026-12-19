@@ -107,6 +107,41 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('local analysis follows the visible viewport', (tester) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        controller: controller,
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('绘图工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('局部分析'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+
+    final minimum = find.textContaining('局部极小值');
+    expect(minimum, findsOneWidget);
+    controller.setViewport2D(
+      const Viewport(xMin: 1, yMin: -2, xMax: 5, yMax: 2),
+    );
+    await tester.pumpAndSettle();
+    expect(minimum, findsNothing);
+    controller.setViewport2D(Viewport.defaultViewport());
+    await tester.pumpAndSettle();
+    expect(minimum, findsOneWidget);
+  });
+
   testWidgets('compact embedded canvas keeps the built-in view selector', (
     tester,
   ) async {
