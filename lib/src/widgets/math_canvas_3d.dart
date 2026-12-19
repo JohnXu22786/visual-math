@@ -4607,25 +4607,27 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         numeratorExponent - denominatorExponent,
       );
       if (!inRange(line, t * line.parameterScale)) return null;
-      if (lineObject.type == Object3DType.line) {
-        final a = lineObject.pointA;
-        final b = lineObject.pointB;
-        double interpolate(double start, double end) {
-          final (value, exponent) = sumProducts([
-            (start, 1),
-            (end, t),
-            (-start, t),
-          ]);
-          return ratio(value, BigInt.one, exponent);
-        }
 
-        return Point3D(
-          interpolate(a.x, b.x),
-          interpolate(a.y, b.y),
-          interpolate(a.z, b.z),
-        );
+      // A rounded t can lose the entire offset from the origin after
+      // cancellation. Combine start + delta * t over a common denominator.
+      final useEndpoint = lineObject.type == Object3DType.line;
+      double coordinate(double start, double endOrDelta) {
+        final (a, ae) = binaryDouble(start);
+        final (b, be) = binaryDouble(endOrDelta);
+        final (value, exponent) = sumBinaryTerms([
+          (a * denominator, ae + denominatorExponent),
+          (b * numerator, be + numeratorExponent),
+          if (useEndpoint) (-a * numerator, ae + numeratorExponent),
+        ]);
+        return ratio(value, denominator, exponent - denominatorExponent);
       }
-      return line.origin + line.direction * t;
+
+      final end = lineObject.pointB;
+      return Point3D(
+        coordinate(origin.x, useEndpoint ? end.x : direction.x),
+        coordinate(origin.y, useEndpoint ? end.y : direction.y),
+        coordinate(origin.z, useEndpoint ? end.z : direction.z),
+      );
     }
 
     List<Point3D> lineSphereIntersections(
