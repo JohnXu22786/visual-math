@@ -4803,6 +4803,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       setDialogState(() {
                         firstIndex = value;
                         result = null;
+                        inputError = null;
                       });
                     }),
                     if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
@@ -4811,6 +4812,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                         setDialogState(() {
                           secondIndex = value;
                           result = null;
+                          inputError = null;
                         });
                       }),
                     ],
