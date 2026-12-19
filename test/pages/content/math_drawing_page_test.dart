@@ -107,6 +107,42 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('integral picker shows the full formula on narrow screens', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = MathDrawingController();
+    final expression = List.filled(18, 'x').join('+');
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: expression,
+        controller: controller,
+        options: const MathWorkspaceOptions(showFormulaEditor: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+    tester
+        .widget<MathCanvas>(find.byType(MathCanvas))
+        .onDefiniteIntegralRequest!();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final picker = find.byType(DropdownButtonFormField<int>);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    final option = find.text(expression).last;
+    expect(
+      tester.getSize(option).height,
+      greaterThan(kMinInteractiveDimension),
+    );
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('compact embedded canvas keeps the built-in view selector', (
     tester,
   ) async {

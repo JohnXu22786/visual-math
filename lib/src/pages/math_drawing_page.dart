@@ -4743,19 +4743,28 @@ class MathDrawingPageState extends State<MathDrawingPage>
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
           final labels = widget.options.presentation.labels;
-          Widget functionPicker(
+          final expressions = {
+            for (var i = 0; i < functions.length; i++)
+              i: functions[i].rawExpression,
+          };
+
+          Widget picker<T>(
             String title,
-            int selected,
-            ValueChanged<int> onChanged,
-          ) => DropdownButtonFormField<int>(
+            T selected,
+            Map<T, String> choices,
+            ValueChanged<T> onChanged,
+          ) => DropdownButtonFormField<T>(
             initialValue: selected,
+            isExpanded: true,
+            itemHeight: null,
             decoration: InputDecoration(labelText: title),
+            selectedItemBuilder: (_) => [
+              for (final label in choices.values)
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ],
             items: [
-              for (var i = 0; i < functions.length; i++)
-                DropdownMenuItem(
-                  value: i,
-                  child: Text(functions[i].rawExpression),
-                ),
+              for (final choice in choices.entries)
+                DropdownMenuItem(value: choice.key, child: Text(choice.value)),
             ],
             onChanged: (value) {
               if (value != null) onChanged(value);
@@ -4771,35 +4780,30 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonFormField<DefiniteIntegralKind>(
-                      initialValue: kind,
-                      decoration: InputDecoration(labelText: resolve('计算类型')),
-                      items: [
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.signedIntegral,
-                          child: Text(resolve('定积分（带符号）')),
+                    picker(
+                      resolve('计算类型'),
+                      kind,
+                      {
+                        DefiniteIntegralKind.signedIntegral: resolve(
+                          '定积分（带符号）',
                         ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaUnderCurve,
-                          child: Text(resolve('曲线与 x 轴围成的面积')),
+                        DefiniteIntegralKind.areaUnderCurve: resolve(
+                          '曲线与 x 轴围成的面积',
                         ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaBetweenCurves,
-                          child: Text(resolve('两曲线之间的面积')),
+                        DefiniteIntegralKind.areaBetweenCurves: resolve(
+                          '两曲线之间的面积',
                         ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setDialogState(() {
-                            kind = value;
-                            result = null;
-                            inputError = null;
-                          });
-                        }
+                      },
+                      (value) {
+                        setDialogState(() {
+                          kind = value;
+                          result = null;
+                          inputError = null;
+                        });
                       },
                     ),
                     const SizedBox(height: 8),
-                    functionPicker(resolve('函数'), firstIndex, (value) {
+                    picker(resolve('函数'), firstIndex, expressions, (value) {
                       setDialogState(() {
                         firstIndex = value;
                         result = null;
@@ -4807,7 +4811,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                     }),
                     if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
                       const SizedBox(height: 8),
-                      functionPicker(resolve('第二个函数'), secondIndex, (value) {
+                      picker(resolve('第二个函数'), secondIndex, expressions, (
+                        value,
+                      ) {
                         setDialogState(() {
                           secondIndex = value;
                           result = null;
