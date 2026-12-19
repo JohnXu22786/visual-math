@@ -175,10 +175,12 @@ class _VectorFieldDialogState extends State<VectorFieldDialog> {
 
   Iterable<Widget> _analysis(FieldGrid result, ColorScheme cs) sync* {
     final t = widget.resolve;
-    final v = field.at(probe);
+    final sample = field.evaluate(probe);
+    final v = sample.value;
+    final domainErrors = result.invalid - result.uncertain;
     final d = field.derivatives(probe);
     yield Text(
-      'V${_tuple(probe.toVector())} = ${v == null ? t("定义域无效或精度不足") : _tuple(v)}',
+      'V${_tuple(probe.toVector())} = ${v == null ? t(sample.uncertain ? "数值无法确认" : "定义域无效") : _tuple(v)}',
     );
     if (v != null) yield Text('|V| = ${_number(v.magnitude)}');
     yield Text(
@@ -187,9 +189,14 @@ class _VectorFieldDialogState extends State<VectorFieldDialog> {
           : '${t("散度")} ≈ ${_number(d.divergence)}   ${t("旋度")} ≈ ${widget.spatial ? _tuple(d.curl) : _number(d.curl.z)}',
     );
     yield Text(t('局部差分估计，仅适用于光滑区域。浮点舍入可能影响向量、导数和残差。'));
-    if (result.invalid > 0)
+    if (domainErrors > 0)
       yield Text(
-        '${t("无效采样（奇点或精度不足）")} ${result.invalid}/${result.samples.length}',
+        '${t("无效采样（定义域）")} $domainErrors/${result.samples.length}',
+        style: TextStyle(color: cs.error),
+      );
+    if (result.uncertain > 0)
+      yield Text(
+        '${t("精度不足或数值溢出")} ${result.uncertain}/${result.samples.length}',
         style: TextStyle(color: cs.error),
       );
     if (result.largeSpread)
@@ -203,7 +210,7 @@ class _VectorFieldDialogState extends State<VectorFieldDialog> {
     );
     yield Text(t('有限格点及局部迭代，可能遗漏解或奇点。最多列出 6 个候选。'));
     if (result.invalid == result.samples.length) {
-      yield Text(t('全部采样无效，无法确认定义域或数值精度'));
+      yield Text(t('没有可靠采样，无法确认平衡点'));
     } else if (result.roots.isEmpty) {
       yield Text(t('局部迭代未收敛，无法确认平衡点。'));
     } else {

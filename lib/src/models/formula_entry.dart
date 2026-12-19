@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'math_expression.dart';
@@ -40,7 +42,7 @@ class FormulaEntry {
   /// The previous 3D plot retained while this row is hidden.
   final Object3D? hiddenPlot3D;
 
-  /// Optional lower/upper x-domain expressions, stored exactly as entered.
+  /// Optional lower/upper x-domain (or parametric t-domain) expressions, stored exactly as entered.
   final String? domainStartExpression;
   final String? domainEndExpression;
   final bool includeDomainStart;
@@ -49,7 +51,7 @@ class FormulaEntry {
   /// Current parameter values (only relevant if [parsed] has parameters).
   final Map<String, double> parameterValues;
 
-  /// Optional numeric x interval resolved from the formula's endpoint inputs.
+  /// Optional numeric x or t interval resolved from the formula's endpoint inputs.
   final double? domainMin;
   final double? domainMax;
   final bool includeDomainMin;
@@ -58,8 +60,24 @@ class FormulaEntry {
   final String domainMaxExpression;
   final String? identity;
 
+  // Choose each t boundary independently. A blank legacy field owns the
+  // default only when no numeric or newer expression bound replaces it.
+  bool get usesLegacyTStart =>
+      domainStartExpression?.trim().isNotEmpty == true ||
+      (domainStartExpression != null &&
+          domainMinExpression.trim().isEmpty &&
+          domainMin == null);
+
+  bool get usesLegacyTEnd =>
+      domainEndExpression?.trim().isNotEmpty == true ||
+      (domainEndExpression != null &&
+          domainMaxExpression.trim().isEmpty &&
+          domainMax == null);
+
   /// True for unresolved endpoints or an empty or reversed plotting interval.
   bool get hasInvalidDomain =>
+      (parsed?.type == MathExpressionType.parametric &&
+          (domainMin ?? 0) >= (domainMax ?? 2 * math.pi)) ||
       (domainMin != null && domainMax != null && domainMax! <= domainMin!) ||
       domainMin?.isFinite == false ||
       domainMax?.isFinite == false ||
@@ -80,12 +98,21 @@ class FormulaEntry {
         : domainMaxExpression;
     if (lower.isEmpty && upper.isEmpty) return this;
     final bindings = {...?parsed?.parameterValues, ...parameterValues};
+    final parametric = parsed?.type == MathExpressionType.parametric;
     final min = lower.isEmpty
         ? domainMin
-        : MathExpression.resolveDomainBound(lower, bindings);
+        : MathExpression.resolveDomainBound(
+            lower,
+            bindings,
+            parametric: parametric,
+          );
     final max = upper.isEmpty
         ? domainMax
-        : MathExpression.resolveDomainBound(upper, bindings);
+        : MathExpression.resolveDomainBound(
+            upper,
+            bindings,
+            parametric: parametric,
+          );
     return copyWith(
       domainMin: min,
       domainMax: max,

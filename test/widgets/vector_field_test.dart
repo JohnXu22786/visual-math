@@ -45,6 +45,13 @@ void main() {
         await tester.tap(find.text('绘制与分析'));
         await tester.pumpAndSettle();
         expect(find.textContaining('无效采样'), findsOneWidget);
+        expect(find.textContaining('= 定义域无效'), findsOneWidget);
+        await tester.enterText(first, '(1e16+1)-1e16');
+        await tester.tap(find.text('绘制与分析'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('= 数值无法确认'), findsOneWidget);
+        expect(find.textContaining('精度不足'), findsOneWidget);
+        expect(find.textContaining('无效采样'), findsNothing);
         await tester.tap(find.text('关闭'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

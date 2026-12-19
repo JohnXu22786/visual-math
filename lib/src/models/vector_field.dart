@@ -8,6 +8,7 @@ typedef FieldGrid = ({
   List<FieldSample> samples,
   List<FieldSample> roots,
   int invalid,
+  int uncertain,
   bool largeSpread,
 });
 
@@ -26,12 +27,15 @@ class VectorField {
         MathExpressionParser.parse(
           source,
           variables: variables,
-          strictNumerics: true,
+          checked: true,
+          allowExactTrigZeros: true,
         ),
     ]);
   }
 
-  Vector3D? at(Point3D p) {
+  Vector3D? at(Point3D p) => evaluate(p).value;
+
+  ({Vector3D? value, bool uncertain}) evaluate(Point3D p) {
     final args = {'x': p.x, 'y': p.y, 'z': p.z};
     try {
       final value = Vector3D(
@@ -39,11 +43,14 @@ class VectorField {
         _components[1](args),
         spatial ? _components[2](args) : 0,
       );
-      return value.magnitude.isFinite ? value : null;
-    } on Exception {
-      return null;
+      if (!value.magnitude.isFinite) return (value: null, uncertain: true);
+      return (value: value, uncertain: false);
+    } on UncertainEvaluation {
+      return (value: null, uncertain: true);
+    } on FormatException {
+      return (value: null, uncertain: false);
     } on ArgumentError {
-      return null;
+      return (value: null, uncertain: false);
     }
   }
 
@@ -155,7 +162,7 @@ class VectorField {
       throw ArgumentError('Invalid grid');
     double coordinate(int i) => radius * ((2 * i - (count - 1)) / (count - 1));
     final samples = <FieldSample>[];
-    var invalid = 0;
+    var invalid = 0, uncertain = 0;
     var min = double.infinity, max = 0.0;
     for (var i = 0; i < count; i++) {
       for (var j = 0; j < count; j++) {
@@ -165,7 +172,9 @@ class VectorField {
             coordinate(j),
             spatial ? coordinate(k) : 0,
           );
-          final value = at(point);
+          final sample = evaluate(point);
+          final value = sample.value;
+          if (sample.uncertain) uncertain++;
           samples.add((point: point, value: value));
           if (value == null) {
             invalid++;
@@ -198,6 +207,7 @@ class VectorField {
       samples: samples,
       roots: roots,
       invalid: invalid,
+      uncertain: uncertain,
       largeSpread: max / min > 100,
     );
   }
