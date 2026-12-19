@@ -543,8 +543,27 @@ void main() {
     expect(canvas().localAnalysis!.y, 2);
     await tester.tap(panel);
     await _pumpWorkspace(tester);
-    await tester.enterText(find.byType(TextField), '3');
+    await tester.binding.setSurfaceSize(null);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.view.physicalSize =
+        const Size(720, 360) * tester.view.devicePixelRatio;
+    await _pumpWorkspace(tester);
+    final field = find.byType(TextField);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 180 * tester.view.devicePixelRatio,
+    );
+    await tester.pumpAndSettle();
+    expect(field.hitTestable(), findsOneWidget);
+    expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(180));
+    await tester.enterText(field, '3');
     await tester.tap(find.text('完成'));
+    await _pumpWorkspace(tester);
+    tester.view.resetViewInsets();
+    tester.view.resetPhysicalSize();
+    await tester.binding.setSurfaceSize(const Size(320, 640));
     await _pumpWorkspace(tester);
     final saved = MathDrawingDocument(
       name: 'Enabled',
