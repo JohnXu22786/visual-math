@@ -194,20 +194,18 @@ class MathLocalAnalysis {
     final finerRightSlope = halfRight == null
         ? double.nan
         : (halfRight - y) / (step / 2);
-    final coarseSideMismatch = (leftSlope - rightSlope).abs();
-    final finerSideMismatch = (finerLeftSlope - finerRightSlope).abs();
-    if (finerSideMismatch.isFinite &&
-        finerSideMismatch > coarseSideMismatch * 1.5) {
-      return LocalDerivativeResult(
-        x: x,
-        y: y,
-        derivative: null,
-        secondDerivative: null,
-        status: LocalDerivativeStatus.unstable,
-        step: step,
-      );
-    }
-    if (leftSlope * rightSlope > 0 &&
+    final coarseGap = leftSlope - rightSlope;
+    final fineGap = finerLeftSlope - finerRightSlope;
+    // Differencing nearby values amplifies floating-point error by 1 / step.
+    final slopeScale = math.max(leftSlope.abs(), rightSlope.abs());
+    final noise =
+        7e-16 * math.max(y.abs(), slopeScale * math.max(x.abs(), step)) / step;
+    final diverging =
+        fineGap.isFinite &&
+        fineGap.abs() > 2 * noise &&
+        fineGap.abs() > coarseGap.abs() * 1.5;
+    if (!diverging &&
+        leftSlope * rightSlope > 0 &&
         finerLeftSlope.isFinite &&
         finerRightSlope.isFinite &&
         finerLeftSlope.abs() > math.max(10, leftSlope.abs() * 1.2) &&
@@ -221,11 +219,61 @@ class MathLocalAnalysis {
         step: step,
       );
     }
-    if (leftSlope * rightSlope < 0 &&
-        finerLeftSlope.isFinite &&
-        finerRightSlope.isFinite &&
-        finerLeftSlope.abs() >= leftSlope.abs() * 0.8 &&
-        finerRightSlope.abs() >= rightSlope.abs() * 0.8) {
+    // A corner leaves a nonzero gap even if the slopes share a sign.
+    // Estimate the limiting gap from three scales (Aitken's delta-squared)
+    // so a slowly decaying curvature term alone does not imply a corner.
+    var previous = coarseGap;
+    var current = fineGap;
+    var persistent = false;
+    double? lastLimit;
+    for (var scale = 4; !persistent && scale <= 4096; scale *= 2) {
+      final change = current - previous;
+      final tolerance = noise * scale;
+      if (!change.isFinite ||
+          (current.abs() <= noise && previous.abs() <= noise)) {
+        break;
+      }
+      final h = step / scale;
+      final a = at(x - h);
+      final b = at(x + h);
+      if (a == null || b == null) break;
+      final next = ((y - a) - (b - y)) / h;
+      if (change.abs() <= tolerance && (next - current).abs() <= tolerance) {
+        // Require a consistent signal across the whole window, including
+        // the coarser samples that are less sensitive to roundoff.
+        persistent =
+            current.abs() > tolerance / 4 &&
+            change.abs() < current.abs() / 2 &&
+            (next - current).abs() < current.abs() / 2;
+        break;
+      }
+      final ratio = (next - current) / change;
+      previous = current;
+      current = next;
+      if (ratio.abs() >= 1 || !ratio.isFinite) {
+        lastLimit = null;
+        continue;
+      }
+      final limit = previous + (next - previous) / (1 - ratio);
+      // Near a ratio of one the extrapolation also amplifies roundoff.
+      final uncertainty = tolerance / ((1 - ratio) * (1 - ratio));
+      if (limit.abs() <= uncertainty) {
+        if (lastLimit == 0) break;
+        lastLimit = 0;
+        continue;
+      }
+      if (lastLimit != null) {
+        persistent =
+            (limit - lastLimit).abs() <=
+            math.max(uncertainty, limit.abs() * (1 - ratio) * 1e-3);
+      }
+      lastLimit = limit;
+    }
+    if (persistent ||
+        diverging ||
+        (leftSlope * rightSlope < 0 &&
+            finerLeftSlope.abs() >= leftSlope.abs() * 0.8 &&
+            finerRightSlope.abs() >= rightSlope.abs() * 0.8)) {
       return LocalDerivativeResult(
         x: x,
         y: y,
