@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'formula_entry.dart';
 import 'math_expression.dart';
+import 'math_expression_parser.dart';
 
 /// Local numerical evidence, never a proof of uniqueness or completeness.
 enum IntersectionStatus {
@@ -182,7 +183,8 @@ class _System {
     Offset p,
     Offset r,
     Offset axis,
-    Offset slope,
+    Offset x,
+    Offset y,
     double s,
     double t,
   ) {
@@ -192,14 +194,25 @@ class _System {
     // cannot masquerade as a linear slope at both regular samples.
     final small = h * math.sqrt(2) / 1000;
     for (final delta in [h, -h, small, -small]) {
-      final a = evaluate(p + axis * delta);
-      final b = evaluate(p + axis * (delta / 2));
+      final full = p + axis * delta;
+      final half = p + axis * (delta / 2);
+      final a = evaluate(full);
+      final b = evaluate(half);
       if (a == null) continue;
       if (b == null) return false;
+      // Rounding a small diagonal step can move x and y by different
+      // amounts. Compare against the actual displacements in each axis.
+      final displacement = ((half - p) * 4 - (full - p)) / delta;
+      final slope = x * displacement.dx + y * displacement.dy;
       final fine = ((b - r) * 4 - (a - r)) / delta;
+      // Subtracting a large function value from y also rounds the
+      // residual before differencing. Allow for those input ulps.
+      final rounding = p.dy.abs() * 2e-15 / delta.abs();
+      double tolerance(MathExpression e, double scale) =>
+          scale * 1e-6 + (e.implicitEvaluator == null ? rounding : 0);
       if (!fine.isFinite ||
-          (fine.dx - slope.dx).abs() > s * 1e-6 ||
-          (fine.dy - slope.dy).abs() > t * 1e-6)
+          (fine.dx - slope.dx).abs() > tolerance(expressions.first, s) ||
+          (fine.dy - slope.dy).abs() > tolerance(expressions.last, t))
         return false;
       checked = true;
     }
@@ -239,19 +252,81 @@ class _System {
     // Separation should taper toward the candidate, not remain constant
     // across a nearby discontinuity or vanish on a coincident segment.
     final tangent = Offset(-normal.dy, normal.dx);
+    // Rounded residuals can vanish on a whole plateau. Estimate the
+    // offset of its quadratic contact from symmetric probes, cancelling
+    // the leading cubic bias with a second scale.
+    double? contactOffset(double h) {
+      final plus = separation(p + tangent * h);
+      final minus = separation(p - tangent * h);
+      if (plus != null && minus != null && plus + minus > 0) {
+        return h * (plus - minus) / (2 * (plus + minus));
+      }
+      // Near an edge fit the parabola through 0, h/2 and h instead.
+      final span = plus == null ? -h : h;
+      final end = plus ?? minus;
+      final mid = separation(p + tangent * (span / 2));
+      if (end == null || mid == null || end <= 2 * mid) return null;
+      return span * (4 * mid - end) / (4 * (end - 2 * mid));
+    }
+
+    final coarse = contactOffset(1e-3);
+    final fine = contactOffset(5e-4);
+    if (coarse == null ||
+        fine == null ||
+        ((4 * fine - coarse) / 3).abs() * tangent.distance >
+            CurveIntersections.mergeTolerance / 2) {
+      return false;
+    }
+    var separated = false;
     for (final direction in [tangent, -tangent]) {
       final far = separation(p + direction * 1e-3);
       final near = separation(p + direction * 1e-4);
       final local = separation(p + direction * 1e-5);
-      if (far != null &&
-          near != null &&
-          local != null &&
-          far > near &&
-          near > local &&
-          local > 1e-13)
-        return true;
+      if (local == null) continue;
+      if (local <= 1e-13) return false;
+      // A narrow coincident segment can end before the first probe.
+      // Check at the merge scale when quadratic separation is resolvable.
+      final radius = CurveIntersections.mergeTolerance / tangent.distance;
+      final expected = local * math.pow(radius / 1e-5, 2);
+      final rounding = p.dy.abs() * 2.22e-16 * (1 / s + 1 / t);
+      if (expected > rounding && separation(p + direction * radius) == 0)
+        return false;
+      // With tenfold changes in spacing, a shallow linear crossing has
+      // a ratio of ten. Require stronger evidence of higher-order contact.
+      if (far != null && near != null && far > 20 * near && near > 20 * local) {
+        separated = true;
+      }
     }
-    return false;
+    return separated;
+  }
+
+  // Residuals can round to zero next to a removable hole. Require
+  // interval evidence before classifying the contact.
+  bool continuousNear(Offset p) {
+    const radius = CurveIntersections.mergeTolerance;
+    for (final e in expressions) {
+      final source = e.normalizedExpression;
+
+      for (final side in source.split('=')) {
+        if (!MathExpressionParser.isContinuousOn(
+          side,
+          variables: ['x', 'y', ...e.parameters],
+          substitutions: e.parameterValues,
+          intervals: {
+            'x': (
+              math.max(left, p.dx - radius),
+              math.min(right, p.dx + radius),
+            ),
+            'y': (
+              math.max(box.top, p.dy - radius),
+              math.min(box.bottom, p.dy + radius),
+            ),
+          },
+        ))
+          return false;
+      }
+    }
+    return true;
   }
 
   IntersectionCandidate iterate(Offset p) {
@@ -272,17 +347,29 @@ class _System {
             value == 0 ||
             (value.abs() <= CurveIntersections.residualTolerance &&
                 slope != 0 &&
-                (value / slope).abs() <= 1e-10);
+                (value / slope).abs() <= math.min(1e-10, p.dy.abs() * 4e-16) &&
+                p.dy - value / slope >= box.top &&
+                p.dy - value / slope <= box.bottom);
         final dy = y.dx.abs() > y.dy.abs() ? r.dx / y.dx : r.dy / y.dy;
         final trial = p - Offset(0, dy);
         final next = evaluate(trial);
         if (next == null ||
             _norm(next) >= _norm(r) ||
             i == CurveIntersections.iterationLimit) {
-          if (trial == p &&
+          if (next != null &&
+              _norm(next) <= CurveIntersections.residualTolerance &&
+              continuousNear(p) &&
               matches(r.dx, y.dx) &&
               matches(r.dy, y.dy) &&
-              stable(p, r, const Offset(0, 1), y, y.dx.abs(), y.dy.abs())) {
+              stable(
+                p,
+                r,
+                const Offset(0, 1),
+                Offset.zero,
+                y,
+                y.dx.abs(),
+                y.dy.abs(),
+              )) {
             return result(IntersectionStatus.sharedEndpoint);
           }
           break;
@@ -307,11 +394,18 @@ class _System {
           (step.isFinite &&
               _norm(step) <= 1e-10 &&
               _norm(r) <= CurveIntersections.residualTolerance)) {
-        if (!stable(p, r, const Offset(1, 0), x, s, t) ||
-            !stable(p, r, const Offset(0, 1), y, s, t) ||
-            // Axis derivatives alone do not establish differentiability.
-            !stable(p, r, const Offset(1, 1), x + y, s, t) ||
-            !stable(p, r, const Offset(1, -1), x - y, s, t)) {
+        // A cusp or a shared ray can be invisible on the coordinate
+        // axes. Check the inferred tangent directions as well.
+        final directions = {
+          const Offset(1, 0),
+          const Offset(0, 1),
+          const Offset(1, 1),
+          const Offset(1, -1),
+          Offset(-a.dy, a.dx),
+          Offset(-b.dy, b.dx),
+        };
+        if (!continuousNear(p) ||
+            directions.any((axis) => !stable(p, r, axis, x, y, s, t))) {
           return result(IntersectionStatus.unconfirmed);
         }
         // Do not promote a limiting value at an excluded endpoint.
@@ -324,12 +418,10 @@ class _System {
             step.dy.abs() <= p.dy.abs() * 4e-16 &&
             corrected != null &&
             _norm(corrected) <= CurveIntersections.residualTolerance;
-        if (!exact &&
-            ((openLeft && p.dx - left <= CurveIntersections.mergeTolerance) ||
-                (openRight &&
-                    right - p.dx <= CurveIntersections.mergeTolerance) ||
-                corrected == null ||
-                (!roundoff && _norm(corrected) >= _norm(r)))) {
+        if ((openLeft && p.dx - left <= CurveIntersections.mergeTolerance) ||
+            (openRight && right - p.dx <= CurveIntersections.mergeTolerance) ||
+            corrected == null ||
+            (!exact && !roundoff && _norm(corrected) >= _norm(r))) {
           return result(IntersectionStatus.unconfirmed);
         }
         if (!exact && corrected == Offset.zero) {
@@ -337,6 +429,19 @@ class _System {
           r = Offset.zero;
         }
         if (det.abs() > 1e-5) {
+          // Propagate rounding of the explicit heights through the inverse
+          // Jacobian. A zero residual may mask a whole interval of roots.
+          final heightError = p.dy.abs() * 2.22e-16;
+          final errorF = expressions.first.implicitEvaluator == null
+              ? heightError / s
+              : 0;
+          final errorG = expressions.last.implicitEvaluator == null
+              ? heightError / t
+              : 0;
+          if ((errorF + errorG) / det.abs() >
+              CurveIntersections.mergeTolerance / 2) {
+            return result(IntersectionStatus.unconfirmed);
+          }
           // Refine until the limiting point itself has been evaluated. A
           // decreasing but nonzero residual can still approach a hole.
           if (r == Offset.zero || roundoff) {
@@ -344,7 +449,7 @@ class _System {
           }
           if (i == CurveIntersections.iterationLimit) break;
           p += step;
-          r = corrected!;
+          r = corrected;
           continue;
         }
 

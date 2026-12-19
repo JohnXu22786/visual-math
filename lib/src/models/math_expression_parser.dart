@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+part 'exact_graph_point.dart';
+
 /// Compiles the numeric expression syntax used by the graph evaluators.
 ///
 /// Expressions are parsed once and returned as a function of the supplied
@@ -67,6 +69,32 @@ class MathExpressionParser {
         intervals: intervals,
       ).parse();
       return node.zero;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// Whether structural evidence establishes continuity on a neighborhood,
+  /// including domain restrictions on trigonometric and reciprocal functions.
+  static bool isContinuousOn(
+    String source, {
+    required Iterable<String> variables,
+    required Map<String, double> substitutions,
+    required Map<String, (double, double)> intervals,
+  }) {
+    try {
+      return _RootEvidenceParser(
+            _tokenize(source),
+            variables.toSet(),
+            substitutions: substitutions,
+            intervals: intervals,
+          ).parse().continuous ||
+          hasContinuousRange(
+            source,
+            variables: variables,
+            substitutions: substitutions,
+            intervals: intervals,
+          );
     } on FormatException {
       return false;
     }

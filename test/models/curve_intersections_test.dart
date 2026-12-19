@@ -40,9 +40,58 @@ void main() {
     );
     expect(report.roots.single.point.dx, closeTo(.3, 1e-7));
     expect(report.roots.single.status, IntersectionStatus.possibleTangency);
+    final translated = CurveIntersections.solve(
+      curve('10000'),
+      curve('10000+x^2'),
+      const Rect.fromLTRB(-2, 9998, 2, 10002),
+      seeds: const [Offset(0, 10000), Offset(2e-7, 10000), Offset(4e-7, 10000)],
+    );
+    expect(translated.roots.single.point, const Offset(0, 10000));
+    final clipped = CurveIntersections.solve(
+      curve('10000'),
+      curve('10000+x^2'),
+      const Rect.fromLTRB(2e-7, 9998, 2, 10002),
+      seeds: const [Offset(2e-7, 10000)],
+    );
+    expect(clipped.roots, isEmpty);
   });
 
   test('mixed curves respect parameterized closed and open endpoints', () {
+    final shallow = CurveIntersections.solve(
+      curve('1000000+0.0001*x'),
+      curve('1000000'),
+      const Rect.fromLTRB(-2, 999998, 2, 1000002),
+      seeds: const [Offset(0, 1000000), Offset(4e-7, 1000000)],
+    );
+    expect(shallow.roots, isEmpty);
+    final parallel = CurveIntersections.solve(
+      curve('10000'),
+      curve('10000+0.000001*x'),
+      const Rect.fromLTRB(-2, 9998, 2, 10002),
+      seeds: const [Offset(0, 10000), Offset(2e-7, 10000)],
+    );
+    expect(parallel.roots, isEmpty);
+    final high = CurveIntersections.solve(
+      curve('1000000+x'),
+      curve('1000000'),
+      const Rect.fromLTRB(-2, 999998, 2, 1000002),
+      seeds: const [Offset(0, 1000000)],
+    );
+    expect(high.roots.single.status, IntersectionStatus.transverse);
+    final exponential = CurveIntersections.solve(
+      curve('2^x'),
+      curve('1'),
+      box,
+      seeds: const [Offset(0, 1)],
+    );
+    expect(exponential.roots.single.status, IntersectionStatus.transverse);
+    final translated = CurveIntersections.solve(
+      curve('x=0'),
+      curve('y=1000000'),
+      const Rect.fromLTRB(-2, 999998, 2, 1000002),
+      seeds: const [Offset(0, 1000000)],
+    );
+    expect(translated.roots.single.status, IntersectionStatus.transverse);
     final near = CurveIntersections.solve(
       curve('x-0.000007'),
       curve('0'),
@@ -53,6 +102,30 @@ void main() {
     final line = curve('x=1')
         .copyWith(domainStartExpression: 'a', parameterValues: {'a': 1});
     final f = curve('x^2');
+    final outside = CurveIntersections.solve(
+      curve('-0.00000000001').copyWith(domainMax: 0),
+      curve('2*y=0').copyWith(domainMin: 0),
+      const Rect.fromLTRB(-1, 0, 1, 1),
+      seeds: const [Offset.zero],
+    );
+    expect(outside.roots, isEmpty);
+    final roundedOpen = CurveIntersections.solve(
+      curve('1'),
+      curve('1+x^2').copyWith(domainMin: 0, includeDomainMin: false),
+      box,
+      seeds: const [Offset(1e-9, 1)],
+    );
+    expect(roundedOpen.roots, isEmpty);
+    final irrationalEndpoint = CurveIntersections.solve(
+      curve('x=0').copyWith(domainMax: 0),
+      curve('y^2=2').copyWith(domainMin: 0),
+      box,
+      seeds: const [Offset(0, 1.4142135623730951)],
+    );
+    expect(
+      irrationalEndpoint.roots.single.status,
+      IntersectionStatus.sharedEndpoint,
+    );
     final rounded = CurveIntersections.solve(
       curve('0.1+0.2').copyWith(domainMax: 0),
       curve('0.3').copyWith(domainMin: 0),
@@ -97,6 +170,41 @@ void main() {
       seeds: const [Offset(1e-10, 0)],
     );
     expect(hole.roots, isEmpty);
+    final shiftedHole = CurveIntersections.solve(
+      curve('1'),
+      curve('1+x^3/x'),
+      box,
+      seeds: const [Offset(1e-9, 1)],
+    );
+    expect(shiftedHole.roots, isEmpty);
+    final wrappedHole = CurveIntersections.solve(
+      curve('1'),
+      curve('1+sin(x^3)/x'),
+      box,
+      seeds: const [Offset(1e-9, 1)],
+    );
+    expect(wrappedHole.roots, isEmpty);
+    final reciprocal = CurveIntersections.solve(
+      curve('1'),
+      curve('1+x*x*x*csc(x)'),
+      box,
+      seeds: const [Offset(1e-9, 1)],
+    );
+    expect(reciprocal.roots, isEmpty);
+    final smooth = CurveIntersections.solve(
+      curve('sin(x)/2'),
+      curve('0'),
+      box,
+      seeds: const [Offset.zero],
+    );
+    expect(smooth.roots.single.status, IntersectionStatus.transverse);
+    final offAxis = CurveIntersections.solve(
+      curve('1'),
+      curve('1+(x-1)^3/(x-1)'),
+      box,
+      seeds: const [Offset(1.000000001, 1)],
+    );
+    expect(offAxis.roots, isEmpty);
     final crossingHole = CurveIntersections.solve(
       curve('x^2/x+x^2'),
       curve('0'),
@@ -165,6 +273,27 @@ void main() {
       );
       expect(same.candidates.single.status, IntersectionStatus.unconfirmed);
       expect(same.roots, isEmpty);
+      final oblique = CurveIntersections.solve(
+        curve('x-(abs(x-y)+abs(y)-abs(x-2*y))=0'),
+        curve('0.5*x'),
+        box,
+        seeds: const [Offset.zero],
+      );
+      expect(oblique.roots, isEmpty);
+      final segment = CurveIntersections.solve(
+        curve('0'),
+        curve('(abs(x-0.000001)+abs(x+0.000001)-0.000002)^2/10'),
+        box,
+        seeds: const [Offset.zero],
+      );
+      expect(segment.roots, isEmpty);
+      final ray = CurveIntersections.solve(
+        curve('0'),
+        curve('0.01*(abs(x)+x)^2'),
+        box,
+        seeds: const [Offset(-.000001, 0), Offset(-.000002, 0)],
+      );
+      expect(ray.roots, isEmpty);
       final singular = CurveIntersections.solve(
         curve('x+sqrt(abs(x*y))=0'),
         curve('y-x=0'),
