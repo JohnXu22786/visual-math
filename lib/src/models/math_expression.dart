@@ -4,6 +4,7 @@ import 'math_expression_parser.dart';
 import 'math_input_catalog.dart';
 
 part 'parametric_curve.dart';
+part 'curve_geometry.dart';
 part 'polar_curve.dart';
 
 /// The type of a math expression.
@@ -61,6 +62,9 @@ class MathExpression {
   final double Function(double, double)? implicitEvaluator;
 
   final _ParametricCurve? _curve;
+
+  /// Whether this expression evaluates a Cartesian coordinate pair in t.
+  bool get isParametricPair => _curve != null && polarRelation == null;
 
   /// Polar curves use '='. Inequalities compare a nonnegative radial distance
   /// to the sampled radius. Cartesian expressions return null.
