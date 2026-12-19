@@ -2,12 +2,25 @@ import 'dart:math' as math;
 
 part 'exact_graph_point.dart';
 
+/// Checked arithmetic could not establish a reliable value.
+class UncertainEvaluation implements Exception {
+  final bool nearZero;
+  const UncertainEvaluation({this.nearZero = false});
+}
+
 /// Compiles the numeric expression syntax used by the graph evaluators.
 ///
 /// Expressions are parsed once and returned as a function of the supplied
 /// variable values, so sampling a graph does not repeatedly parse its formula.
 class MathExpressionParser {
-  MathExpressionParser._(this._tokens, this._variables);
+  MathExpressionParser._(
+    this._tokens,
+    this._variables, [
+    this._checked = false,
+    this._onRoundedSum,
+  ]);
+  final bool _checked;
+  final void Function()? _onRoundedSum;
 
   final List<_Token> _tokens;
   final Set<String> _variables;
@@ -20,11 +33,22 @@ class MathExpressionParser {
       _variadicFunctions.containsKey(name);
 
   /// Parse [source] and return a compiled evaluator over [variables].
+  /// With [checked], reject non-finite intermediate values and known
+  /// underflows before an outer operation can hide them.
+  /// For finite differences, [onRoundedSum] can flag loss of a small
+  /// addend while keeping the rounded value for wider stencils.
   static double Function(Map<String, num>) parse(
     String source, {
     required Iterable<String> variables,
+    bool checked = false,
+    void Function()? onRoundedSum,
   }) {
-    final parser = MathExpressionParser._(_tokenize(source), variables.toSet());
+    final parser = MathExpressionParser._(
+      _tokenize(source),
+      variables.toSet(),
+      checked,
+      onRoundedSum,
+    );
     final expression = parser._parseExpression();
     if (!parser._isAtEnd) {
       throw FormatException(
@@ -289,6 +313,72 @@ class MathExpressionParser {
     );
   }
 
+  _NumericExpression _guard(_NumericExpression expression) {
+    if (!_checked) return expression;
+    return (values) {
+      final value = expression(values);
+      if (value.isInfinite) throw const UncertainEvaluation();
+      if (value.isNaN) throw const FormatException('Invalid domain');
+      return value;
+    };
+  }
+
+  _NumericExpression _checkedBinary(
+    String op,
+    _NumericExpression left,
+    _NumericExpression right,
+    num Function(double, double) apply,
+  ) {
+    return _guard((values) {
+      final double a, b;
+      try {
+        b = right(values).toDouble();
+      } on UncertainEvaluation {
+        if (op == '/' || op == 'log' || op == 'nrt')
+          throw const UncertainEvaluation();
+        rethrow;
+      }
+      try {
+        a = left(values).toDouble();
+      } on UncertainEvaluation {
+        if ((op == 'pow' && b <= 0) || op == 'log' || op == 'nrt')
+          throw const UncertainEvaluation();
+        rethrow;
+      }
+      if (op == "log" && (a <= 0 || a == 1 || b <= 0)) {
+        throw const FormatException("Invalid logarithm");
+      }
+      if ((op == '/' && b == 0) ||
+          (op == 'pow' && a == 0 && b < 0) ||
+          (op == 'nrt' && b == 0 && a < 0)) {
+        throw const FormatException('Division by zero');
+      }
+      final result = apply(a, b);
+      if (op == '+' || op == '-') {
+        final signed = op == '+' ? b : -b;
+        // A tiny nonzero remainder of cancellation can become a false
+        // denominator. Treat results within rounding scale conservatively.
+        if ((signed != 0 && result == a) || (a != 0 && result == signed)) {
+          if (_onRoundedSum == null) throw const UncertainEvaluation();
+          _onRoundedSum();
+        }
+        if (result != 0 &&
+            result.abs() <= math.max(a.abs(), b.abs()) * 4.44e-16) {
+          throw const UncertainEvaluation(nearZero: true);
+        }
+      }
+      if (result == 0 &&
+          switch (op) {
+            '*' => a != 0 && b != 0,
+            '/' || 'pow' => a != 0,
+            'nrt' => b != 0,
+            _ => false,
+          })
+        throw const UncertainEvaluation();
+      return result;
+    });
+  }
+
   _NumericExpression _parseExpression() => _parseSum();
 
   _NumericExpression _parseSum() {
@@ -298,6 +388,15 @@ class MathExpressionParser {
       _position++;
       final left = expression;
       final right = _parseProduct();
+      if (_checked) {
+        expression = _checkedBinary(
+          operation,
+          left,
+          right,
+          operation == '+' ? (a, b) => a + b : (a, b) => a - b,
+        );
+        continue;
+      }
       expression = operation == '+'
           ? (values) => left(values) + right(values)
           : (values) => left(values) - right(values);
@@ -314,11 +413,20 @@ class MathExpressionParser {
       _position++;
       final left = expression;
       final right = _parseUnary();
-      expression = switch (operation) {
+      if (_checked && operation != '%') {
+        expression = _checkedBinary(
+          operation,
+          left,
+          right,
+          operation == '*' ? (a, b) => a * b : (a, b) => a / b,
+        );
+        continue;
+      }
+      expression = _guard(switch (operation) {
         '*' => (values) => left(values) * right(values),
         '/' => (values) => left(values) / right(values),
         _ => (values) => left(values) % right(values),
-      };
+      });
     }
     return expression;
   }
@@ -333,9 +441,10 @@ class MathExpressionParser {
   }
 
   _NumericExpression _parsePower() {
-    final base = _parsePrimary();
+    final base = _guard(_parsePrimary());
     if (!_match('^')) return base;
     final exponent = _parseUnary();
+    if (_checked) return _checkedBinary('pow', base, exponent, math.pow);
     return (values) => math.pow(base(values), exponent(values));
   }
 
@@ -344,6 +453,11 @@ class MathExpressionParser {
     if (token.kind == _TokenKind.number) {
       _position++;
       final number = double.parse(token.text);
+      if (_checked &&
+          number == 0 &&
+          RegExp('[1-9]').hasMatch(token.text.split(RegExp('[eE]')).first)) {
+        return (_) => throw const UncertainEvaluation();
+      }
       return (_) => number;
     }
     if (_match('(')) {
@@ -376,12 +490,70 @@ class MathExpressionParser {
     final unary = _unaryFunctions[name];
     if (unary != null && arguments.length == 1) {
       final argument = arguments.single;
+      if (_checked && const {'ln', 'log', 'artanh'}.contains(name)) {
+        return (values) {
+          final input = argument(values).toDouble();
+          if (name == 'artanh' ? input.abs() >= 1 : input <= 0)
+            throw const FormatException('Invalid domain');
+          return unary(input);
+        };
+      }
+      if (_checked && const {'ceil', 'floor', 'round'}.contains(name)) {
+        return (values) {
+          final input = argument(values).toDouble();
+          final fraction = (input - input.roundToDouble()).abs();
+          final distance = name == 'round' ? 0.5 - fraction : fraction;
+          if (distance > 0 && distance <= input.abs() * 4.44e-16)
+            throw const UncertainEvaluation();
+          return unary(input);
+        };
+      }
+      if (_checked &&
+          const {'sin', 'cos', 'tan', 'sec', 'cot', 'csc'}.contains(name)) {
+        final half = const {'cos', 'sec', 'tan', 'cot'}.contains(name);
+        final whole = const {'sin', 'csc', 'tan', 'cot'}.contains(name);
+        return (values) {
+          final angle = argument(values).toDouble();
+          if (angle == 0 && (name == 'cot' || name == 'csc'))
+            throw const FormatException('Division by zero');
+          final turns = angle / math.pi;
+          // Rounded multiples of π can give tiny nonzero denominators
+          // (e.g. 1/sin(pi)) or large finite values at poles.
+          final fraction = (turns - turns.roundToDouble()).abs();
+          final rounding = turns.abs() * 4.44e-16;
+          if (angle != 0 &&
+              ((whole && fraction <= rounding) ||
+                  (half && (0.5 - fraction).abs() <= rounding))) {
+            final zero =
+                name == 'sin' ||
+                name == 'cos' ||
+                (name == 'tan' && fraction <= rounding) ||
+                (name == 'cot' && (0.5 - fraction).abs() <= rounding);
+            throw UncertainEvaluation(nearZero: zero);
+          }
+          return unary(angle);
+        };
+      }
+      if (_checked &&
+          const {'exp', 'sech', 'csch', 'tanh', 'coth'}.contains(name)) {
+        final hyperbolicLimit = name == 'tanh' || name == 'coth';
+        return (values) {
+          final input = argument(values).toDouble();
+          if (input == 0 && (name == 'coth' || name == 'csch'))
+            throw const FormatException('Division by zero');
+          final value = unary(input);
+          if (hyperbolicLimit ? value.abs() == 1 : value == 0)
+            throw const UncertainEvaluation();
+          return value;
+        };
+      }
       return (values) => unary(argument(values).toDouble());
     }
     final binary = _binaryFunctions[name];
     if (binary != null && arguments.length == 2) {
       final first = arguments[0];
       final second = arguments[1];
+      if (_checked) return _checkedBinary(name, first, second, binary);
       return (values) =>
           binary(first(values).toDouble(), second(values).toDouble());
     }

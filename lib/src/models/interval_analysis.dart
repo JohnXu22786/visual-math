@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'formula_entry.dart';
 import 'math_expression.dart';
+import 'math_expression_parser.dart';
 import 'root_search.dart';
 
 enum IntervalStatus {
@@ -90,6 +91,16 @@ IntervalAnalysis analyzeIntervals(
       ...entry.parameterValues,
     },
   );
+  // Check intermediate operations too. A finite outer result can hide
+  // a domain hole, for example when dividing by an infinite reciprocal.
+  var uncertain = false;
+  final evaluate = MathExpressionParser.parse(
+    expression.normalizedExpression,
+    variables: ['x', ...expression.parameters],
+    checked: true,
+    onRoundedSum: () => uncertain = true,
+  );
+  var discontinuous = roots.skippedInvalid;
   double? value(double x) {
     if (x < start ||
         x > end ||
@@ -97,9 +108,15 @@ IntervalAnalysis analyzeIntervals(
         x == end && !includeEnd)
       return null;
     try {
-      final y = expression.evaluator(x);
-      return y.isFinite ? y : null;
+      final y = evaluate({...expression.parameterValues, 'x': x});
+      if (y.isFinite) return y;
+      discontinuous = true;
+      return null;
+    } on UncertainEvaluation {
+      uncertain = true;
+      return null;
     } catch (_) {
+      discontinuous = true;
       return null;
     }
   }
@@ -111,20 +128,19 @@ IntervalAnalysis analyzeIntervals(
   final boundaries = {start, end, ...zeros, ...roots.invalidSamples};
   for (var i = 1; i < count; i++) {
     final x = start + i * step;
+    final resolution = math.max(step * 1e-10, x.abs() * 2e-15);
+    if (zeros.any((z) => (z - x).abs() <= resolution)) continue;
     // Opposite bounds can round a removable hole to a finite neighbor.
     // Preserve failed probes without adding nearly identical grid cuts.
     if (start < 0 && end > 0) {
       final weighted = start * (1 - i / count) + end * (i / count);
       if (weighted != x && value(weighted) == null) boundaries.add(weighted);
     }
-    final resolution = math.max(step * 1e-10, x.abs() * 2e-15);
-    if (zeros.any((z) => (z - x).abs() <= resolution)) continue;
     boundaries.add(x);
   }
   final cuts = boundaries.toList()..sort();
   final intervals = <PropertyInterval>[];
-  var discontinuous = roots.skippedInvalid;
-  var uncertain = false;
+
   final inflections = <double>[];
   var refinements = 0;
   for (var i = 1; i < cuts.length; i++) {
@@ -140,14 +156,8 @@ IntervalAnalysis analyzeIntervals(
       if (y == null) break;
       ys.add(y);
     }
-    if (ys.length != 7) {
-      discontinuous = true;
-      continue;
-    }
+    if (ys.length != 7) continue;
     final left = value(a), right = value(b);
-    if ((left == null && (a != start || includeStart)) ||
-        (right == null && (b != end || includeEnd)))
-      discontinuous = true;
     final scale = ys.map((y) => y.abs()).reduce(math.max);
     // Allow a few rounding units per subtraction. When adjacent
     // differences are too small, also compare the full six-substep span.

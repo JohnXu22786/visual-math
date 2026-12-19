@@ -157,6 +157,9 @@ void main() {
       2,
     );
     expect(tinyJump.intervals.any((i) => i.lower < 1 && i.upper > 1), isFalse);
+    final masked = scan('2+1/(1/x)');
+    expect(masked.discontinuous, isTrue);
+    expect(masked.intervals.any((i) => i.lower < 0 && i.upper > 0), isFalse);
     expect(scan('sqrt(x)').intervals.first.lower, 0);
   });
 
