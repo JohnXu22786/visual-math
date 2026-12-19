@@ -1,0 +1,315 @@
+import 'dart:math' as math;
+
+import 'formula_entry.dart';
+import 'math_expression.dart';
+import 'root_search.dart';
+
+enum IntervalStatus {
+  estimated,
+  invalidInterval,
+  invalidExpression,
+  invalidDomain,
+  insufficient,
+}
+
+/// Signs of f, f′ and f″ on the interior, from finite differences.
+/// Zero denotes a numerically flat signal, not proof of equality.
+typedef PropertyInterval = ({
+  double lower,
+  double upper,
+  bool includeLower,
+  bool includeUpper,
+  int sign,
+  int slope,
+  int curvature,
+});
+
+/// Sampled properties restricted to the intersection with the plot domain.
+class IntervalAnalysis {
+  final IntervalStatus status;
+  final List<PropertyInterval> intervals;
+  final List<double> inflections;
+
+  /// Nominal spatial resolution, not a rigorous bound on undetected features.
+  final double step;
+  final bool discontinuous;
+  final bool uncertain;
+  final bool unconverged;
+
+  const IntervalAnalysis._(
+    this.status, {
+    this.intervals = const [],
+    this.inflections = const [],
+    this.step = 0,
+    this.discontinuous = false,
+    this.uncertain = false,
+    this.unconverged = false,
+  });
+}
+
+/// Classify sampled subintervals. A zero is excluded from strict sign
+/// intervals, even when the graph only touches the axis.
+IntervalAnalysis analyzeIntervals(
+  FormulaEntry formula,
+  double lower,
+  double upper,
+) {
+  final roots = findRoots(formula, lower, upper);
+  switch (roots.status) {
+    case RootSearchStatus.invalidInterval:
+      return const IntervalAnalysis._(IntervalStatus.invalidInterval);
+    case RootSearchStatus.invalidDomain:
+      return const IntervalAnalysis._(IntervalStatus.invalidDomain);
+    case RootSearchStatus.invalidExpression:
+      return const IntervalAnalysis._(IntervalStatus.invalidExpression);
+    default:
+      break;
+  }
+  final entry = formula.resolveDomainBounds();
+  final start = math.max(lower, entry.domainMin ?? lower);
+  final end = math.min(upper, entry.domainMax ?? upper);
+  const count = 512;
+  final step = (end - start) / count;
+  if (!step.isFinite || start + step / 8 <= start || end - step / 8 >= end) {
+    return const IntervalAnalysis._(IntervalStatus.insufficient);
+  }
+  final includeStart =
+      start != entry.domainMin ||
+      (entry.domainStartExpression?.trim().isNotEmpty == true
+          ? entry.includeDomainStart
+          : entry.includeDomainMin);
+  final includeEnd =
+      end != entry.domainMax ||
+      (entry.domainEndExpression?.trim().isNotEmpty == true
+          ? entry.includeDomainEnd
+          : entry.includeDomainMax);
+  final expression = MathExpression.fromInput(
+    entry.rawExpression,
+    parameterValues: {
+      ...?entry.parsed?.parameterValues,
+      ...entry.parameterValues,
+    },
+  );
+  double? value(double x) {
+    if (x < start ||
+        x > end ||
+        x == start && !includeStart ||
+        x == end && !includeEnd)
+      return null;
+    try {
+      final y = expression.evaluator(x);
+      return y.isFinite ? y : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final zeros = {
+    for (final r in roots.candidates)
+      if (r.converged) r.x,
+  };
+  final cuts = {
+    start,
+    end,
+    ...zeros,
+    ...roots.invalidSamples,
+    for (var i = 1; i < count; i++) start + i * step,
+  }.toList()..sort();
+  final intervals = <PropertyInterval>[];
+  var discontinuous = roots.skippedInvalid;
+  var uncertain = false;
+  final inflections = <double>[];
+  var refinements = 0;
+  for (var i = 1; i < cuts.length; i++) {
+    final a = cuts[i - 1], b = cuts[i];
+    final h = (b - a) / 8;
+    if (a + h <= a || b - h >= b) {
+      uncertain = true;
+      continue;
+    }
+    final ys = <double>[];
+    for (var j = 1; j < 8; j++) {
+      final y = value(a + j * h);
+      if (y == null) break;
+      ys.add(y);
+    }
+    if (ys.length != 7) {
+      discontinuous = true;
+      continue;
+    }
+    final left = value(a), right = value(b);
+    if ((left == null && (a != start || includeStart)) ||
+        (right == null && (b != end || includeEnd)))
+      discontinuous = true;
+    final scale = ys.map((y) => y.abs()).reduce(math.max);
+    // Allow a few rounding units per subtraction. When adjacent
+    // differences are too small, also compare the full six-substep span.
+    final tolerance = scale * 5e-16;
+    final curvatureTolerance = 2 * tolerance;
+    final differences = [for (var j = 1; j < ys.length; j++) ys[j] - ys[j - 1]];
+    final changes = [
+      for (var j = 1; j < differences.length; j++)
+        differences[j] - differences[j - 1],
+    ];
+    final peak = differences.map((d) => d.abs()).reduce(math.max);
+    if (!peak.isFinite || changes.any((d) => !d.isFinite)) {
+      uncertain = true;
+      continue;
+    }
+    // A genuine jump retains most of its height under subdivision.
+    // Track the larger half of a suspect increment; smooth turns shrink.
+    bool jump(
+      double x,
+      double y,
+      double nextX,
+      double nextY, [
+      int depth = 0,
+      double? initial,
+    ]) {
+      final midX = x + (nextX - x) / 2;
+      if (midX == x || midX == nextX) return false;
+      final mid = value(midX);
+      if (mid == null) return true;
+      final l = (mid - y).abs(), r = (nextY - mid).abs();
+      final peakHalf = math.max(l, r);
+      final magnitude = initial ?? math.max((nextY - y).abs(), peakHalf);
+      if (peakHalf <= magnitude / 8 + tolerance) return false;
+      if (depth >= 5) return true;
+      // If a rise and a fall cancel, either half could hide the jump.
+      final reversal = peakHalf > (nextY - y).abs();
+      return ((reversal || l >= r) &&
+              jump(x, y, midX, mid, depth + 1, magnitude)) ||
+          ((reversal || l < r) &&
+              jump(midX, mid, nextX, nextY, depth + 1, magnitude));
+    }
+
+    if ((left != null && jump(a, left, a + h, ys.first)) ||
+        (right != null && jump(b, right, b - h, ys.last)) ||
+        differences.asMap().keys.any(
+          (j) => jump(a + (j + 1) * h, ys[j], a + (j + 2) * h, ys[j + 1]),
+        )) {
+      discontinuous = true;
+      uncertain = true;
+      continue;
+    }
+    // Differences live half a substep between probes. Interpolate a
+    // single sign transition and resample both sides before labeling it.
+    double? crossing(List<double> samples, double offset, double tolerance) {
+      if (samples.first.sign == samples.last.sign ||
+          samples.first.abs() <= tolerance ||
+          samples.last.abs() <= tolerance)
+        return null;
+      for (var j = 1; j < samples.length; j++) {
+        final before = samples[j - 1], after = samples[j];
+        if (before.sign != after.sign) {
+          final fraction = before / (before - after);
+          return a + (offset + j - 1 + fraction) * h;
+        }
+      }
+      return null;
+    }
+
+    final slopes = [
+      if (left != null) ys.first - left,
+      ...differences,
+      if (right != null) right - ys.last,
+    ];
+    final turn = crossing(slopes, left == null ? 1.5 : 0.5, tolerance);
+    final bend = crossing(changes, 2, curvatureTolerance);
+    if (turn != null && bend != null) {
+      // A pole or a rapid oscillation can reverse both within one cell.
+      discontinuous = true;
+      uncertain = true;
+      continue;
+    }
+    final split = turn ?? bend;
+    if (split != null &&
+        split > a &&
+        split < b &&
+        b - a > step / 16 &&
+        refinements < count) {
+      cuts.insert(i, split);
+      refinements++;
+      i--;
+      continue;
+    }
+    int classify(List<double> samples, double tolerance, double wide) {
+      final up = samples.any((d) => d > tolerance);
+      final down = samples.any((d) => d < -tolerance);
+      if (up && down) {
+        uncertain = true;
+        return 0;
+      }
+      if (!up && !down && wide.isFinite && wide.abs() > tolerance)
+        return wide.sign.toInt();
+      return up
+          ? 1
+          : down
+          ? -1
+          : 0;
+    }
+
+    final sign = ys[3].sign.toInt();
+    if (ys.any((y) => y.sign != sign) ||
+        roots.candidates.any(
+          (r) =>
+              !r.converged &&
+              r.stop != RootStop.zeroInterval &&
+              r.lower < b &&
+              r.upper > a,
+        )) {
+      discontinuous = true;
+      uncertain = true;
+      continue;
+    }
+    final slope = classify(differences, tolerance, ys.last - ys.first);
+    final curvature = classify(
+      changes,
+      curvatureTolerance,
+      (ys.last - ys[3]) - (ys[3] - ys.first),
+    );
+    if (slope == 0 && peak > tolerance) {
+      // An unresolved turn may instead be a singularity (even-order pole).
+      if (changes.any((d) => d > tolerance) &&
+          changes.any((d) => d < -tolerance)) {
+        discontinuous = true;
+      }
+      continue;
+    }
+    final previous = intervals.lastOrNull;
+    final adjacent = previous != null && previous.upper == a && left != null;
+    if (adjacent &&
+        previous.curvature * curvature < 0 &&
+        previous.slope == slope) {
+      inflections.add(a);
+    }
+    final merge =
+        adjacent &&
+        !zeros.contains(a) &&
+        previous.sign == sign &&
+        previous.slope == slope &&
+        previous.curvature == curvature;
+    if (merge) intervals.removeLast();
+    intervals.add((
+      lower: merge ? previous.lower : a,
+      upper: b,
+      includeLower: merge
+          ? previous.includeLower
+          : a == start && left != null && !zeros.contains(a),
+      includeUpper: b == end && right != null && !zeros.contains(b),
+      sign: sign,
+      slope: slope,
+      curvature: curvature,
+    ));
+  }
+  if (intervals.length > count ~/ 4) uncertain = true;
+  return IntervalAnalysis._(
+    intervals.isEmpty ? IntervalStatus.insufficient : IntervalStatus.estimated,
+    intervals: List.unmodifiable(intervals),
+    inflections: List.unmodifiable(inflections),
+    step: step,
+    discontinuous: discontinuous,
+    uncertain: uncertain,
+    unconverged: roots.status == RootSearchStatus.unconverged,
+  );
+}

@@ -51,12 +51,15 @@ class RootCandidate {
 class RootSearchResult {
   final RootSearchStatus status;
   final List<RootCandidate> candidates;
-  final bool skippedInvalid;
+
+  /// Non-finite or throwing probes, including those found during refinement.
+  final Set<double> invalidSamples;
+  bool get skippedInvalid => invalidSamples.isNotEmpty;
 
   const RootSearchResult._(
     this.status, [
     this.candidates = const [],
-    this.skippedInvalid = false,
+    this.invalidSamples = const {},
   ]);
 }
 
@@ -92,7 +95,7 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
   final includeEnd = entry.domainEndExpression?.trim().isNotEmpty == true
       ? entry.includeDomainEnd
       : entry.includeDomainMax;
-  var skippedInvalid = false;
+  final invalidSamples = <double>{};
   _Sample? sample(double x) {
     if ((x == entry.domainMin && !includeStart) ||
         (x == entry.domainMax && !includeEnd)) {
@@ -104,7 +107,7 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
     } catch (_) {
       // A throwing evaluator breaks the bracket just like a non-finite value.
     }
-    skippedInvalid = true;
+    invalidSamples.add(x);
     return null;
   }
 
@@ -222,7 +225,7 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
   return RootSearchResult._(
     status,
     List.unmodifiable(candidates),
-    skippedInvalid,
+    Set.unmodifiable(invalidSamples),
   );
 }
 
