@@ -3966,6 +3966,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       itemCount:
           (widget.options.showFormulaEditor ? _formulas.length : 0) +
           (showParameters ? 1 : 0),
+      findChildIndexCallback: (key) {
+        if (!widget.options.showFormulaEditor) return null;
+        final index = _formulas.indexWhere((formula) => formula.rowKey == key);
+        return index < 0 ? null : index;
+      },
       itemBuilder: (_, index) =>
           widget.options.showFormulaEditor && index < _formulas.length
           ? _buildFormulaRow(cs, index)
