@@ -62,6 +62,23 @@ void main() {
       pole.status,
       fold.status,
       calculateMultipleIntegral(
+        '1/(x+(((1e8+1)*(1e8-1)-9999999999999990)-9.5))',
+        x: unit,
+        y: unit,
+      ).status,
+      calculateMultipleIntegral(
+        '1/(x+1+((1e8+1)*(1e8-1)-1e16))',
+        x: unit,
+        y: unit,
+      ).status,
+      estimateSurfaceArea('u^1.25', 'v', '0', u: unit, v: unit).status,
+      calculateMultipleIntegral(
+        '0.001/(x+3.5-4e-200*1e-124*1e200*1e124)',
+        x: unit,
+        y: unit,
+      ).status,
+      calculateMultipleIntegral('1e-16/(0.1+0.2-0.3)', x: unit, y: unit).status,
+      calculateMultipleIntegral(
         '1/((1e16+3)-1e16-2-x)',
         x: unit,
         y: unit,
