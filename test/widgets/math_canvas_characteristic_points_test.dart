@@ -1040,6 +1040,28 @@ void main() {
     expect(find.byTooltip('绘图'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    final endpoints = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(MathFormulaField),
+    );
+    await tester.tap(endpoints.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开端点数学键盘'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('2'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<MathFormulaField>(endpoints.first).controller.text,
+      '',
+    );
+    expect(
+      tester.widget<MathFormulaField>(endpoints.last).controller.text,
+      '2',
+    );
+    expect(find.text('右端点'), findsOneWidget);
+
     tester.view.physicalSize = const Size(480, 640);
     await tester.pumpAndSettle();
     expect(find.byType(MathKeyboard), findsOneWidget);
