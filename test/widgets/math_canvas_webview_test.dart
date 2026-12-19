@@ -25,6 +25,7 @@ void main() {
         home: MathCanvasWebView(onReady: () => ready++, onError: errors.add),
       ),
     );
+    expect(find.text('Loading graph engine…'), findsOneWidget);
     final view = platform.view!;
     final controller = view.controllerFromPlatform<InAppWebViewController>(
       view.controller,
@@ -36,7 +37,11 @@ void main() {
     );
     await tester.pump();
     expect(ready, 0);
-    expect(errors, hasLength(1));
+    expect(errors, ['Graph engine initialization failed']);
+    final html = view.controller.html;
+    expect(html.contains('Expression syntax error: '), isTrue);
+    expect(html.contains('Plotting error: '), isTrue);
+    expect(html.contains('Unknown error: '), isTrue);
 
     await tester.pumpWidget(const SizedBox.shrink());
     platform.initialized = true;
@@ -533,6 +538,7 @@ class _CanvasView extends PlatformInAppWebViewWidget {
 }
 
 class _CanvasController extends PlatformInAppWebViewController {
+  late String html;
   final bool initialized;
   final sources = <String>[];
   Completer<void>? gate;
@@ -565,7 +571,10 @@ class _CanvasController extends PlatformInAppWebViewController {
     WebUri? historyUrl,
     Uri? iosAllowingReadAccessTo,
     WebUri? allowingReadAccessTo,
-  }) async {}
+  }) async {
+    html = data;
+  }
+
   @override
   void dispose({bool isKeepAlive = false}) {}
 }
