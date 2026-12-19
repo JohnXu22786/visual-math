@@ -1737,6 +1737,25 @@ void main() {
     );
   });
 
+  testWidgets('formula color button opens the picker with Enter', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_buildTestApp());
+    await tester.pumpAndSettle();
+
+    final button = find.byTooltip('公式颜色 1');
+    expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+    final swatch = find.descendant(
+      of: button,
+      matching: find.byType(Container),
+    );
+    Focus.of(tester.element(swatch.last)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+  });
+
   testWidgets(
     'formula color picker updates existing 3D plot from either view',
     (tester) async {
