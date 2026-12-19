@@ -279,6 +279,15 @@ supports the package's built-in pointer interactions; add `Math3DToolbar` or
 your own controls when the user needs construction tools. The two examples are
 also runnable from the repository's `example/` app.
 
+In the 3D view settings, choose **Implicit surface** to sample an equation
+such as `x^2 + y^2 + 4z^2 = 1` inside a closed box. Calculate to inspect
+grid resolution, vertex residuals, and examples of skipped or risky cells
+before adding the mesh. The surface is a snapshot. Use
+`ImplicitSurface.sample('z=x*y', resolution: 16).mesh` for programmatic use.
+The sampler subdivides cells into tetrahedra and refines edge crossings.
+Thin sheets, singularities and discontinuities can still be missed or
+misconnected. A small vertex residual does not bound the error between vertices.
+
 The host can provide its own starting scene and camera, then update them
 through the canvas state while it is mounted. `onSceneUpdated` returns an
 immutable copy of the scene after user edits; the existing no-argument

@@ -5,6 +5,8 @@ import 'math_input_catalog.dart';
 import 'math_expression_parser.dart';
 import 'math_3d_object.dart';
 
+part 'implicit_surface.dart';
+
 typedef _CurveComponent = ({
   double Function(double) evaluate,
   bool Function(double, double) hasContinuousRange,
