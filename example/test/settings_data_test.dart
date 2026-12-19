@@ -73,6 +73,17 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved'));
+    await tester.pumpAndSettle();
+    final editor = tester.state<MathDrawingPageState>(
+      find.byType(MathDrawingPage),
+    );
+    final controller = editor.widget.controller!;
+    expect(editor.documentName, 'Saved');
+    controller.setFormulas([FormulaEntry(rawExpression: 'x+1')]);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     final clearButton = find.byKey(const ValueKey('settings-clear-data'));
@@ -94,6 +105,7 @@ void main() {
 
     await tester.tap(find.text('Keep data'));
     await tester.pumpAndSettle();
+    expect(editor.documentName, 'Saved');
     expect(storage.drawings, contains('Saved'));
 
     await tester.scrollUntilVisible(
@@ -109,6 +121,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(storage.drawings, isEmpty);
+    expect(editor.documentName, isNull);
+    expect(editor.hasChanges, isTrue);
+    expect(controller.formulas.single.rawExpression, 'x+1');
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getString('visual_math_app_language'), 'zh');
     expect(preferences.getString('visual_math_app_theme'), 'system');
