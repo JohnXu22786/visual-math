@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+part 'exact_graph_point.dart';
+
 /// Compiles the numeric expression syntax used by the graph evaluators.
 ///
 /// Expressions are parsed once and returned as a function of the supplied
