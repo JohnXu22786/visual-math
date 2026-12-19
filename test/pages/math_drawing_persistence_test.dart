@@ -513,7 +513,10 @@ void main() {
               name: 'Circle',
               drawing: MathDrawingSnapshot(
                 showLocalAnalysis2D: true,
-                formulas: [FormulaEntry(rawExpression: 'x^2+y^2=25')],
+                formulas: [
+                  FormulaEntry(rawExpression: '(cos(t),sin(t))'),
+                  FormulaEntry(rawExpression: 'x^2+y^2=25'),
+                ],
                 parameters: const {},
                 activeView: ViewMode.mode2D,
                 activeTool: ConstructionTool.move,
@@ -528,6 +531,7 @@ void main() {
       );
       await _pumpWorkspace(tester);
       MathCanvas canvas() => tester.widget<MathCanvas>(find.byType(MathCanvas));
+      expect(canvas().localAnalysis, isA<ImplicitAnalysisResult>());
       expect(canvas().localAnalysis!.derivative, isNull);
       expect(find.text('数值求根'), findsNothing);
       await tester.tap(find.text('选择函数与分析位置'));
@@ -537,6 +541,23 @@ void main() {
       await tester.tap(find.text('完成'));
       await _pumpWorkspace(tester);
       expect(canvas().localAnalysis!.derivative, closeTo(-0.75, 1e-7));
+      expect(find.textContaining('|F|'), findsOneWidget);
+      await tester.tap(find.byTooltip('视图设置'));
+      await _pumpWorkspace(tester);
+      await tester.ensureVisible(find.text('复合区域'));
+      await tester.tap(find.text('复合区域'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('绘制'));
+      await _pumpWorkspace(tester);
+      final height = tester.getSize(find.byType(MathCanvas)).height;
+      await tester.binding.setSurfaceSize(Size(320, 640 - height + 190));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('收起局部分析'));
+      await _pumpWorkspace(tester);
+      expect(find.textContaining('网格近似').hitTestable(), findsOneWidget);
+      expect(canvas().localAnalysis!.derivative, closeTo(-0.75, 1e-7));
+      await tester.tap(find.byTooltip('展开局部分析'));
+      await _pumpWorkspace(tester);
       expect(find.textContaining('|F|'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

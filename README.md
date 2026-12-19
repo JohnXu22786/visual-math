@@ -91,6 +91,22 @@ MathCanvas(
 )
 ```
 
+In the 2D workspace, enter `r(t)=(a*cos(t),a*sin(t))` for a circle,
+`(t-sin(t),1-cos(t))` for a cycloid or `(t*cos(t),t*sin(t))` for a spiral.
+The formula's domain editor sets the finite **t** interval. Blank bounds
+default to 0 and 2π. Tap a bracket to include or exclude the endpoint.
+Shared sliders can change coordinates and bounds. Arrows follow increasing
+t. Tap near a sample to inspect it, or open characteristic point settings
+to browse samples in order.
+
+The canvas refines line segments toward a half-pixel interpolation error
+per coordinate at interior probes. It drops invalid or unresolved edges.
+Finite sampling can miss discontinuities, self-intersections and small
+branches. The target is a local estimate, with no global guarantee.
+For `MathExpressionType.parametric`, use `samplePointSegments` with `xMin`
+and `xMax` as t bounds. Samples carry `t`, `x` and `y`. The scalar evaluator
+returns NaN for coordinate pairs.
+
 The canvases do not include an editor, formula list, or workspace navigation.
 Use `MathDrawingPage` for the complete workspace. For a focused 3D canvas:
 
