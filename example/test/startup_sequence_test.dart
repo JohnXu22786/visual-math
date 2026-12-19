@@ -53,6 +53,44 @@ void main() {
     expect(find.text('1/2'), findsOneWidget);
   });
 
+  for (final total in [0, 2]) {
+    testWidgets('startup stays at 100% after checking $total drawings', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        VisualMathExampleApp(
+          startupAudit: (onProgress) async {
+            onProgress(
+              MathDrawingStoreAuditProgress(
+                completedDocuments: total,
+                totalDocuments: total,
+              ),
+            );
+            return const MathDrawingStoreAudit(documents: [], findings: []);
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('准备完成'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        1.0,
+      );
+      expect(
+        find.text('$total/$total'),
+        total == 0 ? findsNothing : findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1500));
+    });
+  }
+
   testWidgets('saved English preference changes startup labels', (
     tester,
   ) async {
