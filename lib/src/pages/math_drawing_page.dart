@@ -3138,6 +3138,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
         includeUpper: formula.includeDomainMax,
         mathematical: _mathMode,
         showWebView: widget.initialShowWebView,
+        onClipboard: (editor, action, isTargetActive) async {
+          try {
+            await editor.clipboard(
+              action,
+              isTargetActive: isTargetActive,
+              clipboardReader: widget.options.clipboardReader,
+              clipboardWriter: widget.options.clipboardWriter,
+            );
+          } catch (error) {
+            _showClipboardError(error);
+          }
+        },
         labelResolver: widget.options.presentation.labels.resolve,
       ),
     );
@@ -3804,6 +3816,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
       ? _fallbackEditorAvailable
       : editor.ready && !editor.inputPausedForOpen;
 
+  void _showClipboardError(Object error) {
+    if (!mounted) return;
+    final labels = widget.options.presentation.labels;
+    final localizedDetail = labels.resolve('$error');
+    final detail =
+        labels.fallbackToEnglish &&
+            RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
+        ? 'Clipboard details unavailable.'
+        : localizedDetail;
+    final message = labels
+        .resolve('剪贴板操作失败：{error}')
+        .replaceAll('{error}', detail);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: widget.options.presentation.buildError(context, message),
+      ),
+    );
+  }
+
   Future<void> _sendEditorCommand(String kind, String value) async {
     final formula = _activeFormula;
     final editor =
@@ -3851,22 +3882,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             }
           }
         } catch (error) {
-          if (!mounted) return;
-          final labels = widget.options.presentation.labels;
-          final localizedDetail = labels.resolve('$error');
-          final detail =
-              labels.fallbackToEnglish &&
-                  RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
-              ? 'Clipboard details unavailable.'
-              : localizedDetail;
-          final message = labels
-              .resolve('剪贴板操作失败：{error}')
-              .replaceAll('{error}', detail);
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(
-              content: widget.options.presentation.buildError(context, message),
-            ),
-          );
+          _showClipboardError(error);
         }
       } else {
         await editor?.command(kind, value);
@@ -5216,6 +5232,13 @@ class _DomainEditorDialog extends StatefulWidget {
   final bool showWebView;
   final String Function(String sourceText) labelResolver;
 
+  final Future<void> Function(
+    MathFormulaFieldState editor,
+    String action,
+    bool Function() isTargetActive,
+  )
+  onClipboard;
+
   const _DomainEditorDialog({
     required this.title,
     required this.lowerExpression,
@@ -5224,6 +5247,7 @@ class _DomainEditorDialog extends StatefulWidget {
     required this.includeUpper,
     required this.mathematical,
     required this.showWebView,
+    required this.onClipboard,
     required this.labelResolver,
   });
 
@@ -5501,7 +5525,20 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                           final editor = (_editingLower
                               ? _lowerEditorKey.currentState
                               : _upperEditorKey.currentState);
-                          await editor?.command(kind, value);
+                          if (editor == null) return;
+                          if (kind == 'clipboard') {
+                            final lower = _editingLower;
+                            await widget.onClipboard(
+                              editor,
+                              value,
+                              () =>
+                                  mounted &&
+                                  _keyboardVisible &&
+                                  _editingLower == lower,
+                            );
+                          } else {
+                            await editor.command(kind, value);
+                          }
                         },
                         onDismiss: () =>
                             setState(() => _keyboardVisible = false),

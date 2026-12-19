@@ -1379,6 +1379,52 @@ void main() {
       expect(find.byIcon(Icons.delete_outline), findsOneWidget);
     });
 
+    testWidgets('domain keyboard pastes, copies and cuts the active endpoint', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final writes = <String>[];
+      await tester.pumpWidget(
+        _buildTestApp(
+          initialExpression: 'x',
+          options: MathWorkspaceOptions(
+            clipboardReader: () async => '42',
+            clipboardWriter: (text) async => writes.add(text),
+          ),
+        ),
+      );
+      await _chooseFormulaAction(tester, 0, '设置定义域');
+      await tester.tap(find.text('数学键盘输入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开端点数学键盘'));
+      await tester.pumpAndSettle();
+
+      Future<void> choose(String action) async {
+        await tester.tap(find.byTooltip('全选、复制、剪切与粘贴'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(action));
+        await tester.pumpAndSettle();
+      }
+
+      final endpoints = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(MathFormulaField),
+      );
+      final lower = tester.widget<MathFormulaField>(endpoints.first).controller;
+      await choose('粘贴公式');
+      expect(lower.text, '42');
+      await choose('全选');
+      await choose('复制 LaTeX');
+      expect(writes, ['42']);
+      expect(lower.text, '42');
+      await choose('剪切');
+      expect(writes, ['42', '42']);
+      expect(lower.text, isEmpty);
+    });
+
     testWidgets('delete menu confirms and deleting the last row resets it', (
       tester,
     ) async {
