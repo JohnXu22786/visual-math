@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,7 @@ import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 
 class _MemoryDrawingStorage extends MathDrawingStorage {
+  final allowDelete = Completer<void>();
   final drawings = <String, MathDrawingDocument>{};
 
   @override
@@ -26,7 +29,10 @@ class _MemoryDrawingStorage extends MathDrawingStorage {
   }
 
   @override
-  Future<void> delete(String name) async => drawings.remove(name);
+  Future<void> delete(String name) async {
+    await allowDelete.future;
+    drawings.remove(name);
+  }
 }
 
 MathDrawingDocument _document() => MathDrawingDocument(
@@ -106,8 +112,29 @@ void main() {
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete everything'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    final files = find.byIcon(Icons.folder_outlined);
+    await tester.tapAt(tester.getCenter(files));
+    await tester.pump();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('正在清除应用数据…'), findsOneWidget);
+
+    storage.allowDelete.complete();
     await tester.pumpAndSettle();
 
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.text('文件'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      1,
+    );
     expect(storage.drawings, isEmpty);
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getString('visual_math_app_language'), 'zh');
