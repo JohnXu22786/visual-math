@@ -302,6 +302,7 @@ class _SolidSourceDependency {
 
 enum _ViewAction {
   implicitSurface,
+  surfaceIntersection,
   fit,
   zoomIn,
   zoomOut,
@@ -7805,12 +7806,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   // Build
   // ==================================================================
 
-  Future<void> _showImplicitSurface() async {
+  Future<void> _showImplicitSurface({bool intersection = false}) async {
     final surface = await showDialog<Object3D>(
       context: context,
       builder: (context) => _dialog(
         context,
-        ImplicitSurfaceDialog(label: _label, errorBuilder: widget.errorBuilder),
+        ImplicitSurfaceDialog(
+          label: _label,
+          errorBuilder: widget.errorBuilder,
+          intersection: intersection,
+        ),
       ),
     );
     if (mounted && surface != null) _appendCreatedObject(surface);
@@ -7818,6 +7823,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _handleViewAction(_ViewAction action) {
     switch (action) {
+      case _ViewAction.surfaceIntersection:
+        _showImplicitSurface(intersection: true);
       case _ViewAction.implicitSurface:
         _showImplicitSurface();
       case _ViewAction.fit:
@@ -7900,6 +7907,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     PopupMenuItem(
       value: _ViewAction.implicitSurface,
       child: Text(_label('隐式曲面')),
+    ),
+    PopupMenuItem(
+      value: _ViewAction.surfaceIntersection,
+      child: Text(_label('截面与交线')),
     ),
     _menuToggle(
       value: _ViewAction.toggleAxes,
