@@ -4,11 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const errorLabels = {syntax: 'Syntax: ', plot: 'Plot: ', unknown: 'Unknown: '};
+
 test('JSXGraph bounds drive coordinates and round-trip viewport changes', () => {
   const source = fs.readFileSync(process.env.WEBVIEW_SOURCE || path.join(__dirname,
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('x'))
     .replaceAll('$encodedInitialParameters', '{}');
   const messages = [];
@@ -48,6 +51,7 @@ test('trailing viewport report sends the latest bounds after throttling', () => 
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('x'))
     .replaceAll('$encodedInitialParameters', '{}');
   const messages = [];
@@ -107,9 +111,10 @@ test('clearing an invalid expression hides its error', () => {
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify(''))
     .replaceAll('$encodedInitialParameters', '{}');
-  const error = {style: {display: 'none'}, textContent: ''};
+  const error = {dataset: {}, style: {display: 'none'}, textContent: ''};
   const board = {on: () => {}, removeObject: () => {}, create: () => ({})};
   const context = {
     JXG: {JSXGraph: {initBoard: () => board}},
@@ -122,7 +127,12 @@ test('clearing an invalid expression hides its error', () => {
   vm.runInNewContext(script, context);
   context.window.setExpression('x +', null);
   assert.equal(error.style.display, 'block');
+  assert.match(error.textContent, /^Syntax: /);
+  const detail = error.textContent.slice(errorLabels.syntax.length);
+  context.window.setErrorLabels({...errorLabels, syntax: '语法错误: '});
+  assert.equal(error.textContent, '语法错误: ' + detail);
   context.window.setExpression('', null);
+  context.window.setErrorLabels(errorLabels);
   assert.equal(error.style.display, 'none');
 });
 
@@ -131,6 +141,7 @@ test('coordinate sampling terminates for narrow and normal bounds', () => {
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('x'))
     .replaceAll('$encodedInitialParameters', '{}');
   const messages = [];
@@ -165,6 +176,7 @@ test('parameter updates do not restore a cleared expression', () => {
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify(''))
     .replaceAll('$encodedInitialParameters', '{}');
   let activeCurve = null;
@@ -197,6 +209,7 @@ test('leading newlines evaluate in plots and coordinate samples', () => {
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('\nx + 1'))
     .replaceAll('$encodedInitialParameters', '{}');
   let evaluate, timer;
@@ -223,6 +236,7 @@ test('partial parameter updates retain the current expression scope', () => {
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('a*x+b'))
     .replaceAll('$encodedInitialParameters', JSON.stringify({a: 2, b: 3}));
   let evaluate;
@@ -251,6 +265,7 @@ test('special parameter names evaluate and updates match sampled coordinates', (
     '../../lib/src/widgets/math_canvas_webview.dart'), 'utf8');
   const script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
     .replaceAll('$boardId', 'board')
+    .replaceAll('${_errorLabels(isEnglish)}', JSON.stringify(errorLabels))
     .replaceAll('$encodedExpression', JSON.stringify('x + __vmParams["default"]'))
     .replaceAll('$encodedInitialParameters', JSON.stringify({default: 2, __vmParams: 7}));
   let evaluate;
