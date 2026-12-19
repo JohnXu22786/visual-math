@@ -12,6 +12,7 @@ import '../models/math_expression_parser.dart'
 import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
+import 'curve_intersection_dialog.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
 
@@ -2550,6 +2551,21 @@ class MathCanvasState extends State<MathCanvas> {
       case 'localAnalysis':
         widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
         return;
+      case 'intersections':
+        final curves = _formulaEntries
+            .where((f) => f.isValid && f.visible)
+            .toList();
+        if (curves.length < 2) return;
+        final (left, bottom, right, top) = viewport;
+        await showDialog<void>(
+          context: context,
+          builder: (_) => CurveIntersectionDialog(
+            formulas: curves,
+            bounds: Rect.fromLTRB(left, bottom, right, top),
+            label: _label,
+          ),
+        );
+        return;
       case 'area':
         widget.onDefiniteIntegralRequest?.call();
         return;
@@ -3538,6 +3554,19 @@ class MathCanvasState extends State<MathCanvas> {
                             title: Text(_label('特征点显示')),
                           ),
                         ),
+                        if (_formulaEntries
+                                .where((f) => f.isValid && f.visible)
+                                .length >=
+                            2)
+                          PopupMenuItem(
+                            value: 'intersections',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.close, size: 20),
+                              title: Text(_label('曲线交点')),
+                            ),
+                          ),
                         if (widget.onDefiniteIntegralRequest != null) ...[
                           const PopupMenuDivider(),
                           PopupMenuItem(
