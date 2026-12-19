@@ -1362,6 +1362,21 @@ void main() {
       expect(find.byType(TextField), findsNWidgets(2));
     });
 
+    testWidgets('formula menu hides domain settings after switching to 3D', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_buildTestApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      expect(find.text('隐藏公式'), findsOneWidget);
+      expect(find.text('设置定义域'), findsNothing);
+      expect(find.text('删除公式'), findsOneWidget);
+    });
+
     testWidgets('formula menu keeps row controls and adds delete at bottom', (
       tester,
     ) async {
