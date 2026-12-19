@@ -13,6 +13,7 @@ import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'curve_intersection_dialog.dart';
+import 'inequality_overlay.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
 
@@ -168,6 +169,32 @@ class MathCanvasState extends State<MathCanvas> {
   bool _gestureViewportPending = false;
   double? _lastScale;
   bool _isReady = false;
+  InequalityChoice? _inequality;
+  Map<String, FormulaEntry> get _inequalityFormulas {
+    final rows = <String, FormulaEntry>{};
+    final occurrences = <String, int>{};
+    for (final formula in _formulaEntries) {
+      final identity = _formulaSettingsKey(formula);
+      final key =
+          '${formula.id.length}:${formula.id}:${identity.length}:$identity:${formula.rawExpression}';
+      final index = occurrences.update(key, (n) => n + 1, ifAbsent: () => 0);
+      if (formula.visible &&
+          formula.parsed?.type == MathExpressionType.explicit) {
+        rows['$index:$key'] = formula;
+      }
+    }
+    return rows;
+  }
+
+  InequalityChoice? _visibleInequality(Map<String, FormulaEntry> formulas) {
+    final choice = _inequality;
+    return choice != null &&
+            formulas.containsKey(choice.f) &&
+            (choice.g == null || formulas.containsKey(choice.g))
+        ? choice
+        : null;
+  }
+
   bool _showZeros = false;
   bool _showExtrema = false;
 
@@ -1959,9 +1986,10 @@ class MathCanvasState extends State<MathCanvas> {
   // ==================================================================
 
   /// Flatten all formula polylines into a list for the painter.
-  List<List<Map<String, double>>> _buildCurvesList() {
+  List<List<Map<String, double>>> _buildCurvesList(FormulaEntry? boundary) {
     final result = <List<Map<String, double>>>[];
     for (final fc in _formulaCurves) {
+      if (identical(fc.formula, boundary)) continue;
       for (final poly in fc.polylines) {
         if (poly.length >= 2) result.add(poly);
       }
@@ -1970,9 +1998,10 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   /// Build a parallel list of colors matching [_buildCurvesList].
-  List<Color> _buildColorsList() {
+  List<Color> _buildColorsList(FormulaEntry? boundary) {
     final result = <Color>[];
     for (final fc in _formulaCurves) {
+      if (identical(fc.formula, boundary)) continue;
       for (final poly in fc.polylines) {
         if (poly.length >= 2) result.add(fc.formula.color);
       }
@@ -2547,6 +2576,18 @@ class MathCanvasState extends State<MathCanvas> {
       case 'extrema':
         setState(() => _showExtrema = !_showExtrema);
         widget.onDisplaySettingsChanged?.call();
+        return;
+      case 'inequality':
+        final formulas = _inequalityFormulas;
+        if (formulas.isEmpty) return;
+        final choice = await chooseInequality(
+          context,
+          formulas,
+          _visibleInequality(formulas),
+          _label,
+        );
+        if (mounted && choice != null)
+          setState(() => _inequality = choice.relation.isEmpty ? null : choice);
         return;
       case 'localAnalysis':
         widget.onLocalAnalysisChanged?.call(!widget.showLocalAnalysis);
@@ -3444,6 +3485,9 @@ class MathCanvasState extends State<MathCanvas> {
           });
         }
 
+        final formulas = _inequalityFormulas;
+        final choice = _visibleInequality(formulas);
+        final boundary = choice?.plane == true ? formulas[choice!.f] : null;
         final supportedDevices =
             widget.allowTouchGestures && widget.allowMouseGestures
             ? null
@@ -3477,8 +3521,8 @@ class MathCanvasState extends State<MathCanvas> {
                       yMin: _yMin,
                       xMax: _xMax,
                       yMax: _yMax,
-                      curves: _buildCurvesList(),
-                      curveColors: _buildColorsList(),
+                      curves: _buildCurvesList(boundary),
+                      curveColors: _buildColorsList(boundary),
                       showAxes: _showAxes,
                       showGrid: _showGrid,
                       characteristicPoints: _buildCharacteristicPoints(),
@@ -3492,6 +3536,15 @@ class MathCanvasState extends State<MathCanvas> {
                     size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
+                if (choice != null)
+                  Positioned.fill(
+                    child: InequalityOverlay(
+                      choice: choice,
+                      formulas: formulas,
+                      bounds: visibleBounds,
+                      label: _label,
+                    ),
+                  ),
                 Positioned(
                   right: 8,
                   top: 8,
@@ -3538,6 +3591,13 @@ class MathCanvasState extends State<MathCanvas> {
                           label: _label('极值点'),
                           selected: _showExtrema,
                         ),
+                        if (formulas.isNotEmpty)
+                          _viewToggle(
+                            value: 'inequality',
+                            icon: Icons.compare,
+                            label: _label('不等式区域'),
+                            selected: choice != null,
+                          ),
                         if (widget.onLocalAnalysisChanged != null)
                           _viewToggle(
                             value: 'localAnalysis',

@@ -1606,11 +1606,17 @@ class _RootEvidenceParser {
     }
     // A lost term can hide a denominator zero even inside a constant.
     if (arithmeticOnly && (operation == '+' || operation == '-')) {
-      bool absorbed(double x, double y, double result) =>
-          x != 0 && y != 0 && (result == x || result == y);
+      bool lostPrecision(double x, double y, double result) {
+        // FastTwoSum residual relative to the smaller term. Losing half
+        // its significant digits can distort later cancellation.
+        final (large, small) = x.abs() >= y.abs() ? (x, y) : (y, x);
+        final residual = small - (result - large);
+        return residual.abs() > small.abs() * 1e-8;
+      }
+
       if (lower == upper && (a != b || c != d) ||
-          absorbed(a, operation == '+' ? c : -d, lower) ||
-          absorbed(b, operation == '+' ? d : -c, upper)) {
+          lostPrecision(a, operation == '+' ? c : -d, lower) ||
+          lostPrecision(b, operation == '+' ? d : -c, upper)) {
         samplingRisk = true;
       }
     }

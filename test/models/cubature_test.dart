@@ -61,6 +61,11 @@ void main() {
     expect([
       pole.status,
       fold.status,
+      calculateMultipleIntegral(
+        '1/((1e16+3)-1e16-2-x)',
+        x: unit,
+        y: unit,
+      ).status,
       estimateSurfaceArea('u^3', 'v', '0.001*u^2', u: centered, v: unit).status,
       for (final crease in ['0.5*((u-0.5)^2)^0.5', '0.5*pow((u-0.5)^2,0.5)'])
         estimateSurfaceArea('u', 'v', crease, u: unit, v: unit).status,

@@ -92,14 +92,32 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
   final includeEnd = entry.domainEndExpression?.trim().isNotEmpty == true
       ? entry.includeDomainEnd
       : entry.includeDomainMax;
+  return scanRoots(
+    expression.evaluator,
+    start,
+    end,
+    includeStart: start != entry.domainMin || includeStart,
+    includeEnd: end != entry.domainMax || includeEnd,
+  );
+}
+
+/// Shared refinement for explicit functions and pairwise differences.
+RootSearchResult scanRoots(
+  double Function(double) evaluate,
+  double start,
+  double end, {
+  required bool includeStart,
+  required bool includeEnd,
+  int steps = 512,
+  bool requireZeroAtTangency = false,
+}) {
   var skippedInvalid = false;
   _Sample? sample(double x) {
-    if ((x == entry.domainMin && !includeStart) ||
-        (x == entry.domainMax && !includeEnd)) {
+    if ((x == start && !includeStart) || (x == end && !includeEnd)) {
       return null;
     }
     try {
-      final y = expression.evaluator(x);
+      final y = evaluate(x);
       if (y.isFinite) return (x: x, y: y);
     } catch (_) {
       // A throwing evaluator breaks the bracket just like a non-finite value.
@@ -112,6 +130,22 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
   // sin(pi), for example, need not evaluate to exactly zero. Require
   // one-sided evidence on the included endpoint, never just a tiny value.
   void checkEndpoint(_Sample edge, _Sample neighbor) {
+    // The outer cells have no third sample to bracket a local minimum.
+    if (requireZeroAtTangency && edge.y.abs() <= neighbor.y.abs()) {
+      final count = candidates.length;
+      final candidate = _refine(
+        edge.x < neighbor.x ? edge : neighbor,
+        edge.x < neighbor.x ? neighbor : edge,
+        sample,
+        center: edge,
+        crossings: candidates,
+      );
+      if (candidates.length != count ||
+          candidate.x != edge.x && candidate.residual <= edge.y.abs() * 0.01) {
+        candidates.add(candidate);
+        return;
+      }
+    }
     if (edge.y.abs() <= math.min(1e-14, neighbor.y.abs() * 1e-8)) {
       candidates.add(
         RootCandidate._(
@@ -128,17 +162,35 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
   var anyFinite = false;
   _Sample? previous;
   _Sample? before;
-  const steps = 512;
   for (var i = 0; i <= steps; i++) {
     final x = i == 0
         ? start
         : i == steps
         ? end
+        : (end - start).isFinite
+        ? start + (end - start) * (i / steps)
         : _between(start, end, i / steps);
     if (previous?.x == x) continue;
     final current = sample(x);
     if (current != null) {
       anyFinite = true;
+      // A sampled zero may share a cell with a second crossing.
+      if (requireZeroAtTangency &&
+          previous != null &&
+          (previous.y == 0) != (current.y == 0)) {
+        final edge = previous.y == 0 ? previous : current;
+        final other = previous.y == 0 ? current : previous;
+        final near = sample(edge.x + (other.x - edge.x) * 1e-8);
+        if (near != null && near.y.sign * other.y.sign < 0) {
+          candidates.add(
+            _refine(
+              edge == previous ? near : previous,
+              edge == previous ? current : near,
+              sample,
+            ),
+          );
+        }
+      }
       if (current.y == 0) {
         // Coalesce flat zero runs, but keep adjacent isolated roots.
         if (previous == null ||
@@ -168,11 +220,19 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
             before.y.sign == current.y.sign &&
             previous.y.abs() < before.y.abs() &&
             previous.y.abs() <= current.y.abs()) {
-          final result = _refine(before, current, sample, center: previous);
+          final count = candidates.length;
+          final result = _refine(
+            before,
+            current,
+            sample,
+            center: previous,
+            crossings: requireZeroAtTangency ? candidates : null,
+          );
           // Most local minima of |f| have no evidence of a root.
-          if (result.residual <= 1e-9 &&
-              result.residual <=
-                  math.max(before.y.abs(), current.y.abs()) * 0.01) {
+          if (candidates.length != count ||
+              (requireZeroAtTangency || result.residual <= 1e-9) &&
+                  result.residual <=
+                      math.max(before.y.abs(), current.y.abs()) * 0.01) {
             candidates.add(result);
           }
         }
@@ -235,6 +295,7 @@ RootCandidate _refine(
   _Sample right,
   _Sample? Function(double) sample, {
   _Sample? center,
+  List<RootCandidate>? crossings,
 }) {
   final lower = left.x;
   final upper = right.x;
@@ -244,11 +305,28 @@ RootCandidate _refine(
       RootCandidate._(lower, upper, best.x, best.y.abs(), stop);
 
   for (var iteration = 0; iteration < 96; iteration++) {
-    if (best.y == 0) return finish(RootStop.sampledZero);
+    if (best.y == 0) {
+      // A same-sign minimum search can land exactly on one of a pair.
+      if (crossings != null) {
+        for (final edge in [left, right]) {
+          final near = sample(best.x + (edge.x - best.x) * 1e-8);
+          if (near == null || near.y.sign * edge.y.sign >= 0) continue;
+          final hit = finish(RootStop.sampledZero);
+          if (edge.x < best.x) {
+            crossings.add(_refine(left, near, sample));
+            return hit;
+          }
+          crossings.add(hit);
+          return _refine(near, right, sample);
+        }
+      }
+      return finish(RootStop.sampledZero);
+    }
     final width = right.x - left.x;
     // A narrow interval alone can also indicate a pole or jump. Require
     // absolute accuracy and substantial improvement over the sampled scale.
-    if (width <= 1e-12 * math.max(1, best.x.abs()) &&
+    if (crossings == null &&
+        width <= 1e-12 * math.max(1, best.x.abs()) &&
         best.y.abs() <= math.min(1e-9, scale * 1e-6) &&
         (center != null ||
             math.max(left.y.abs(), right.y.abs()) <= scale * 1e-6)) {
@@ -274,6 +352,18 @@ RootCandidate _refine(
       final a = sample(_between(left.x, best.x, 0.5));
       final b = sample(_between(best.x, right.x, 0.5));
       if (a == null || b == null) return finish(RootStop.invalidValue);
+      // An apparent tangency can enclose two crossings. Retain both
+      // brackets as soon as either probe reaches the opposite sign.
+      if (crossings != null) {
+        for (final probe in [a, b]) {
+          if (probe.y.sign * best.y.sign < 0) {
+            crossings.add(
+              _refine(best.x < probe.x ? best : left, probe, sample),
+            );
+            return _refine(probe, best.x > probe.x ? best : right, sample);
+          }
+        }
+      }
       if (a.y.abs() < best.y.abs() && a.y.abs() <= b.y.abs()) {
         right = best;
         best = a;
