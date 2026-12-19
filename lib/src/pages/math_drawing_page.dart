@@ -4028,17 +4028,38 @@ class MathDrawingPageState extends State<MathDrawingPage>
           const SizedBox(width: 4),
 
           // ---- Color indicator (tappable) ----
-          GestureDetector(
-            onTap: () => _showColorPicker(index),
-            child: Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: f.color,
-                shape: BoxShape.circle,
-                border: hasChanged
-                    ? Border.all(color: cs.primary, width: 2)
-                    : null,
+          Semantics(
+            button: true,
+            label: widget.options.presentation.labels.withIndex(
+              widget.options.presentation.labels.formulaColorLabel,
+              index + 1,
+            ),
+            value: f.visible
+                ? null
+                : widget.options.presentation.labels.resolve('公式已隐藏'),
+            child: GestureDetector(
+              onTap: () => _showColorPicker(index),
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: f.color,
+                  shape: BoxShape.circle,
+                  border: hasChanged
+                      ? Border.all(color: cs.primary, width: 2)
+                      : null,
+                ),
+                child: f.visible
+                    ? null
+                    : Center(
+                        child: Icon(
+                          Icons.visibility_off,
+                          size: 16,
+                          color: f.color.computeLuminance() > 0.18
+                              ? Colors.black
+                              : Colors.white,
+                        ),
+                      ),
               ),
             ),
           ),

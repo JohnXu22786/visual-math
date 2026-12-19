@@ -1443,11 +1443,15 @@ void main() {
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
 
-      // Tap eye to toggle
+      expect(find.byIcon(Icons.visibility_off), findsNothing);
       await _chooseFormulaAction(tester, 0, '隐藏公式');
+      expect(find.byIcon(Icons.visibility_off), findsOneWidget);
       await tester.tap(find.byTooltip('公式操作').first);
       await tester.pumpAndSettle();
       expect(find.text('显示公式'), findsOneWidget);
+      await tester.tap(find.text('显示公式'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.visibility_off), findsNothing);
     });
 
     testWidgets(
