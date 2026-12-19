@@ -614,6 +614,51 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('changing either integral function clears its domain error', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(_buildTestApp(controller: controller));
+      await tester.pumpAndSettle();
+      controller.setFormulas(const [
+        FormulaEntry(
+          rawExpression: 'x',
+          domainMin: 2,
+          domainMinExpression: '2',
+        ),
+        FormulaEntry(rawExpression: 'x^2'),
+      ]);
+      await controller.plot();
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('绘图工具'));
+      await tap(find.text('定积分与面积'));
+      await tap(find.byType(DropdownButtonFormField<DefiniteIntegralKind>));
+      await tap(find.text('两曲线之间的面积').last);
+
+      final pickers = find.byType(DropdownButtonFormField<int>);
+      final error = find.text('积分区间超出函数 x 的定义域。');
+      await tap(find.text('计算'));
+      expect(error, findsOneWidget);
+      await tap(pickers.first);
+      await tap(find.text('x^2').last);
+      expect(error, findsNothing);
+
+      await tap(pickers.last);
+      await tap(find.text('x').last);
+      await tap(find.text('计算'));
+      expect(error, findsOneWidget);
+      await tap(pickers.last);
+      await tap(find.text('x^2').last);
+      expect(error, findsNothing);
+    });
+
     testWidgets('formula action menu resolves labels in English', (
       tester,
     ) async {
