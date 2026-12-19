@@ -766,11 +766,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     'a': MathParameter(value: 1, min: -3, max: 3, step: .1),
     'b': MathParameter(value: 0, min: -5, max: 5, step: .1),
   };
+  late Map<String, MathParameter> _committedParameters;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _committedParameters = _parameters;
     WidgetsBinding.instance.addPostFrameCallback((_) => _plot());
   }
 
@@ -780,12 +782,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     super.dispose();
   }
 
-  Future<void> _plot() async {
+  Future<void> _plot({bool commit = false}) async {
+    final available = {..._committedParameters, ..._parameters};
     final source = _formulaController.text.trim();
     final parsed = MathExpression.fromInput(
       source,
       parameterValues: {
-        for (final entry in _parameters.entries) entry.key: entry.value.value,
+        for (final entry in available.entries) entry.key: entry.value.value,
       },
     );
     if (!parsed.isValid) {
@@ -803,11 +806,14 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     }
     final names = parsed.parameters.where((name) => name != 'x' && name != 'y');
     setState(() {
-      _committedFormula = source;
       _error = null;
       _parameters = {
-        for (final name in names) name: _parameters[name] ?? MathParameter(),
+        for (final name in names) name: available[name] ?? MathParameter(),
       };
+      if (commit) {
+        _committedFormula = source;
+        _committedParameters = _parameters;
+      }
     });
     await _canvasKey.currentState?.setFormulas([
       FormulaEntry(
@@ -828,11 +834,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
 
   void _changeParameter(String name, MathParameter parameter) {
     setState(() => _parameters = {..._parameters, name: parameter});
-    _plot();
+    _plot(commit: _formulaController.text.trim() == _committedFormula);
   }
 
   void _cancelFormulaEdit() {
     _formulaController.text = _committedFormula;
+    _parameters = _committedParameters;
+    _plot();
   }
 
   @override
@@ -857,7 +865,7 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
                     onModeChanged: (_) {},
                     onActivate: () {},
                     onChanged: _plot,
-                    onSubmitted: _plot,
+                    onSubmitted: () => _plot(commit: true),
                   ),
                 ),
                 if (_error case final error?)
@@ -895,7 +903,7 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
             onCommand: _command,
             onDismiss: () {},
             onCancel: _cancelFormulaEdit,
-            onPlot: _plot,
+            onPlot: () => _plot(commit: true),
             persistenceEnabled: false,
           ),
         ),
