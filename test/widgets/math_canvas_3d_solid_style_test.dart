@@ -16,14 +16,17 @@ const _solid = Object3D.polyhedron(
   color: 0xFF2196F3,
 );
 
-Future<MathCanvas3DState> _setupCanvas(WidgetTester tester) async {
+Future<MathCanvas3DState> _setupCanvas(
+  WidgetTester tester, {
+  Size size = const Size(400, 400),
+}) async {
   final key = GlobalKey<MathCanvas3DState>();
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: SizedBox(
-          width: 400,
-          height: 400,
+          width: size.width,
+          height: size.height,
           child: MathCanvas3D(key: key, currentTool: ConstructionTool.move),
         ),
       ),
@@ -34,8 +37,8 @@ Future<MathCanvas3DState> _setupCanvas(WidgetTester tester) async {
   await tester.pump();
   final state = key.currentState!;
   final projection = Projection3D.parallel(
-    width: 400,
-    height: 400,
+    width: size.width,
+    height: size.height,
     scale: state.camera.distance * 0.6,
   );
   final faceCenter = worldToScreen(Point3D.origin, state.camera, projection);
@@ -101,6 +104,30 @@ class _RecordingCanvas extends Fake implements ui.Canvas {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('solid edits stay reachable on a short narrow canvas', (
+    tester,
+  ) async {
+    final state = await _setupCanvas(tester, size: const Size(220, 104));
+    final delete = find.byKey(const ValueKey('solid-delete'));
+    expect(delete.hitTestable(), findsOneWidget);
+    final width = find.byKey(const ValueKey('solid-edge-width'));
+    await tester.ensureVisible(width);
+    await tester.pumpAndSettle();
+    expect(width.hitTestable(), findsOneWidget);
+    expect(tester.getRect(width).right, lessThanOrEqualTo(220 - 60));
+    final edges = find.byKey(const ValueKey('solid-show-edges'));
+    await tester.ensureVisible(edges);
+    await tester.pumpAndSettle();
+    await tester.tap(edges);
+    await tester.pump();
+    expect(state.objects.single.showEdges, isNot(_solid.showEdges));
+    await tester.ensureVisible(delete);
+    await tester.pumpAndSettle();
+    await tester.tap(delete);
+    await tester.pump();
+    expect(state.objects, isEmpty);
+  });
 
   testWidgets('selecting a solid exposes editing and delete controls', (
     tester,
