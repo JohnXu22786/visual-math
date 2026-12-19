@@ -28,6 +28,7 @@ import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
 import '../widgets/root_search_dialog.dart';
+import '../widgets/curve_geometry_dialog.dart';
 import 'math_workspace_options.dart';
 
 /// A complete math workspace with formula editing, graphing, and 3D geometry.
@@ -4171,6 +4172,26 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   _toggleVisibility(index);
                 case 'domain':
                   _editDomain(f, index);
+                case 'geometry':
+                  final curve = MathExpression.fromInput(
+                    f.controller.text,
+                    parameterValues: {
+                      for (final p in _parameters.entries) p.key: p.value.value,
+                    },
+                  );
+                  double bound(String input, double fallback) =>
+                      input.trim().isEmpty
+                      ? fallback
+                      : _resolveDomainEndpoint(input, curve) ?? double.nan;
+                  final dialog = CurveGeometryDialog(
+                    curve: curve,
+                    start: bound(f.domainStartExpression, 0),
+                    end: bound(f.domainEndExpression, 2 * dart_math.pi),
+                    includeStart: f.includeDomainStart,
+                    includeEnd: f.includeDomainEnd,
+                    resolve: widget.options.presentation.labels.resolve,
+                  );
+                  showDialog<void>(context: context, builder: (_) => dialog);
                 case 'math_keyboard':
                   _openMathKeyboard(f);
                 case 'source_mode':
@@ -4222,6 +4243,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
+              if (_currentView == ViewMode.mode2D &&
+                  MathExpression.fromInput(f.controller.text).type ==
+                      MathExpressionType.parametric)
+                PopupMenuItem(
+                  value: 'geometry',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.gesture),
+                    title: Text(
+                      widget.options.presentation.labels.resolve('参数曲线几何'),
+                    ),
+                  ),
+                ),
               PopupMenuItem(
                 value: 'domain',
                 child: ListTile(

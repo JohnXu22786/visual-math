@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'math_expression_parser.dart';
 import 'math_input_catalog.dart';
 
 part 'parametric_curve.dart';
+part 'curve_geometry.dart';
 
 /// The type of a math expression.
 enum MathExpressionType {
