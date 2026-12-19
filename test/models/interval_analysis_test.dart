@@ -35,6 +35,20 @@ void main() {
     final turn = scan('(x-0.121)^2+1');
     expect(turn.intervals.first.upper, closeTo(0.121, 1e-5));
     expect(turn.intervals.last.lower, turn.intervals.first.upper);
+    final fine = analyzeIntervals(
+      const FormulaEntry(rawExpression: '(x-1/8192)^2'),
+      0,
+      1,
+    );
+    expect(fine.intervals.first.upper, 1 / 8192);
+    expect(fine.intervals.first.slope, -1);
+    expect(scan('x^10').discontinuous, isFalse);
+    final shiftedCubic = analyzeIntervals(
+      const FormulaEntry(rawExpression: '(x-1)^3'),
+      -0.2,
+      4.6,
+    );
+    expect(shiftedCubic.inflections, [1]);
     final edge = scan('(x-1/1024)^2+1');
     expect(edge.discontinuous, isFalse);
     expect(edge.intervals.first.upper, closeTo(1 / 1024, 1e-6));
@@ -118,6 +132,31 @@ void main() {
       cancelled.intervals.any((i) => i.lower < 1 / 2048 && i.upper > 1 / 2048),
       isFalse,
     );
+    final missed = analyzeIntervals(
+      const FormulaEntry(rawExpression: '(x-1/8192)^2-1e-9'),
+      0,
+      1,
+    );
+    expect(missed.uncertain, isTrue);
+    expect(
+      missed.intervals.any(
+        (i) => i.lower < 1 / 8192 && i.upper > 1 / 8192 && i.sign == 1,
+      ),
+      isFalse,
+    );
+    final smallJump = analyzeIntervals(
+      const FormulaEntry(rawExpression: '2+x-3*floor(x)/16384'),
+      0,
+      2,
+    );
+    expect(smallJump.discontinuous, isTrue);
+    expect(smallJump.intervals.any((i) => i.lower < 1 && i.upper > 1), isFalse);
+    final tinyJump = analyzeIntervals(
+      const FormulaEntry(rawExpression: '2+x-floor(x)/16384'),
+      0,
+      2,
+    );
+    expect(tinyJump.intervals.any((i) => i.lower < 1 && i.upper > 1), isFalse);
     expect(scan('sqrt(x)').intervals.first.lower, 0);
   });
 

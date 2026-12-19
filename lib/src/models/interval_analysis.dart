@@ -108,13 +108,20 @@ IntervalAnalysis analyzeIntervals(
     for (final r in roots.candidates)
       if (r.converged) r.x,
   };
-  final cuts = {
-    start,
-    end,
-    ...zeros,
-    ...roots.invalidSamples,
-    for (var i = 1; i < count; i++) start + i * step,
-  }.toList()..sort();
+  final boundaries = {start, end, ...zeros, ...roots.invalidSamples};
+  for (var i = 1; i < count; i++) {
+    final x = start + i * step;
+    // Opposite bounds can round a removable hole to a finite neighbor.
+    // Preserve failed probes without adding nearly identical grid cuts.
+    if (start < 0 && end > 0) {
+      final weighted = start * (1 - i / count) + end * (i / count);
+      if (weighted != x && value(weighted) == null) boundaries.add(weighted);
+    }
+    final resolution = math.max(step * 1e-10, x.abs() * 2e-15);
+    if (zeros.any((z) => (z - x).abs() <= resolution)) continue;
+    boundaries.add(x);
+  }
+  final cuts = boundaries.toList()..sort();
   final intervals = <PropertyInterval>[];
   var discontinuous = roots.skippedInvalid;
   var uncertain = false;
@@ -156,8 +163,15 @@ IntervalAnalysis analyzeIntervals(
       uncertain = true;
       continue;
     }
+    double? sampledZero;
+    if (ys.where((y) => y == 0).length == 1) {
+      sampledZero = a + (ys.indexOf(0) + 1) * h;
+    }
     // A genuine jump retains most of its height under subdivision.
-    // Track the larger half of a suspect increment; smooth turns shrink.
+    // Subdivide both sides of a nonlinear increment. A jump against
+    // the overall trend may be hiding in the smaller half.
+    var signConflict = false;
+    var rises = false, falls = false;
     bool jump(
       double x,
       double y,
@@ -170,25 +184,44 @@ IntervalAnalysis analyzeIntervals(
       if (midX == x || midX == nextX) return false;
       final mid = value(midX);
       if (mid == null) return true;
+      if (mid == 0 && y != 0 && nextY != 0) sampledZero = midX;
+      if (mid != 0 && mid.sign != ys[3].sign) signConflict = true;
+      rises |= mid - y > tolerance || nextY - mid > tolerance;
+      falls |= y - mid > tolerance || mid - nextY > tolerance;
       final l = (mid - y).abs(), r = (nextY - mid).abs();
       final peakHalf = math.max(l, r);
       final magnitude = initial ?? math.max((nextY - y).abs(), peakHalf);
-      if (peakHalf <= magnitude / 8 + tolerance) return false;
-      if (depth >= 5) return true;
-      // If a rise and a fall cancel, either half could hide the jump.
-      final reversal = peakHalf > (nextY - y).abs();
-      return ((reversal || l >= r) &&
-              jump(x, y, midX, mid, depth + 1, magnitude)) ||
-          ((reversal || l < r) &&
-              jump(midX, mid, nextX, nextY, depth + 1, magnitude));
+      final mismatch = ((mid - y) - (nextY - mid)).abs();
+      if (mismatch <= tolerance * 2 + peakHalf * 0.05) return false;
+      if (depth >= 5)
+        return peakHalf > magnitude / 8 + tolerance &&
+            peakHalf > 0.8 * (nextY - y).abs();
+      return jump(x, y, midX, mid, depth + 1, magnitude) ||
+          jump(midX, mid, nextX, nextY, depth + 1, magnitude);
     }
 
     if ((left != null && jump(a, left, a + h, ys.first)) ||
-        (right != null && jump(b, right, b - h, ys.last)) ||
+        (right != null && jump(b - h, ys.last, b, right)) ||
         differences.asMap().keys.any(
           (j) => jump(a + (j + 1) * h, ys[j], a + (j + 2) * h, ys[j + 1]),
         )) {
       discontinuous = true;
+      uncertain = true;
+      continue;
+    }
+    final hit = sampledZero;
+    if (hit != null && hit > a && hit < b) {
+      if (refinements >= count) {
+        uncertain = true;
+        continue;
+      }
+      zeros.add(hit);
+      cuts.insert(i, hit);
+      refinements++;
+      i--;
+      continue;
+    }
+    if (signConflict) {
       uncertain = true;
       continue;
     }
@@ -231,6 +264,12 @@ IntervalAnalysis analyzeIntervals(
       cuts.insert(i, split);
       refinements++;
       i--;
+      continue;
+    }
+    // An unresolved reversal in any finer probe contradicts monotonicity
+    // even if the endpoints and coarser differences agree.
+    if (rises && falls) {
+      uncertain = true;
       continue;
     }
     int classify(List<double> samples, double tolerance, double wide) {
