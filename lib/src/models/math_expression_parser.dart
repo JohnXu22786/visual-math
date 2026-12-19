@@ -207,7 +207,8 @@ class MathExpressionParser {
     final a = args.first;
     final code = switch (name) {
       'ln' => 'Math.log($a)',
-      'log' when args.length == 2 => '(Math.log(${args[1]})/Math.log($a))',
+      'log' when args.length == 2 =>
+        '((b,v)=>Number.isFinite(b)&&b>0&&b!==1?Math.log(v)/Math.log(b):NaN)($a,${args[1]})',
       'min' => 'Math.min(${args.join(',')})',
       'max' => 'Math.max(${args.join(',')})',
       'gcd' =>
@@ -527,7 +528,9 @@ class MathExpressionParser {
   };
 
   static final Map<String, double Function(double, double)> _binaryFunctions = {
-    'log': (base, value) => math.log(value) / math.log(base),
+    'log': (base, value) => base.isFinite && base > 0 && base != 1
+        ? math.log(value) / math.log(base)
+        : double.nan,
     'nrt': (root, value) => root == 0
         ? double.nan
         : value < 0 && root.isFinite && root % 2 == 1
