@@ -529,6 +529,7 @@ void main() {
       await _pumpWorkspace(tester);
       MathCanvas canvas() => tester.widget<MathCanvas>(find.byType(MathCanvas));
       expect(canvas().localAnalysis!.derivative, isNull);
+      expect(find.text('数值求根'), findsNothing);
       await tester.tap(find.text('选择函数与分析位置'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField).first, '3');
