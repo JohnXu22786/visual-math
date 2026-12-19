@@ -5592,8 +5592,26 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           .max(finiteLineScale(firstLine), finiteLineScale(secondLine))
           .toDouble();
       final tolerance = intersectionTolerance(firstPoint, secondPoint, scale);
-      return firstPoint.distanceTo(secondPoint) <= tolerance
-          ? [firstPoint.midpoint(secondPoint)]
+      if (firstPoint.distanceTo(secondPoint) <= tolerance) {
+        return [firstPoint.midpoint(secondPoint)];
+      }
+
+      // Reconstructing an origin crossing as start + direction * t can
+      // leave a residual larger than the tolerance at zero. Check the
+      // defining points directly instead of widening the skew tolerance.
+      bool passesThroughOrigin(Object3D object) =>
+          object.type == Object3DType.line &&
+          object.lineKind == Line3DKind.line &&
+          ConstructionState.areCollinear(
+            object.pointA,
+            object.pointB,
+            Point3D.origin,
+          );
+
+      return denominator.isFinite &&
+              passesThroughOrigin(first) &&
+              passesThroughOrigin(second)
+          ? const [Point3D.origin]
           : const [];
     }
 
