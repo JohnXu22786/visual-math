@@ -18,6 +18,7 @@ import '../models/math_3d_tool.dart';
 import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
 import 'math_ui_tokens.dart';
+import 'implicit_surface_dialog.dart';
 import 'math_canvas_controller.dart';
 import 'vector_field_dialog.dart';
 
@@ -302,6 +303,7 @@ class _SolidSourceDependency {
 
 enum _ViewAction {
   vectorField,
+  implicitSurface,
   fit,
   zoomIn,
   zoomOut,
@@ -7805,13 +7807,29 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   // Build
   // ==================================================================
 
+  Future<void> _showImplicitSurface() async {
+    final surface = await showDialog<Object3D>(
+      context: context,
+      builder: (context) => _dialog(
+        context,
+        ImplicitSurfaceDialog(label: _label, errorBuilder: widget.errorBuilder),
+      ),
+    );
+    if (mounted && surface != null) _appendCreatedObject(surface);
+  }
+
   void _handleViewAction(_ViewAction action) {
     switch (action) {
       case _ViewAction.vectorField:
         showDialog<void>(
           context: context,
-          builder: (_) => VectorFieldDialog(spatial: true, resolve: _label),
+          builder: (context) => _dialog(
+            context,
+            VectorFieldDialog(spatial: true, resolve: _label),
+          ),
         );
+      case _ViewAction.implicitSurface:
+        _showImplicitSurface();
       case _ViewAction.fit:
         fitToView(source: MathCanvasChangeSource.user);
       case _ViewAction.zoomIn:
@@ -7889,6 +7907,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   List<PopupMenuEntry<_ViewAction>> _viewMenuItems() => [
+    PopupMenuItem(
+      value: _ViewAction.implicitSurface,
+      child: Text(_label('隐式曲面')),
+    ),
     _menuToggle(
       value: _ViewAction.toggleAxes,
       icon: Icons.straighten,

@@ -122,11 +122,136 @@ class _FormulaCurve {
   final FormulaEntry formula;
   final List<List<Map<String, double>>> polylines;
   final List<(double, double, ParametricGap)> gaps;
-  const _FormulaCurve({
+  _FormulaCurve({
     required this.formula,
     required this.polylines,
     required this.gaps,
   });
+
+  late final bool _negativeBound = polylines.any(
+    (line) => line.any((p) => p['endpoint'] != 0 && p['r']! < 0),
+  );
+
+  // No radial boundary remains at zero when a full turn includes a
+  // neighborhood of the origin. Keep angular cuts for partial sectors.
+  late final bool _fullZeroExterior = _coversOrigin();
+
+  bool _coversOrigin() {
+    const turn = 2 * dart_math.pi;
+    final spans = <(double, double)>[];
+    for (final line in polylines) {
+      double? start;
+      for (var i = 0; i < line.length; i++) {
+        if (line[i]['r']! > 0) continue;
+        start ??= line[i]['theta']!;
+        if (i + 1 < line.length && line[i + 1]['r']! <= 0) continue;
+        final length = line[i]['theta']! - start;
+        if (length > turn) return true;
+        final a = start % turn, b = a + length;
+        spans.add((a, b));
+        if (b >= turn) spans.add((0, b - turn));
+        start = null;
+      }
+    }
+    spans.sort((a, b) => a.$1.compareTo(b.$1));
+    var end = 0.0;
+    for (final (a, b) in spans) {
+      if (a > end + 1e-10) return false;
+      end = dart_math.max(end, b);
+    }
+    if (end < turn - 1e-10) return false;
+    for (final p in [polylines.first.first, polylines.last.last]) {
+      if (p['endpoint'] == 0 &&
+          _coveredRadius(polylines, p['theta']!, true) > 0)
+        return false;
+    }
+    return true;
+  }
+
+  // Reuse the envelope for sampled rays repeated on successive turns.
+  final _radialLimits = <int, double>{};
+
+  // Keep diagnostics for every turn, but fit and inspect exposed limits.
+  bool hasBoundary(Map<String, double> point, {bool fitting = false}) {
+    final op = formula.parsed?.polarRelation;
+    if (op == null || op == '=') return true;
+    final r = point['r']!;
+    final exterior = op == '>' || op == '≥';
+    if (r < 0 ||
+        r == 0 &&
+            (op == '<' ||
+                exterior && _negativeBound ||
+                op == '≥' && _fullZeroExterior))
+      return false;
+    // Interior limits already lie inside the extent of the bounded union.
+    if (fitting && !exterior) return true;
+    if (polylines.last.last['theta']! - polylines.first.first['theta']! <
+        2 * dart_math.pi - 1e-10)
+      return true;
+    final angle = point['theta']!;
+    final limit = _radialLimits.putIfAbsent(
+      ((angle % (2 * dart_math.pi)) * 1e10).round(),
+      () => _coveredRadius(polylines, angle, exterior),
+    );
+    final slack = r.abs() * 1e-10;
+    return exterior ? r <= limit + slack : r >= limit - slack;
+  }
+
+  Iterable<Map<String, double>> get fitPoints sync* {
+    final relation = formula.parsed?.polarRelation;
+    var includeOrigin = relation == '<' || relation == '≤';
+    for (final line in polylines) {
+      for (final point in line) {
+        if (!hasBoundary(point, fitting: true)) continue;
+        if (includeOrigin) {
+          yield const {'x': 0, 'y': 0};
+          includeOrigin = false;
+        }
+        yield point;
+      }
+    }
+  }
+}
+
+// Radial extent covered by included visits to the same ray. Interpolate
+// only inside a sampled run, so missing turns never close an open seam.
+double _coveredRadius(
+  List<List<Map<String, double>>> runs,
+  double angle,
+  bool exterior,
+) {
+  const turn = 2 * dart_math.pi, epsilon = 1e-10;
+  var result = exterior ? double.infinity : 0.0;
+  for (final line in runs) {
+    final start = line.first['theta']!, end = line.last['theta']!;
+    final first = ((start - angle - epsilon) / turn).ceil();
+    final last = ((end - angle + epsilon) / turn).floor();
+    for (var n = first; n <= last; n++) {
+      final target = angle + turn * n;
+      if ((target - start).abs() < epsilon && line.first['endpoint'] == 0 ||
+          (target - end).abs() < epsilon && line.last['endpoint'] == 0)
+        continue;
+      var lo = 0, hi = line.length - 1;
+      while (hi - lo > 1) {
+        final mid = (lo + hi) ~/ 2;
+        if (line[mid]['theta']! < target) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      final a = line[lo], b = line[hi];
+      final width = b['theta']! - a['theta']!;
+      final fraction = width == 0
+          ? 0.0
+          : ((target - a['theta']!) / width).clamp(0.0, 1.0);
+      final r =
+          dart_math.max(0.0, a['r']!) * (1 - fraction) +
+          dart_math.max(0.0, b['r']!) * fraction;
+      result = exterior ? dart_math.min(result, r) : dart_math.max(result, r);
+    }
+  }
+  return result;
 }
 
 class _GraphPoint {
@@ -1594,8 +1719,7 @@ class MathCanvasState extends State<MathCanvas> {
         .map((curve) => _sampleFormula(curve.formula, includePanMargin: false))
         .toList();
     final points = fittedCurves
-        .expand((curve) => curve.polylines)
-        .expand((polyline) => polyline)
+        .expand((curve) => curve.fitPoints)
         .where(
           (point) =>
               (point['x'] ?? double.nan).isFinite &&
@@ -1995,6 +2119,7 @@ class MathCanvasState extends State<MathCanvas> {
     final dashed = <List<Map<String, double>>>{};
     for (final curve in _formulaCurves) {
       if (identical(curve.formula, boundary)) continue;
+      final radial = curve.formula.parsed?.polarRelation;
       final op = rules[curve.formula];
       final condition = op == null ? null : RegionCondition(curve.formula, op);
       void add(List<Map<String, double>> line) {
@@ -2003,7 +2128,8 @@ class MathCanvasState extends State<MathCanvas> {
           return;
         lines.add(line);
         colors.add(curve.formula.color);
-        if (op == '<' || op == '>') dashed.add(line);
+        if (op == '<' || op == '>' || radial == '<' || radial == '>')
+          dashed.add(line);
       }
 
       for (final poly in curve.polylines) {
@@ -2298,7 +2424,7 @@ class MathCanvasState extends State<MathCanvas> {
     if (parametric) {
       if (formula.hasInvalidDomain) return [];
       final lower = domainStart ?? 0.0;
-      final upper = domainEnd ?? 2 * dart_math.pi;
+      final upper = domainEnd ?? parsed.defaultParameterEnd;
       final tolerance = (_xMax - _xMin) / dart_math.max(1, _canvasWidth) * 0.5;
       // Approach an excluded boundary from inside, keeping the marker only
       // when successive estimates agree within the display tolerance.
@@ -2332,19 +2458,69 @@ class MathCanvasState extends State<MathCanvas> {
 
       final (start, markStart) = endpoint(lower, includeDomainStart, true);
       final (end, markEnd) = endpoint(upper, includeDomainEnd, false);
+      final (bottom, top) = _effectiveYBounds();
+      final clipRadius =
+          2 *
+          (dart_math.max(_xMin.abs(), _xMax.abs()) +
+              dart_math.max(bottom.abs(), top.abs()));
       final lines = parsed.samplePointSegments(
+        polarClipRadius: clipRadius,
         xMin: start,
         xMax: end,
         numPoints: 65,
         onParametricGap: onGap,
         parametricTolerance: tolerance,
       );
+      if (parsed.polarRelation != null) {
+        for (final line in lines) {
+          if (line.length == 1 &&
+              line.first['t'] != start &&
+              line.first['t'] != end) {
+            line.first['endpoint'] = 1;
+          }
+        }
+      }
       if (lines.isNotEmpty) {
         final first = lines.first.first, last = lines.last.last;
         if (markStart && first['t'] == start)
           first['endpoint'] = includeDomainStart ? 1 : 0;
         if (markEnd && last['t'] == end)
           last['endpoint'] = includeDomainEnd ? 1 : 0;
+      }
+      if (parsed.polarRelation == '=' && lines.isNotEmpty) {
+        // An excluded angular endpoint may still belong to the curve at
+        // another turn, including the opposite ray with a negative radius.
+        final halfTurn = parsed.defaultParameterEnd / 2;
+        final coincidence = tolerance * 1e-6;
+        for (final endPoint in [lines.first.first, lines.last.last]) {
+          if (endPoint['endpoint'] != 0) continue;
+          if (endPoint['r']!.abs() < coincidence &&
+              lines.any((line) {
+                // Every ray reaches the same origin. Only infer a crossing
+                // within one continuous run, never across a sampling gap.
+                for (var i = 0; i < line.length; i++) {
+                  final r = line[i]['r']!;
+                  if (r == 0 && line[i]['endpoint'] != 0) return true;
+                  if (i > 0 && r * line[i - 1]['r']! < 0) return true;
+                }
+                return false;
+              })) {
+            endPoint['revisited'] = 1;
+            continue;
+          }
+          final fromStart = endPoint['t'] == start;
+          for (var i = 1; i * halfTurn < upper - lower; i++) {
+            final t = fromStart ? lower + i * halfTurn : upper - i * halfTurn;
+            if (t <= lower || t >= upper) continue;
+            final visit = parsed.parametricPoint(t);
+            if (visit != null &&
+                (visit.$1 - endPoint['x']!).abs() < coincidence &&
+                (visit.$2 - endPoint['y']!).abs() < coincidence) {
+              endPoint['revisited'] = 1;
+              break;
+            }
+          }
+        }
       }
       return lines;
     }
@@ -3355,8 +3531,18 @@ class MathCanvasState extends State<MathCanvas> {
   String get _samplingNote =>
       _label('弦线插值的各坐标抽查误差目标为 0.5 像素。有限采样可能遗漏自交、细小分支或间断，无法确认的区段可能留白。');
 
+  String get _polarNote => _label(
+    'θ 为弧度，deg 为角度。负半径曲线等价于极角加 π。不等式只取非负距离，多圈取并集。浅色射线表示采样间断处的边界归属无法确认。有限角度采样可能遗漏高频细节。',
+  );
+
   String _sampleLabel(Map<String, double> point) => [
-    for (final axis in ['t', 'x', 'y']) '$axis = ${point[axis]}',
+    for (final axis in [
+      't',
+      if (point.containsKey('r')) ...['theta', 'r'],
+      'x',
+      'y',
+    ])
+      '$axis = ${point[axis]}',
   ].join('\n');
 
   Widget _sampleList(_FormulaCurve curve) {
@@ -3368,13 +3554,17 @@ class MathCanvasState extends State<MathCanvas> {
       ParametricGap.uncertain => _label('数值无法确认'),
       ParametricGap.unresolved => _label('未达到误差目标'),
     };
-    final rows = <String>[
+    final op = curve.formula.parsed?.polarRelation;
+    final status = op != null && op != '='
+        ? _label('区域采样，视口外可能跳过误差检查')
+        : _label('抽查误差达标');
+    final rows = <Object>[
       for (final (a, b, reason) in curve.gaps)
         '${gapLabel(reason)}  t ∈ [$a, $b]',
       for (final line in curve.polylines) ...[
         if (line.length > 1)
-          '${_label('抽查误差达标')}  t ∈ [${line.first['t']}, ${line.last['t']}]',
-        for (final sample in line) _sampleLabel(sample),
+          '$status  t ∈ [${line.first['t']}, ${line.last['t']}]',
+        ...line,
       ],
     ];
     return SizedBox(
@@ -3382,7 +3572,14 @@ class MathCanvasState extends State<MathCanvas> {
       child: ListView.builder(
         primary: false,
         itemCount: rows.length,
-        itemBuilder: (_, index) => ListTile(title: Text(rows[index])),
+        itemBuilder: (_, index) {
+          final row = rows[index];
+          return ListTile(
+            title: Text(
+              row is Map<String, double> ? _sampleLabel(row) : row.toString(),
+            ),
+          );
+        },
       ),
     );
   }
@@ -3435,6 +3632,8 @@ class MathCanvasState extends State<MathCanvas> {
                     children: [
                       if (curve.formula.parsed?.type ==
                           MathExpressionType.parametric) ...[
+                        if (curve.formula.parsed?.polarRelation != null)
+                          Text(_polarNote),
                         Text(_samplingNote),
                         _sampleList(curve),
                       ] else
@@ -3608,7 +3807,7 @@ class MathCanvasState extends State<MathCanvas> {
               (bounds.$2 - bounds.$1) *
               _canvasHeight;
           final d = (Offset(sx, sy) - position).distance;
-          if (d < distance) {
+          if (d < distance && curve.hasBoundary(point)) {
             nearest = point;
             distance = d;
           }
@@ -3622,7 +3821,9 @@ class MathCanvasState extends State<MathCanvas> {
       builder: (context) => AlertDialog(
         scrollable: true,
         title: Text(_label('参数曲线采样点')),
-        content: Text('${_sampleLabel(sample)}\n$_samplingNote'),
+        content: Text(
+          '${_sampleLabel(sample)}\n$_samplingNote${sample.containsKey("r") ? "\n$_polarNote" : ""}',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -3731,6 +3932,12 @@ class MathCanvasState extends State<MathCanvas> {
                       xMax: _xMax,
                       yMax: _yMax,
                       curves: curves.lines,
+                      polarRegions: [
+                        for (final curve in _formulaCurves)
+                          if (curve.formula.parsed?.polarRelation
+                              case final String op when op != '=')
+                            (curve.polylines, curve.formula.color, op),
+                      ],
                       curveColors: curves.colors,
                       dashedCurves: curves.dashed,
                       showAxes: _showAxes,
@@ -3963,6 +4170,9 @@ class GraphPainter extends CustomPainter {
   /// Colors for each curve.
   final List<Color> curveColors;
   final Set<List<Map<String, double>>> dashedCurves;
+
+  /// Group each inequality's runs to composite all turns just once.
+  final List<(List<List<Map<String, double>>>, Color, String)> polarRegions;
   final bool showAxes;
   final bool showGrid;
   final List<(double, double, Color)> characteristicPoints;
@@ -3982,6 +4192,7 @@ class GraphPainter extends CustomPainter {
     this.curves = const [],
     this.curveColors = const [],
     this.dashedCurves = const {},
+    this.polarRegions = const [],
     this.showAxes = true,
     this.showGrid = true,
     this.characteristicPoints = const [],
@@ -4024,6 +4235,7 @@ class GraphPainter extends CustomPainter {
         oldDelegate.labelColor != labelColor ||
         oldDelegate.curveColors != curveColors ||
         oldDelegate.dashedCurves != dashedCurves ||
+        oldDelegate.polarRegions != polarRegions ||
         oldDelegate.showAxes != showAxes ||
         oldDelegate.showGrid != showGrid ||
         oldDelegate.characteristicPoints != characteristicPoints ||
@@ -4571,6 +4783,181 @@ class GraphPainter extends CustomPainter {
     canvas.clipRect(Rect.fromLTWH(0, 0, size.width, size.height));
 
     final endpoints = <(Offset, Color, bool)>[];
+    final radialEdges = <List<Map<String, double>>>{};
+    for (final (runs, color, op) in polarRegions) {
+      radialEdges.addAll(runs);
+      final exterior = op == '>' || op == '≥';
+      // All sectors wind in the same direction. Nonzero winding unions
+      // repetitions and overlapping turns without stacking opacity.
+      final area = Path();
+      final origin = _mathToScreen(0, 0, size, eYMin, eYMax);
+      // All rays share the origin. A zero-area singleton (r ≤ 0) or
+      // puncture (r > 0) cannot be represented by a filled path alone.
+      final bounds = runs
+          .expand((run) => run)
+          .where((p) => p['endpoint'] != 0)
+          .map((p) => p['r']!);
+      if (bounds.contains(0) &&
+          (Offset.zero & size).inflate(4.5).contains(origin)) {
+        if (op == '≤' && !bounds.any((r) => r > 0))
+          endpoints.add((origin, color, true));
+        if (op == '>' && !bounds.any((r) => r < 0))
+          endpoints.add((origin, color, false));
+      }
+      final far = 2 * (origin.distance + size.longestSide * 2);
+      final scale = size.width / (xMax - xMin);
+      Offset ray(Map<String, double> point, {bool outer = false}) {
+        final angle = point['theta']!;
+        final length = outer ? far : (point['r']! * scale).clamp(0.0, far);
+        return origin + Offset.fromDirection(-angle, length);
+      }
+
+      for (final run in runs) {
+        if (run.length < 2) continue;
+        area.addPolygon([
+          for (final point in run) ray(point, outer: exterior),
+          if (exterior)
+            for (final point in run.reversed) ray(point)
+          else
+            origin,
+        ], true);
+      }
+      canvas.drawPath(area, Paint()..color = color.withValues(alpha: 0.2));
+      if (runs.isEmpty) continue;
+      final first = runs.first.first, last = runs.last.last;
+      final span = last['theta']! - first['theta']!;
+      // Clip strokes against the union so a later turn can cover both
+      // an earlier boundary and part of the angular cut of a spiral.
+      // A layer avoids quadratic path intersection work for coincident turns.
+      canvas.saveLayer(Offset.zero & size, Paint());
+      final edge = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3;
+      final strict = op == '<' || op == '>';
+      for (final run in runs) {
+        if (run.length < 2) continue;
+        final boundary = [for (final p in run) ray(p)];
+        if (strict) {
+          // regionDashes sizes its budget from the path length. Give each
+          // revolution its own budget so repeated turns retain the same pitch.
+          var start = 0;
+          for (var i = 1; i < run.length; i++) {
+            if (i == run.length - 1 ||
+                run[i]['theta']! - run[start]['theta']! >= 2 * dart_math.pi) {
+              canvas.drawPath(
+                regionDashes(boundary.sublist(start, i + 1), size),
+                edge,
+              );
+              start = i;
+            }
+          }
+        } else {
+          canvas.drawPath(Path()..addPolygon(boundary, false), edge);
+        }
+      }
+      // Each finite run contributes two sampled rays. Do not bridge
+      // uncertain intervals between runs or extend either limit into a gap.
+      final uncertainEdge = Paint()
+        ..color = color.withValues(alpha: 0.35)
+        ..strokeWidth = 2;
+      void cut(Map<String, double> end) {
+        final a = ray(end), b = exterior ? ray(end, outer: true) : origin;
+        if (a == b) return;
+        if (!end.containsKey('endpoint')) {
+          // Finite sampling alone cannot certify which side owns a jump.
+          canvas.drawLine(a, b, uncertainEdge);
+        } else if (end['endpoint'] == 0) {
+          canvas.drawPath(regionDashes([a, b], size), edge);
+        } else {
+          canvas.drawLine(a, b, edge);
+        }
+      }
+
+      for (final run in runs) {
+        cut(run.first);
+        if (run.length > 1) {
+          cut(run.last);
+        } else {
+          final p = run.single;
+          final r = p['r']!;
+          if (r <= 0 || p['endpoint'] != 1) continue;
+          final center = ray(p);
+          if (!(Offset.zero & size).inflate(4.5).contains(center)) continue;
+          // An isolated included angle has no adjoining boundary stroke
+          // to convey whether the radial limit itself belongs to the ray.
+          final bound = _coveredRadius(runs, p['theta']!, exterior);
+          if (exterior ? r <= bound : r >= bound)
+            endpoints.add((center, color, !strict));
+        }
+      }
+      canvas.drawPath(area, Paint()..blendMode = BlendMode.dstOut);
+      canvas.restore();
+      // A missing or isolated sample can leave a subpixel slit. Restore
+      // only the common radial extent left uncovered by other visits.
+      void restoreSlit(
+        Map<String, double> left,
+        Map<String, double> right,
+        double angle,
+        double width,
+        bool known,
+      ) {
+        final point = {'theta': angle};
+        final radius = exterior
+            ? dart_math.max(left['r']!, right['r']!)
+            : dart_math.min(left['r']!, right['r']!);
+        final limit = ray({...point, 'r': radius});
+        if (width * (exterior ? far : (limit - origin).distance) > 1) return;
+        final covered = _coveredRadius(runs, point['theta']!, exterior);
+        if (exterior ? radius >= covered : radius <= covered) return;
+        final reach = ray({...point, 'r': covered});
+        if (known) {
+          canvas.drawPath(regionDashes([limit, reach], size), edge);
+        } else {
+          canvas.drawLine(limit, reach, uncertainEdge);
+        }
+      }
+
+      for (var i = 1; i < runs.length; i++) {
+        if (runs[i - 1].length < 2) continue;
+        final isolated = runs[i].length == 1;
+        final next = isolated ? i + 1 : i;
+        if (next >= runs.length || runs[next].length < 2) continue;
+        final left = runs[i - 1].last, right = runs[next].first;
+        final angle = isolated
+            ? runs[i].single['theta']!
+            : (left['theta']! + right['theta']!) / 2;
+        restoreSlit(
+          left,
+          right,
+          angle,
+          right['theta']! - left['theta']!,
+          isolated,
+        );
+      }
+      // Across a whole turn, the first and last continuous runs are also
+      // neighbors. Isolated endpoint values contribute to coverage, not
+      // to the limiting radii on either side of the seam.
+      const turn = 2 * dart_math.pi;
+      final turns = (span / turn).round();
+      final continuous = runs.where((line) => line.length > 1);
+      if (turns > 0 && continuous.isNotEmpty) {
+        final left = continuous.last.last, right = continuous.first.first;
+        final gap = turns * turn + right['theta']! - left['theta']!;
+        final known =
+            first.containsKey('endpoint') && last.containsKey('endpoint');
+        if (gap >= -1e-10 && (!known || (span - turns * turn).abs() < 1e-10)) {
+          restoreSlit(
+            left,
+            right,
+            known ? first['theta']! : right['theta']! - gap / 2,
+            gap.abs(),
+            known,
+          );
+        }
+      }
+    }
+
     for (int c = 0; c < curves.length; c++) {
       final points = curves[c];
       if (points.isEmpty ||
@@ -4587,6 +4974,7 @@ class GraphPainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round;
 
       if (points.first.containsKey('t')) {
+        if (radialEdges.contains(points)) continue;
         _drawParametricCurve(canvas, size, eYMin, eYMax, points, curvePaint);
         for (final point in [
           points.first,
@@ -4601,7 +4989,11 @@ class GraphPainter extends CustomPainter {
             eYMax,
           );
           if ((Offset.zero & size).inflate(4.5).contains(center)) {
-            endpoints.add((center, color, point['endpoint'] == 1));
+            endpoints.add((
+              center,
+              color,
+              point['endpoint'] == 1 || point['revisited'] == 1,
+            ));
           }
         }
         continue;

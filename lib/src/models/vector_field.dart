@@ -78,12 +78,17 @@ class VectorField {
     final fineLeft = slope(-h / math.sqrt2), fineRight = slope(h / math.sqrt2);
     if (left == null || right == null || fineLeft == null || fineRight == null)
       return null;
-    bool agrees(double a, double b) =>
+    // Compare relative to each component, allowing for rounding in the
+    // weighted differences. A fixed floor would hide small jumps.
+    bool agrees(double a, double b, double value) =>
         a.isFinite &&
         b.isFinite &&
-        (a - b).abs() <= 1e-6 * math.max(1, math.max(a.abs(), b.abs()));
+        (a - b).abs() <=
+            1e-6 * math.max(a.abs(), b.abs()) + 20 * epsilon * value.abs() / h;
     bool consistent(Vector3D a, Vector3D b) =>
-        agrees(a.x, b.x) && agrees(a.y, b.y) && agrees(a.z, b.z);
+        agrees(a.x, b.x, center.x) &&
+        agrees(a.y, b.y, center.y) &&
+        agrees(a.z, b.z, center.z);
     if (!consistent(left, right) ||
         !consistent(left, fineLeft) ||
         !consistent(right, fineRight) ||

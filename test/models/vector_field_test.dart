@@ -101,7 +101,11 @@ void main() {
         VectorField(['(1e16+x)-1e16', 'y']).derivatives(Point3D.origin),
         isNull,
       );
-      for (final component in ['x%0.000025', 'sin(40000*pi*x)']) {
+      for (final component in [
+        'x%0.000025',
+        'sin(40000*pi*x)',
+        '1e-12*floor(x)',
+      ]) {
         expect(
           VectorField([component, '0']).derivatives(Point3D.origin),
           isNull,
