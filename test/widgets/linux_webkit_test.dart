@@ -62,6 +62,18 @@ void main() {
     testWidgets('$platform without a host reports unavailable once', (
       tester,
     ) async {
+      if (platform == TargetPlatform.linux) {
+        SharedPreferences.setMockInitialValues({});
+        debugLinuxWebKit = false;
+        await LinuxWebKitRuntime.instance.setPreference(
+          LinuxWebKitPreference.automatic,
+        );
+        LinuxWebKitRuntime.instance.refresh();
+        addTearDown(() {
+          debugLinuxWebKit = null;
+          LinuxWebKitRuntime.instance.refresh();
+        });
+      }
       debugDefaultTargetPlatformOverride = platform;
       try {
         final errors = <String>[];
@@ -76,12 +88,8 @@ void main() {
         expect(errors, isEmpty);
         await tester.pumpWidget(app(true));
         await tester.pumpWidget(app(true));
-        expect(errors.single, contains('不可用'));
-        expect(
-          find.textContaining('standalone canvas').evaluate().isNotEmpty ||
-              find.textContaining('独立画布').evaluate().isNotEmpty,
-          isTrue,
-        );
+        expect(errors.single, contains('standalone canvas is unavailable'));
+        expect(find.text(errors.single), findsOneWidget);
         expect(find.byType(CircularProgressIndicator), findsNothing);
       } finally {
         debugDefaultTargetPlatformOverride = null;
