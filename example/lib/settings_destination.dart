@@ -19,6 +19,7 @@ class _SettingsDestination extends StatefulWidget {
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
     required this.onNoticeSuppressionChanged,
+    required this.onDrawingDeleted,
     this.releaseFetcher,
     this.linuxInstallGuideDetector,
   });
@@ -32,6 +33,7 @@ class _SettingsDestination extends StatefulWidget {
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
   final ValueChanged<bool> onNoticeSuppressionChanged;
+  final ValueChanged<String> onDrawingDeleted;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
@@ -1308,7 +1310,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     setState(() => _managingData = true);
     try {
       final previousSettings = await _currentSettings();
-      await clearBackupData(
+      final deletedNames = await clearBackupData(
         storage: widget.documentStorage,
         resetSettings: () => _applySettings(
           const VisualMathAppSettings(
@@ -1319,8 +1321,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         ),
         restoreSettings: () => _applySettings(previousSettings),
       );
-      if (mounted)
-        _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
+      if (!mounted) return;
+      for (final name in deletedNames) {
+        widget.onDrawingDeleted(name);
+      }
+      _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
     } catch (error) {
       if (mounted) {
         _showMessage(

@@ -632,6 +632,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       ),
       _SettingsDestination(
         key: _settings,
+        onDrawingDeleted: (name) =>
+            _editor.currentState?.fileChanged(name, null),
         documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
