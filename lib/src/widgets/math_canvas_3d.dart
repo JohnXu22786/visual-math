@@ -19,6 +19,7 @@ import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
+import 'vector_field_dialog.dart';
 
 // Re-export so pages can use these without direct imports
 export '../models/math_3d_scene.dart' show ProjectionType;
@@ -300,6 +301,7 @@ class _SolidSourceDependency {
 }
 
 enum _ViewAction {
+  vectorField,
   fit,
   zoomIn,
   zoomOut,
@@ -7805,6 +7807,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _handleViewAction(_ViewAction action) {
     switch (action) {
+      case _ViewAction.vectorField:
+        showDialog<void>(
+          context: context,
+          builder: (_) => VectorFieldDialog(spatial: true, resolve: _label),
+        );
       case _ViewAction.fit:
         fitToView(source: MathCanvasChangeSource.user);
       case _ViewAction.zoomIn:
@@ -7901,6 +7908,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       selected: _showGrid,
     ),
     const PopupMenuDivider(),
+    PopupMenuItem(
+      value: _ViewAction.vectorField,
+      child: ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.multiple_stop, size: 20),
+        title: Text(_label('向量场')),
+      ),
+    ),
     PopupMenuItem(
       value: _ViewAction.parallelProjection,
       child: Row(

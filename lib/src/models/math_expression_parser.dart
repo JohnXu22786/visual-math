@@ -7,7 +7,13 @@ part 'exact_graph_point.dart';
 /// Expressions are parsed once and returned as a function of the supplied
 /// variable values, so sampling a graph does not repeatedly parse its formula.
 class MathExpressionParser {
-  MathExpressionParser._(this._tokens, this._variables);
+  MathExpressionParser._(
+    this._tokens,
+    this._variables, {
+    this.strictNumerics = false,
+  });
+
+  final bool strictNumerics;
 
   final List<_Token> _tokens;
   final Set<String> _variables;
@@ -20,11 +26,19 @@ class MathExpressionParser {
       _variadicFunctions.containsKey(name);
 
   /// Parse [source] and return a compiled evaluator over [variables].
+  /// With [strictNumerics], reject detected underflows and undefined
+  /// intermediates even if a later operation would mask them, for example
+  /// the outer reciprocal in 1/(1/x).
   static double Function(Map<String, num>) parse(
     String source, {
     required Iterable<String> variables,
+    bool strictNumerics = false,
   }) {
-    final parser = MathExpressionParser._(_tokenize(source), variables.toSet());
+    final parser = MathExpressionParser._(
+      _tokenize(source),
+      variables.toSet(),
+      strictNumerics: strictNumerics,
+    );
     final expression = parser._parseExpression();
     if (!parser._isAtEnd) {
       throw FormatException(
@@ -263,6 +277,21 @@ class MathExpressionParser {
     );
   }
 
+  static double _requireNonzero(double value) {
+    if (value == 0) throw const FormatException('Numerical underflow');
+    return value;
+  }
+
+  _NumericExpression _checked(_NumericExpression expression) {
+    if (!strictNumerics) return expression;
+    return (values) {
+      final value = expression(values);
+      if (!value.isFinite)
+        throw const FormatException('Non-finite expression value');
+      return value;
+    };
+  }
+
   _NumericExpression _parseExpression() => _parseSum();
 
   _NumericExpression _parseSum() {
@@ -272,9 +301,21 @@ class MathExpressionParser {
       _position++;
       final left = expression;
       final right = _parseProduct();
-      expression = operation == '+'
-          ? (values) => left(values) + right(values)
-          : (values) => left(values) - right(values);
+      if (strictNumerics) {
+        expression = _checked((values) {
+          final a = left(values),
+              b = operation == '+' ? right(values) : -right(values);
+          final sum = a + b;
+          if (a != 0 && b != 0 && (sum == a || sum == b)) {
+            throw const FormatException('Lost operand in addition');
+          }
+          return sum;
+        });
+      } else {
+        expression = operation == '+'
+            ? (values) => left(values) + right(values)
+            : (values) => left(values) - right(values);
+      }
     }
     return expression;
   }
@@ -289,10 +330,16 @@ class MathExpressionParser {
       final left = expression;
       final right = _parseUnary();
       expression = switch (operation) {
+        '*' || '/' when strictNumerics => (values) {
+          final a = left(values), b = right(values);
+          final result = operation == '*' ? a * b : a / b;
+          return a != 0 && b != 0 ? _requireNonzero(result.toDouble()) : result;
+        },
         '*' => (values) => left(values) * right(values),
         '/' => (values) => left(values) / right(values),
         _ => (values) => left(values) % right(values),
       };
+      expression = _checked(expression);
     }
     return expression;
   }
@@ -307,10 +354,16 @@ class MathExpressionParser {
   }
 
   _NumericExpression _parsePower() {
-    final base = _parsePrimary();
+    final base = _checked(_parsePrimary());
     if (!_match('^')) return base;
     final exponent = _parseUnary();
-    return (values) => math.pow(base(values), exponent(values));
+    if (!strictNumerics)
+      return (values) => math.pow(base(values), exponent(values));
+    return _checked((values) {
+      final a = base(values);
+      final value = math.pow(a, exponent(values)).toDouble();
+      return a == 0 ? value : _requireNonzero(value);
+    });
   }
 
   _NumericExpression _parsePrimary() {
@@ -318,6 +371,11 @@ class MathExpressionParser {
     if (token.kind == _TokenKind.number) {
       _position++;
       final number = double.parse(token.text);
+      if (strictNumerics &&
+          number == 0 &&
+          RegExp(r'^[0.]*[1-9]').hasMatch(token.text)) {
+        return (_) => _requireNonzero(number);
+      }
       return (_) => number;
     }
     if (_match('(')) {
@@ -350,12 +408,49 @@ class MathExpressionParser {
     final unary = _unaryFunctions[name];
     if (unary != null && arguments.length == 1) {
       final argument = arguments.single;
+      if (strictNumerics &&
+          const {'sin', 'cos', 'tan', 'sec', 'csc', 'cot'}.contains(name)) {
+        final cosineZero = name == 'tan' || name == 'sec' || name == 'cos';
+        final denominator = cosineZero ? math.cos : math.sin;
+        return (values) {
+          final x = argument(values).toDouble();
+          // Preserve quadrant zeros through sums, products and reciprocals.
+          // Only snap exact multiples of the parser's pi/2 constant.
+          final tolerance = x.abs() * 4.44e-16;
+          final quadrant = (x / (math.pi / 2)).roundToDouble();
+          if (tolerance < 1e-6 && x == quadrant * (math.pi / 2)) {
+            final even = quadrant % 2 == 0;
+            if (even && (name == 'sin' || name == 'tan') ||
+                !even && (name == 'cos' || name == 'cot')) {
+              return 0.0;
+            }
+          }
+          if (denominator(x).abs() <= tolerance) {
+            throw const FormatException('Unresolved trigonometric zero');
+          }
+          return unary(x);
+        };
+      }
+      if (strictNumerics && const {'exp', 'sech', 'csch'}.contains(name)) {
+        return (values) => _requireNonzero(unary(argument(values).toDouble()));
+      }
       return (values) => unary(argument(values).toDouble());
     }
     final binary = _binaryFunctions[name];
     if (binary != null && arguments.length == 2) {
       final first = arguments[0];
       final second = arguments[1];
+      if (strictNumerics) {
+        return (values) {
+          final a = first(values).toDouble(), b = second(values).toDouble();
+          if (name == 'log' && (a <= 0 || a == 1 || b <= 0))
+            throw const FormatException('Invalid logarithm');
+          final value = binary(a, b);
+          if (name == 'pow' && a != 0 || name == 'nrt' && b != 0)
+            return _requireNonzero(value);
+          return value;
+        };
+      }
       return (values) =>
           binary(first(values).toDouble(), second(values).toDouble());
     }
