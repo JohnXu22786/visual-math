@@ -24,6 +24,7 @@ export 'src/models/math_drawing_store_audit.dart';
 export 'src/pages/visual_math_startup_page.dart';
 export 'src/models/math_expression.dart';
 export 'src/models/math_local_analysis.dart';
+export 'src/models/math_implicit_analysis.dart';
 export 'src/models/root_search.dart' hide scanRoots;
 export 'src/models/math_expression_3d.dart';
 export 'src/models/math_input_catalog.dart';

@@ -16,6 +16,7 @@ import '../models/math_drawing_document.dart';
 import '../models/math_drawing_storage.dart';
 import '../models/math_drawing_state.dart';
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
+import '../models/math_implicit_analysis.dart';
 import '../models/math_local_analysis.dart';
 import '../models/math_expression_3d.dart';
 import '../models/math_parameter.dart';
@@ -107,9 +108,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final ScrollController _formulaScroll = ScrollController();
   Size? _workspaceSize;
   bool _showLocalAnalysis = false;
+  bool _analysisCollapsed = false;
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
+  final _analysisYController = TextEditingController(text: '0');
   _FormulaState? _activeFormula;
   _FormulaState? _focusAfterLoad;
   int _focusRequest = 0;
@@ -390,6 +393,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     _formulaScroll.dispose();
     _analysisXController.dispose();
+    _analysisYController.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -4406,7 +4410,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   initialExpression: null,
                   showLocalAnalysis: _showLocalAnalysis,
                   onLocalAnalysisChanged: (visible) {
-                    setState(() => _showLocalAnalysis = visible);
+                    setState(() {
+                      _showLocalAnalysis = visible;
+                      _analysisCollapsed = false;
+                    });
                     _syncController();
                   },
                   localAnalysis: _showLocalAnalysis
@@ -4479,7 +4486,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
       .where(
         (formula) =>
             formula.visible &&
-            formula.parsed?.type == MathExpressionType.explicit,
+            (formula.parsed?.type == MathExpressionType.explicit ||
+                formula.parsed?.type == MathExpressionType.implicit),
       )
       .toList(growable: false);
 
@@ -4497,6 +4505,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final expression = formula?.parsed;
     if (formula == null || expression == null || x == null || !x.isFinite) {
       return null;
+    }
+    if (expression.type == MathExpressionType.implicit) {
+      final y = double.tryParse(_analysisYController.text.trim());
+      if (y == null || !y.isFinite) return null;
+      return ImplicitAnalysisResult.at(
+        expression,
+        x,
+        y,
+        domainMin: formula.hasInvalidDomain ? double.nan : formula.domainMin,
+        includeDomainMin: formula.includeDomainMin,
+        includeDomainMax: formula.includeDomainMax,
+        domainMax: formula.domainMax,
+      );
     }
     final unresolvedDomain =
         (formula.domainMinExpression.isNotEmpty && formula.domainMin == null) ||
@@ -4538,8 +4559,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final resolve = widget.options.presentation.labels.resolve;
     final formulas = _analysisFormulas;
     if (formulas.isEmpty) return const SizedBox.shrink();
+    if (_analysisCollapsed) {
+      return IconButton.filledTonal(
+        tooltip: resolve('展开局部分析'),
+        icon: const Icon(Icons.functions),
+        onPressed: () => setState(() => _analysisCollapsed = false),
+      );
+    }
     final selected = _selectedAnalysisFormula;
     final result = _selectedLocalDerivative;
+    final implicit = selected?.parsed?.type == MathExpressionType.implicit;
     final panelWidth = dart_math
         .max(180, dart_math.min(300, MediaQuery.sizeOf(context).width - 32))
         .toDouble();
@@ -4550,7 +4579,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
             (selected.domainMaxExpression.isNotEmpty &&
                 selected.domainMax == null));
     final visibleBounds = _canvasKey.currentState?.visibleBounds;
-    final criticalPoints = selected?.parsed == null || unresolvedDomain
+    final criticalPoints =
+        implicit || selected?.parsed == null || unresolvedDomain
         ? const <LocalCriticalPoint>[]
         : MathLocalAnalysis.criticalPoints(
                 selected!.parsed!,
@@ -4574,6 +4604,28 @@ class MathDrawingPageState extends State<MathDrawingPage>
                         point.y <= visibleBounds.$4),
               )
               .toList();
+    String implicitDescription(ImplicitAnalysisResult estimate) {
+      String format(double? value) => value?.toStringAsPrecision(5) ?? '—';
+      final details = switch (estimate.condition) {
+        ImplicitCondition.regular =>
+          resolve('两种步长的梯度与切向采样一致，切线与法线为局部估计。') +
+              '\ndy/dx ≈ ${format(estimate.derivative)}',
+        ImplicitCondition.nearVertical => resolve(
+          'Fᵧ 接近零，dy/dx 无法稳定分类。采样提示可能存在竖直切线。',
+        ),
+        ImplicitCondition.possibleSingularity => resolve(
+          '梯度接近零，疑似奇异点（自交或尖点等），无法稳定分类。',
+        ),
+        ImplicitCondition.offCurve => resolve('残差过大，无法确认该点在曲线上。'),
+        ImplicitCondition.undefined => resolve('该点或附近采样超出有效定义域，无法稳定分类。'),
+        ImplicitCondition.unstable => resolve('局部采样未收敛，无法稳定分类。'),
+      };
+      return '(${estimate.x}, ${estimate.y})  h = ${format(estimate.step)}\n'
+          '|F| ≈ ${format(estimate.residual)}\n'
+          '${estimate.fx == null ? '' : '∇F ≈ (${format(estimate.fx)}, ${format(estimate.fy)})\n'}'
+          '$details';
+    }
+
     String derivativeDescription() {
       if (result == null) return resolve('请输入有限的 x 值');
       return switch (result.status) {
@@ -4610,15 +4662,23 @@ class MathDrawingPageState extends State<MathDrawingPage>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: _openLocalAnalysisDialog,
-                  icon: const Icon(Icons.tune, size: 18),
-                  label: Text(resolve('选择函数与分析位置')),
-                ),
+              Row(
+                children: [
+                  Flexible(
+                    child: OutlinedButton.icon(
+                      onPressed: _openLocalAnalysisDialog,
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: Text(resolve('选择函数与分析位置')),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: resolve('收起局部分析'),
+                    icon: const Icon(Icons.expand_less),
+                    onPressed: () => setState(() => _analysisCollapsed = true),
+                  ),
+                ],
               ),
-              if (selected != null)
+              if (selected != null && !implicit)
                 TextButton.icon(
                   onPressed: () => showDialog<void>(
                     context: context,
@@ -4629,25 +4689,34 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   label: Text(resolve('数值求根')),
                 ),
               const SizedBox(height: 6),
-              Text(
-                derivativeDescription(),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              Text(
-                result?.hasFiniteTangent == true
-                    ? resolve('切线与法线为步长 {step} 的数值估计。').replaceAll(
-                        '{step}',
-                        result!.step.toStringAsPrecision(2),
-                      )
-                    : result?.status ==
-                          LocalDerivativeStatus.possibleVerticalTangent
-                    ? resolve('步长 {step} 的样本提示可能存在竖直切线。').replaceAll(
-                        '{step}',
-                        result!.step.toStringAsPrecision(2),
-                      )
-                    : resolve('导数未能可靠估计，切线与法线不可用。'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              if (implicit)
+                Text(
+                  result is ImplicitAnalysisResult
+                      ? implicitDescription(result)
+                      : resolve('请输入有限的 x 和 y 值'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
+              else ...[
+                Text(
+                  derivativeDescription(),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  result?.hasFiniteTangent == true
+                      ? resolve('切线与法线为步长 {step} 的数值估计。').replaceAll(
+                          '{step}',
+                          result!.step.toStringAsPrecision(2),
+                        )
+                      : result?.status ==
+                            LocalDerivativeStatus.possibleVerticalTangent
+                      ? resolve('步长 {step} 的样本提示可能存在竖直切线。').replaceAll(
+                          '{step}',
+                          result!.step.toStringAsPrecision(2),
+                        )
+                      : resolve('导数未能可靠估计，切线与法线不可用。'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
               if (criticalPoints.isNotEmpty) ...[
                 const Divider(height: 12),
                 Text(
@@ -4690,6 +4759,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
           return AlertDialog(
+            scrollable: true,
             title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
@@ -4715,29 +4785,24 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       refreshDialog(() {});
                     },
                   ),
-                  Row(
-                    children: [
-                      const Text('x = '),
-                      SizedBox(
-                        width: 120,
-                        child: TextField(
-                          controller: _analysisXController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: resolve('分析位置'),
-                          ),
-                          onChanged: (_) {
-                            setState(() {});
-                            refreshDialog(() {});
-                          },
-                        ),
+                  for (final (axis, controller) in [
+                    ('x', _analysisXController),
+                    if (selected?.parsed?.type == MathExpressionType.implicit)
+                      ('y', _analysisYController),
+                  ])
+                    TextField(
+                      controller: controller,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                        signed: true,
                       ),
-                    ],
-                  ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        labelText: axis,
+                        hintText: resolve('分析位置'),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
                   const SizedBox(height: 8),
                   Text(
                     resolve('数值结果显示在画布左上角；切线与法线会同步绘制。'),
