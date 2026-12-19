@@ -7,7 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
-import '../models/math_expression_parser.dart' show MathExpressionParser;
+import '../models/math_expression_parser.dart'
+    show MathExpressionParser, exactGraphPoint;
 import '../models/formula_entry.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
@@ -121,7 +122,20 @@ class _GraphPoint {
   final double x, y;
   final Color color;
   final String kind;
-  const _GraphPoint(this.x, this.y, this.color, this.kind);
+  final FormulaEntry formula;
+  final FormulaEntry? other;
+  final (double, double)? segment;
+  // One visible marker can have several independent symbolic derivations.
+  final coincident = <_GraphPoint>[];
+  _GraphPoint(
+    this.x,
+    this.y,
+    this.color,
+    this.kind,
+    this.formula, {
+    this.other,
+    this.segment,
+  });
 }
 
 /// The state class for [MathCanvas], exposing methods that can be
@@ -2732,7 +2746,16 @@ class MathCanvasState extends State<MathCanvas> {
               ay != by) {
             final rootX = ax + (bx - ax) * (-ay) / (by - ay);
             if (_includesDomainX(formula, rootX)) {
-              found.add(_GraphPoint(rootX, 0, formula.color, 'X轴交点'));
+              found.add(
+                _GraphPoint(
+                  rootX,
+                  0,
+                  formula.color,
+                  'X轴交点',
+                  formula,
+                  segment: (ax, bx),
+                ),
+              );
             }
           }
           if (enabled.contains('X轴交点') &&
@@ -2749,7 +2772,9 @@ class MathCanvasState extends State<MathCanvas> {
                 minimum: isMinimum,
               );
               if (tangentX != null && _includesDomainX(formula, tangentX)) {
-                found.add(_GraphPoint(tangentX, 0, formula.color, 'X轴交点'));
+                found.add(
+                  _GraphPoint(tangentX, 0, formula.color, 'X轴交点', formula),
+                );
               }
             }
           }
@@ -2758,7 +2783,16 @@ class MathCanvasState extends State<MathCanvas> {
               ax != bx) {
             final rootY = ay + (by - ay) * (-ax) / (bx - ax);
             if (_includesDomainX(formula, 0)) {
-              found.add(_GraphPoint(0, rootY, formula.color, 'Y轴交点'));
+              found.add(
+                _GraphPoint(
+                  0,
+                  rootY,
+                  formula.color,
+                  'Y轴交点',
+                  formula,
+                  segment: (ay, by),
+                ),
+              );
             }
           }
           if (formula.parsed?.type == MathExpressionType.explicit &&
@@ -2778,7 +2812,14 @@ class MathCanvasState extends State<MathCanvas> {
               );
               if (_includesDomainX(formula, refined.$1)) {
                 found.add(
-                  _GraphPoint(refined.$1, refined.$2, formula.color, '极值点'),
+                  _GraphPoint(
+                    refined.$1,
+                    refined.$2,
+                    formula.color,
+                    '极值点',
+                    formula,
+                    segment: (ax, line[i + 1]['x']!),
+                  ),
                 );
               }
             }
@@ -2859,6 +2900,8 @@ class MathCanvasState extends State<MathCanvas> {
                         (firstY + secondY) / 2,
                         intersectionColor,
                         '图像交点',
+                        explicit[a].formula,
+                        other: explicit[b].formula,
                       ),
                     );
                   }
@@ -2945,6 +2988,9 @@ class MathCanvasState extends State<MathCanvas> {
                         (firstY + secondY) / 2,
                         intersectionColor,
                         '图像交点',
+                        explicit[a].formula,
+                        segment: (previousX, x),
+                        other: explicit[b].formula,
                       ),
                     );
                   }
@@ -3019,6 +3065,9 @@ class MathCanvasState extends State<MathCanvas> {
                       (firstY + secondY) / 2,
                       intersectionColor,
                       '图像交点',
+                      explicit[a].formula,
+                      segment: (before.$1, after.$1),
+                      other: explicit[b].formula,
                     ),
                   );
                 }
@@ -3062,6 +3111,8 @@ class MathCanvasState extends State<MathCanvas> {
                           y1 + t * (y2 - y1),
                           intersectionColor,
                           '图像交点',
+                          explicit[a].formula,
+                          other: explicit[b].formula,
                         ),
                       );
                     }
@@ -3082,7 +3133,7 @@ class MathCanvasState extends State<MathCanvas> {
           point.y < bounds.$1 ||
           point.y > bounds.$2)
         continue;
-      if (unique.any((other) {
+      final index = unique.indexWhere((other) {
         if (other.kind != point.kind) return false;
         final xTolerance = coordinateTolerance(
           dart_math.max(other.x.abs(), point.x.abs()),
@@ -3092,9 +3143,12 @@ class MathCanvasState extends State<MathCanvas> {
         );
         return (other.x - point.x).abs() <= xTolerance &&
             (other.y - point.y).abs() <= yTolerance;
-      }))
-        continue;
-      unique.add(point);
+      });
+      if (index < 0) {
+        unique.add(point);
+      } else {
+        unique[index].coincident.add(point);
+      }
     }
     return unique;
   }
@@ -3243,6 +3297,36 @@ class MathCanvasState extends State<MathCanvas> {
     }
   }
 
+  (String, String)? _exactCoordinates(_GraphPoint marker) {
+    for (final point in [marker, ...marker.coincident]) {
+      final parsed = point.formula.parsed;
+      final other = point.other;
+      bool contains(FormulaEntry formula, double x) =>
+          (formula.domainMin == null || x >= formula.domainMin!) &&
+          (formula.domainMax == null || x <= formula.domainMax!) &&
+          _includesDomainX(formula, x);
+      final exact =
+          parsed == null ||
+              parsed.parameters.isNotEmpty ||
+              other?.parsed?.parameters.isNotEmpty == true
+          ? null
+          : exactGraphPoint(
+              parsed.normalizedExpression,
+              point.kind,
+              point.x,
+              point.y,
+              other: other?.parsed?.normalizedExpression,
+              segment: point.segment,
+              unitsPerPixel: (_xMax - _xMin) / _canvasWidth,
+              inDomain: (x) =>
+                  contains(point.formula, x) &&
+                  (other == null || contains(other, x)),
+            );
+      if (exact != null) return exact;
+    }
+    return null;
+  }
+
   void _inspectCharacteristicPoint(Offset position) {
     final bounds = _effectiveYBounds();
     for (final point in _characteristicPoints) {
@@ -3250,19 +3334,41 @@ class MathCanvasState extends State<MathCanvas> {
       final sy =
           (bounds.$2 - point.y) / (bounds.$2 - bounds.$1) * _canvasHeight;
       if ((Offset(sx, sy) - position).distance < 16) {
+        final exact = _exactCoordinates(point);
+        var showExact = false;
         showDialog<void>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: Text(_label(point.kind)),
-            content: Text(
-              'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(_label('关闭')),
+          builder: (context) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+              scrollable: true,
+              title: Text(_label(point.kind)),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    showExact && exact != null
+                        ? 'x = ${exact.$1}\ny = ${exact.$2}'
+                        : 'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
+                  ),
+                  if (exact == null)
+                    Text(
+                      _label('无法确定精确值，显示近似值'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ],
               ),
-            ],
+              actions: [
+                if (exact != null)
+                  TextButton(
+                    onPressed: () => update(() => showExact = !showExact),
+                    child: Text(_label(showExact ? '近似值' : '精确值')),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(_label('关闭')),
+                ),
+              ],
+            ),
           ),
         );
         break;

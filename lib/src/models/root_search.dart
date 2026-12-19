@@ -16,6 +16,7 @@ enum RootSearchStatus {
 /// Why refinement of a root candidate stopped.
 enum RootStop {
   sampledZero,
+  zeroInterval,
   endpointResidual,
   residual,
   precision,
@@ -85,12 +86,16 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
     return const RootSearchResult._(RootSearchStatus.invalidDomain);
   }
 
+  final includeStart = entry.domainStartExpression?.trim().isNotEmpty == true
+      ? entry.includeDomainStart
+      : entry.includeDomainMin;
+  final includeEnd = entry.domainEndExpression?.trim().isNotEmpty == true
+      ? entry.includeDomainEnd
+      : entry.includeDomainMax;
   var skippedInvalid = false;
   _Sample? sample(double x) {
-    if (x == entry.domainMin &&
-            (!entry.includeDomainMin || !entry.includeDomainStart) ||
-        x == entry.domainMax &&
-            (!entry.includeDomainMax || !entry.includeDomainEnd)) {
+    if ((x == entry.domainMin && !includeStart) ||
+        (x == entry.domainMax && !includeEnd)) {
       return null;
     }
     try {
@@ -140,6 +145,18 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
             previous.y != 0 ||
             sample(_between(previous.x, current.x, 0.5))?.y != 0) {
           candidates.add(RootCandidate._(x, x, x, 0, RootStop.sampledZero));
+        } else {
+          // Underflow and flat zero segments cannot isolate a root.
+          final run = candidates.removeLast();
+          candidates.add(
+            RootCandidate._(
+              run.lower,
+              x,
+              x.abs() < run.x.abs() ? x : run.x,
+              0,
+              RootStop.zeroInterval,
+            ),
+          );
         }
       } else if (previous != null && previous.y != 0) {
         if (previous.x == start && previous.y.sign == current.y.sign) {
@@ -167,6 +184,34 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
     before = previous;
     previous = current;
   }
+  // Even an isolated grid or refinement hit can come from underflow.
+  // Probe at the requested numerical resolution before trusting it.
+  for (var i = 0; i < candidates.length; i++) {
+    final hit = candidates[i];
+    if (hit.stop != RootStop.sampledZero) continue;
+    final step = 1e-12 * math.max(1, hit.x.abs());
+    final left = math.max(start, hit.x - step);
+    final right = math.min(end, hit.x + step);
+    bool zeroSegment(double other) {
+      final mid = _between(hit.x, other, 0.5);
+      return mid != other &&
+          mid != hit.x &&
+          sample(other)?.y == 0 &&
+          sample(mid)?.y == 0;
+    }
+
+    final zeroLeft = zeroSegment(left);
+    final zeroRight = zeroSegment(right);
+    if (zeroLeft || zeroRight) {
+      candidates[i] = RootCandidate._(
+        zeroLeft ? left : hit.x,
+        zeroRight ? right : hit.x,
+        hit.x,
+        0,
+        RootStop.zeroInterval,
+      );
+    }
+  }
   final status = !anyFinite
       ? RootSearchStatus.invalidDomain
       : candidates.isEmpty
@@ -183,7 +228,7 @@ RootSearchResult findRoots(FormulaEntry formula, double lower, double upper) {
 
 // Avoid overflowing the difference when the bounds have opposite signs.
 double _between(double a, double b, double t) =>
-    a < 0 && b > 0 ? a * (1 - t) + b * t : a + (b - a) * t;
+    a.sign != b.sign ? a * (1 - t) + b * t : a + (b - a) * t;
 
 RootCandidate _refine(
   _Sample left,

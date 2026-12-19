@@ -18,6 +18,13 @@ void main() {
       closeTo(0.4472135955, 1e-9),
       1,
     ]);
+    final shifted = findRoots(
+      const FormulaEntry(rawExpression: '(x-1000000000000)*(x-1000000000001)'),
+      1e12,
+      1e12 + 512,
+    );
+    expect(shifted.status, RootSearchStatus.found);
+    expect(shifted.candidates.map((r) => r.x), [1e12, 1e12 + 1]);
     const sine = FormulaEntry(rawExpression: 'sin(pi*x)', domainMax: 1);
     final endpoint = findRoots(sine, 0.5, 1).candidates.single;
     expect(endpoint.x, 1);
@@ -40,6 +47,15 @@ void main() {
     expect(root.x, closeTo(0.13579, 1e-9));
     expect(search('(x-0.13579)^2+1').status, RootSearchStatus.noCandidate);
     expect(search('0.00000000001').status, RootSearchStatus.noCandidate);
+    final plateau = search('x^1000').candidates.single;
+    expect(plateau.converged, isFalse);
+    expect(plateau.lower, lessThan(0));
+    expect(plateau.upper, greaterThan(0));
+    final refined = search("((x-0.123046875)^2+0.00000001)^50")
+        .candidates
+        .single;
+    expect(refined.stop, RootStop.zeroInterval);
+    expect(refined.converged, isFalse);
   });
 
   test('rebinds parameters and respects open and clipped domains', () {
@@ -57,6 +73,14 @@ void main() {
       RootSearchStatus.noCandidate,
     );
     expect(findRoots(formula, 1, 3).status, RootSearchStatus.invalidDomain);
+    const mixed = FormulaEntry(
+      rawExpression: 'x*(x-1)',
+      domainMin: 0,
+      includeDomainStart: false,
+      domainEndExpression: '1',
+      includeDomainMax: false,
+    );
+    expect(findRoots(mixed, 0, 1).candidates.map((root) => root.x), [0, 1]);
   });
 
   test('a sign flip across a pole or jump does not establish a root', () {

@@ -108,6 +108,7 @@ class _RootSearchDialogState extends State<RootSearchDialog> {
     for (final root in search.candidates) {
       final reason = switch (root.stop) {
         RootStop.sampledZero => '采样值为零',
+        RootStop.zeroInterval => '连续采样值为零，无法确认根的位置',
         RootStop.endpointResidual => '端点残差达到容差（单侧估计）',
         RootStop.residual => '区间宽度和残差达到容差',
         RootStop.precision => '达到浮点精度限制',
