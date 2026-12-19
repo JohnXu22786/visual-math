@@ -17,8 +17,11 @@ class MathExpressionParser {
     this._tokens,
     this._variables, [
     this._checked = false,
+    this._requireFinite = false,
   ]);
   final bool _checked;
+  final bool _requireFinite;
+  bool get _checkDomain => _checked || _requireFinite;
 
   final List<_Token> _tokens;
   final Set<String> _variables;
@@ -33,15 +36,19 @@ class MathExpressionParser {
   /// Parse [source] and return a compiled evaluator over [variables].
   /// With [checked], reject non-finite intermediate values and known
   /// underflows before an outer operation can hide them.
+  /// [requireFinite] alone checks intermediate finiteness without the
+  /// sign-certainty checks that would discard regular points like sin(π).
   static double Function(Map<String, num>) parse(
     String source, {
     required Iterable<String> variables,
     bool checked = false,
+    bool requireFinite = false,
   }) {
     final parser = MathExpressionParser._(
       _tokenize(source),
       variables.toSet(),
       checked,
+      requireFinite,
     );
     final expression = parser._parseExpression();
     if (!parser._isAtEnd) {
@@ -308,7 +315,7 @@ class MathExpressionParser {
   }
 
   _NumericExpression _guard(_NumericExpression expression) {
-    if (!_checked) return expression;
+    if (!_checkDomain) return expression;
     return (values) {
       final value = expression(values);
       if (value.isInfinite) throw const UncertainEvaluation();
@@ -390,9 +397,11 @@ class MathExpressionParser {
         );
         continue;
       }
-      expression = operation == '+'
-          ? (values) => left(values) + right(values)
-          : (values) => left(values) - right(values);
+      expression = _guard(
+        operation == '+'
+            ? (values) => left(values) + right(values)
+            : (values) => left(values) - right(values),
+      );
     }
     return expression;
   }
@@ -406,7 +415,7 @@ class MathExpressionParser {
       _position++;
       final left = expression;
       final right = _parseUnary();
-      if (_checked && operation != '%') {
+      if (_checkDomain && operation != '%') {
         expression = _checkedBinary(
           operation,
           left,
@@ -437,7 +446,7 @@ class MathExpressionParser {
     final base = _guard(_parsePrimary());
     if (!_match('^')) return base;
     final exponent = _parseUnary();
-    if (_checked) return _checkedBinary('pow', base, exponent, math.pow);
+    if (_checkDomain) return _checkedBinary('pow', base, exponent, math.pow);
     return (values) => math.pow(base(values), exponent(values));
   }
 
@@ -446,7 +455,7 @@ class MathExpressionParser {
     if (token.kind == _TokenKind.number) {
       _position++;
       final number = double.parse(token.text);
-      if (_checked &&
+      if (_checkDomain &&
           number == 0 &&
           RegExp('[1-9]').hasMatch(token.text.split(RegExp('[eE]')).first)) {
         return (_) => throw const UncertainEvaluation();
@@ -483,7 +492,7 @@ class MathExpressionParser {
     final unary = _unaryFunctions[name];
     if (unary != null && arguments.length == 1) {
       final argument = arguments.single;
-      if (_checked && const {'ln', 'log', 'artanh'}.contains(name)) {
+      if (_checkDomain && const {'ln', 'log', 'artanh'}.contains(name)) {
         return (values) {
           final input = argument(values).toDouble();
           if (name == 'artanh' ? input.abs() >= 1 : input <= 0)
@@ -501,7 +510,7 @@ class MathExpressionParser {
           return unary(input);
         };
       }
-      if (_checked &&
+      if (_checkDomain &&
           const {'sin', 'cos', 'tan', 'sec', 'cot', 'csc'}.contains(name)) {
         final half = const {'cos', 'sec', 'tan', 'cot'}.contains(name);
         final whole = const {'sin', 'csc', 'tan', 'cot'}.contains(name);
@@ -522,12 +531,21 @@ class MathExpressionParser {
                 name == 'cos' ||
                 (name == 'tan' && fraction <= rounding) ||
                 (name == 'cot' && (0.5 - fraction).abs() <= rounding);
+            if (!_checked && zero) {
+              // Keep ordinary zeros, including when used as a denominator.
+              final halfTurns = (2 * turns).roundToDouble();
+              if (halfTurns.abs() < 1e14 &&
+                  angle == halfTurns * (math.pi / 2)) {
+                return 0.0;
+              }
+              return unary(angle);
+            }
             throw UncertainEvaluation(nearZero: zero);
           }
           return unary(angle);
         };
       }
-      if (_checked &&
+      if (_checkDomain &&
           const {'exp', 'sech', 'csch', 'tanh', 'coth'}.contains(name)) {
         final hyperbolicLimit = name == 'tanh' || name == 'coth';
         return (values) {
@@ -535,7 +553,7 @@ class MathExpressionParser {
           if (input == 0 && (name == 'coth' || name == 'csch'))
             throw const FormatException('Division by zero');
           final value = unary(input);
-          if (hyperbolicLimit ? value.abs() == 1 : value == 0)
+          if (hyperbolicLimit ? _checked && value.abs() == 1 : value == 0)
             throw const UncertainEvaluation();
           return value;
         };
@@ -546,7 +564,7 @@ class MathExpressionParser {
     if (binary != null && arguments.length == 2) {
       final first = arguments[0];
       final second = arguments[1];
-      if (_checked) return _checkedBinary(name, first, second, binary);
+      if (_checkDomain) return _checkedBinary(name, first, second, binary);
       return (values) =>
           binary(first(values).toDouble(), second(values).toDouble());
     }
