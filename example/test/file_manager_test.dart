@@ -839,6 +839,22 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Files returns to the examples menu via Back', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExampleMenu(documentStorage: MemoryDrawings(), isEnglish: true),
+      ),
+    );
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FilesPage), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(ExampleMenu), findsOneWidget);
+    expect(find.byType(FilesPage), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   for (final labels in [
     (
       language: 'en',
