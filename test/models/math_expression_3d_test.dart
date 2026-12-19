@@ -700,6 +700,32 @@ void main() {
   });
 
   group('Expression3D - surface sampling', () {
+    test('leaves the drawing grid open across an off-grid pole', () {
+      for (final pole in [0.1, 0.166667]) {
+        final mesh = Expression3D.surface('1/(x-$pole)')
+            .sampleSurfaceGrid(gridX: 30, gridY: 30);
+        expect(mesh.indices, hasLength(29 * 30 * 6));
+        for (var i = 0; i < mesh.indices.length; i += 3) {
+          final sides = mesh.indices
+              .sublist(i, i + 3)
+              .map((index) => mesh.vertices[index].x < pole);
+          expect(sides.toSet(), hasLength(1));
+        }
+      }
+    });
+
+    test('keeps steep continuous folds between grid points connected', () {
+      for (final formula in [
+        '1000000*(y-0.1)^2',
+        '(x-0.1)/((x-0.1)^2+0.00000001)',
+        '(x-0.1)/((x-0.1)^2+10^(-30))',
+      ]) {
+        final mesh = Expression3D.surface(formula)
+            .sampleSurfaceGrid(gridX: 30, gridY: 30);
+        expect(mesh.indices, hasLength(30 * 30 * 6), reason: formula);
+      }
+    });
+
     test('sampleSurfaceGrid returns proper mesh data', () {
       final expr = Expression3D.surface('x^2 + y^2');
       final mesh = expr.sampleSurfaceGrid(
