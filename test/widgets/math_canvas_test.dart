@@ -792,6 +792,233 @@ void main() {
       expect(reportedPoints, plottedPoints);
     });
 
+    testWidgets(
+      '2D parametric endpoints coexist with a strict region boundary',
+      (tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: MathCanvas())),
+        );
+        final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+        await canvas.setFormulas(const [
+          FormulaEntry(
+            rawExpression: '(t,floor(t))',
+            domainMin: 0,
+            domainMax: 1,
+            color: Colors.green,
+          ),
+          FormulaEntry(rawExpression: 'x^2+y^2=1', color: Colors.red),
+        ]);
+        await tester.pumpAndSettle();
+        Future<void> tap(String text) async {
+          await tester.tap(find.text(text));
+          await tester.pumpAndSettle();
+        }
+
+        await tester.tap(find.byTooltip('视图设置'));
+        await tester.pumpAndSettle();
+        expect(find.text('曲线交点'), findsNothing);
+        await tap('复合区域');
+        await tap('绘制');
+        final graph = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((w) => w.painter)
+            .whereType<GraphPainter>()
+            .single;
+        expect(graph.dashedCurves, isNotEmpty);
+        final endpoint = graph.curves.singleWhere(
+          (line) => line.length == 1 && line.first['t'] == 1,
+        );
+        expect(graph.curveColors[graph.curves.indexOf(endpoint)], Colors.green);
+        expect(graph.dashedCurves.contains(endpoint), isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test('2D parametric clipping rejects a distant diagonal', () {
+      final recorder = TestRecordingCanvas();
+      const GraphPainter(
+        xMin: -2,
+        xMax: 2,
+        yMin: -2,
+        yMax: 2,
+        showAxes: false,
+        showGrid: false,
+        curves: [
+          [
+            {'t': 0, 'x': -10000, 'y': -9900},
+            {'t': 1, 'x': 5625, 'y': 5725},
+          ],
+        ],
+      ).paint(recorder, const Size(300, 300));
+      expect(
+        recorder.invocations.where(
+          (call) =>
+              call.invocation.memberName == #drawPath ||
+              call.invocation.memberName == #drawLine,
+        ),
+        isEmpty,
+      );
+      const GraphPainter(
+        xMin: -2,
+        xMax: 2,
+        yMin: -2,
+        yMax: 2,
+        showAxes: false,
+        showGrid: false,
+        curves: [
+          [
+            {'t': 0, 'x': -10000, 'y': 0},
+            {'t': 1, 'x': 5625, 'y': 0},
+          ],
+        ],
+      ).paint(recorder, const Size(300, 300));
+      expect(
+        recorder.invocations.where(
+          (call) => call.invocation.memberName == #drawPath,
+        ),
+        isNotEmpty,
+      );
+      const GraphPainter(
+        xMin: -2,
+        xMax: 2,
+        yMin: -2,
+        yMax: 2,
+        showAxes: false,
+        showGrid: false,
+        curves: [
+          [
+            {'t': 0, 'x': 1, 'y': 0, 'endpoint': 1},
+            {'t': 1, 'x': 1, 'y': 1},
+          ],
+          [
+            {'t': 3, 'x': 1, 'y': -1},
+            {'t': 4, 'x': 1, 'y': 0, 'endpoint': 0},
+          ],
+        ],
+      ).paint(recorder, const Size(300, 300));
+      final lastMarker = recorder.invocations.lastWhere(
+        (call) => call.invocation.memberName == #drawCircle,
+      );
+      expect(lastMarker.invocation.positionalArguments[1], 4.5);
+    });
+
+    testWidgets(
+      '2D parametric samples respect open t bounds and can be inspected',
+      (tester) async {
+        final key = GlobalKey<MathCanvasState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 300,
+                child: MathCanvas(key: key),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await key.currentState!.setViewport(-2, -2, 2, 2);
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t,0)',
+            domainStartExpression: '',
+            domainEndExpression: '',
+            includeDomainStart: false,
+            includeDomainEnd: false,
+          ),
+        ]);
+        final open = key.currentState!.curvePoints;
+        expect(open.first['t'], greaterThan(0));
+        expect(open.last['t'], lessThan(2 * math.pi));
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t,t)',
+            domainStartExpression: 'ceil(sin(pi))',
+            domainEndExpression: '1',
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.first['t'], 0);
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t,floor(t))',
+            domainStartExpression: '0',
+            domainMax: 1,
+            includeDomainMax: false,
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.last['t'], lessThan(1));
+        for (final y in ['ceil(1+t)', 't*t']) {
+          await key.currentState!.setFormulas([
+            FormulaEntry(
+              rawExpression: '(t,$y)',
+              domainMin: 0,
+              domainMax: 1,
+              includeDomainMin: false,
+            ),
+          ]);
+          final point = key.currentState!.curvePoints.first;
+          expect(point['endpoint'], 0);
+          expect(point['t'], greaterThan(0));
+          expect(point['y'], closeTo(y == 't*t' ? 0 : 2, 1e-9));
+        }
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(1000000000000*t,0)',
+            domainMin: 0,
+            domainMax: 1,
+            includeDomainMin: false,
+          ),
+        ]);
+        expect(key.currentState!.curvePoints.first['x'], closeTo(0, 2 / 300));
+        expect(key.currentState!.curvePoints.first['endpoint'], 0);
+        for (final include in [true, false]) {
+          await key.currentState!.setFormulas([
+            FormulaEntry(
+              rawExpression: '(t,floor(t))',
+              domainMin: 0,
+              domainMax: 1,
+              includeDomainMax: include,
+            ),
+          ]);
+          await tester.pump();
+          final last = key.currentState!.curveSegments.last;
+          if (include) {
+            expect(last.single['y'], 1);
+            expect(last.single['endpoint'], 1);
+          } else {
+            expect(last.last['t'], lessThan(1));
+            expect(last.last['y'], 0);
+          }
+        }
+        await key.currentState!.setFormulas([
+          const FormulaEntry(
+            rawExpression: '(t-11,0)',
+            domainStartExpression: '10',
+            domainEndExpression: '12',
+            includeDomainStart: false,
+            includeDomainEnd: false,
+          ),
+        ]);
+        await tester.pump();
+        final points = key.currentState!.curvePoints;
+        expect(points.first['t'], greaterThan(10));
+        expect(points.last['t'], lessThan(12));
+        await tester.tapAt(tester.getCenter(find.byType(MathCanvas)));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('t = 11'), findsOneWidget);
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('视图设置'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('特征点显示'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('t = 10.'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     testWidgets('domain expressions clip curves and exclude open endpoints', (
       tester,
     ) async {

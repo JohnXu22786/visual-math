@@ -102,7 +102,7 @@ class _ImplicitSurfaceDialogState extends State<ImplicitSurfaceDialog> {
                 ),
                 Text(
                   '${label('未覆盖或部分覆盖的网格')}\n'
-                  '${label('非有限值')} ${result.invalidCells} · '
+                  '${label('非有限值或精度不足')} ${result.invalidCells} · '
                   '${label('未收敛')} ${result.failedCells} · '
                   '${label('退化')} ${result.flatCells}',
                 ),

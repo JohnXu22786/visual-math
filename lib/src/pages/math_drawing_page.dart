@@ -27,6 +27,7 @@ import '../widgets/math_formula_field.dart';
 import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
+import '../widgets/root_search_dialog.dart';
 import 'math_workspace_options.dart';
 
 /// A complete math workspace with formula editing, graphing, and 3D geometry.
@@ -846,8 +847,14 @@ class MathDrawingPageState extends State<MathDrawingPage>
       domainEndExpression: formula.domainEndExpression,
       includeDomainStart: formula.includeDomainStart,
       includeDomainEnd: formula.includeDomainEnd,
-      domainMin: _resolveDomainEndpoint(formula.domainMinController.text),
-      domainMax: _resolveDomainEndpoint(formula.domainMaxController.text),
+      domainMin: _resolveDomainEndpoint(
+        formula.domainMinController.text,
+        parsed,
+      ),
+      domainMax: _resolveDomainEndpoint(
+        formula.domainMaxController.text,
+        parsed,
+      ),
       domainMinExpression: formula.domainMinController.text,
       domainMaxExpression: formula.domainMaxController.text,
       includeDomainMin: formula.includeDomainMin,
@@ -2264,6 +2271,26 @@ class MathDrawingPageState extends State<MathDrawingPage>
       hiddenPlot3D: entry.hiddenPlot3D,
       identity: entry.identity,
     );
+    if ((entry.parsed ?? MathExpression.fromInput(entry.rawExpression)).type ==
+        MathExpressionType.parametric) {
+      formula.domainStartExpression = entry.usesLegacyTStart
+          ? entry.domainStartExpression!
+          : entry.domainMinExpression.isNotEmpty
+          ? entry.domainMinExpression
+          : entry.domainMin?.toString() ?? '';
+      formula.domainEndExpression = entry.usesLegacyTEnd
+          ? entry.domainEndExpression!
+          : entry.domainMaxExpression.isNotEmpty
+          ? entry.domainMaxExpression
+          : entry.domainMax?.toString() ?? '';
+      formula.includeDomainStart = entry.usesLegacyTStart
+          ? entry.includeDomainStart
+          : entry.includeDomainMin;
+      formula.includeDomainEnd = entry.usesLegacyTEnd
+          ? entry.includeDomainEnd
+          : entry.includeDomainMax;
+      return formula;
+    }
     formula.domainMinController.text = entry.domainMinExpression.isNotEmpty
         ? entry.domainMinExpression
         : (entry.domainStartExpression ?? entry.domainMin?.toString() ?? '');
@@ -2515,8 +2542,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   bool _hasInvalidDomainOrder() {
     for (final entry in _plottedFormulas) {
-      final lower = _resolveDomainEndpoint(entry.domainMinExpression);
-      final upper = _resolveDomainEndpoint(entry.domainMaxExpression);
+      final lower = _resolveDomainEndpoint(
+        entry.domainMinExpression,
+        entry.parsed,
+      );
+      final upper = _resolveDomainEndpoint(
+        entry.domainMaxExpression,
+        entry.parsed,
+      );
+      if (entry.parsed?.type == MathExpressionType.parametric &&
+          (lower ?? 0) >= (upper ?? 2 * dart_math.pi))
+        return true;
       if ((entry.domainMinExpression.isNotEmpty && lower == null) ||
           (entry.domainMaxExpression.isNotEmpty && upper == null) ||
           (lower != null && upper != null && lower >= upper)) {
@@ -2638,14 +2674,23 @@ class MathDrawingPageState extends State<MathDrawingPage>
         );
         return;
       }
-      final domainStart = _parseDomainBound(
+      final domainStart = MathExpression.resolveDomainBound(
         f.domainStartExpression,
         parameterValues,
+        parametric: parsed.type == MathExpressionType.parametric,
       );
-      final domainEnd = _parseDomainBound(
+      final domainEnd = MathExpression.resolveDomainBound(
         f.domainEndExpression,
         parameterValues,
+        parametric: parsed.type == MathExpressionType.parametric,
       );
+      if (parsed.type == MathExpressionType.parametric &&
+          (domainParameters.contains('t') ||
+              (domainStart ?? 0) >= (domainEnd ?? 2 * dart_math.pi))) {
+        if (skipInvalid) continue;
+        _showError('请设置递增的有限参数区间，端点不能含 t。');
+        return;
+      }
       if ((f.domainStartExpression.trim().isNotEmpty && domainStart == null) ||
           (f.domainEndExpression.trim().isNotEmpty && domainEnd == null) ||
           (domainStart != null &&
@@ -2712,7 +2757,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  double? _resolveDomainEndpoint(String input) {
+  double? _resolveDomainEndpoint(String input, [MathExpression? curve]) {
     if (input.trim().isEmpty) return null;
     final expression = MathExpression.fromInput(input);
     if (!expression.isValid) return null;
@@ -2720,6 +2765,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       for (final name in expression.parameters)
         if (_parameters.containsKey(name)) name: _parameters[name]!.value,
     };
+    if (curve?.type == MathExpressionType.parametric) {
+      return MathExpression.resolveDomainBound(input, values, parametric: true);
+    }
     try {
       final value = expression.withParameters(values).evaluator(0);
       return value.isFinite ? value : null;
@@ -2747,14 +2795,22 @@ class MathDrawingPageState extends State<MathDrawingPage>
             for (final name in entry.parsed!.parameters)
               if (_parameters.containsKey(name)) name: _parameters[name]!.value,
           }),
-          domainMin: _resolveDomainEndpoint(entry.domainMinExpression),
-          domainMax: _resolveDomainEndpoint(entry.domainMaxExpression),
+          domainMin: _resolveDomainEndpoint(
+            entry.domainMinExpression,
+            entry.parsed,
+          ),
+          domainMax: _resolveDomainEndpoint(
+            entry.domainMaxExpression,
+            entry.parsed,
+          ),
           clearDomainMin:
               entry.domainMinExpression.isNotEmpty &&
-              _resolveDomainEndpoint(entry.domainMinExpression) == null,
+              _resolveDomainEndpoint(entry.domainMinExpression, entry.parsed) ==
+                  null,
           clearDomainMax:
               entry.domainMaxExpression.isNotEmpty &&
-              _resolveDomainEndpoint(entry.domainMaxExpression) == null,
+              _resolveDomainEndpoint(entry.domainMaxExpression, entry.parsed) ==
+                  null,
         ),
     ];
     if (mounted) {
@@ -2812,13 +2868,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _refreshParameterPlots3D();
     _syncController();
     widget.controller?.onParameterChanged?.call(name, parameter);
-  }
-
-  double? _parseDomainBound(
-    String source,
-    Map<String, double> parameterValues,
-  ) {
-    return MathExpression.resolveDomainBound(source, parameterValues);
   }
 
   Object3D? _sampleFormula3D(
@@ -3125,6 +3174,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final result = await showDialog<(String, String, bool, bool)?>(
       context: context,
       builder: (_) => _DomainEditorDialog(
+        parametric:
+            _currentView == ViewMode.mode2D &&
+            MathExpression.fromInput(formula.controller.text).type ==
+                MathExpressionType.parametric,
         title: labels
             .resolve('公式 {index} 定义域')
             .replaceAll('{index}', '${index + 1}'),
@@ -4525,6 +4578,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   label: Text(resolve('选择函数与分析位置')),
                 ),
               ),
+              if (selected != null)
+                TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) =>
+                        RootSearchDialog(formula: selected, resolve: resolve),
+                  ),
+                  icon: const Icon(Icons.search, size: 18),
+                  label: Text(resolve('数值求根')),
+                ),
               const SizedBox(height: 6),
               Text(
                 derivativeDescription(),
@@ -5203,6 +5266,7 @@ typedef _DiscardedFormulaDraft = ({
 
 /// State for a single formula row.
 class _DomainEditorDialog extends StatefulWidget {
+  final bool parametric;
   final String title;
   final String lowerExpression;
   final String upperExpression;
@@ -5213,6 +5277,7 @@ class _DomainEditorDialog extends StatefulWidget {
   final String Function(String sourceText) labelResolver;
 
   const _DomainEditorDialog({
+    required this.parametric,
     required this.title,
     required this.lowerExpression,
     required this.upperExpression,
@@ -5351,7 +5416,9 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _lower.text.isEmpty ? '−∞' : _label('左端点'),
+                              label: _lower.text.isEmpty
+                                  ? (widget.parametric ? '0' : '−∞')
+                                  : _label('左端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = true;
@@ -5371,7 +5438,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                           .surfaceContainerLow,
                                     ),
                                     child: Text(
-                                      '−∞',
+                                      widget.parametric ? '0' : '−∞',
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -5401,7 +5468,9 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _upper.text.isEmpty ? '+∞' : _label('右端点'),
+                              label: _upper.text.isEmpty
+                                  ? (widget.parametric ? '2π' : '+∞')
+                                  : _label('右端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = false;
@@ -5421,7 +5490,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                           .surfaceContainerLow,
                                     ),
                                     child: Text(
-                                      '+∞',
+                                      widget.parametric ? '2π' : '+∞',
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -5455,7 +5524,13 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   ),
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: Text(_label('空端点表示无界区间；端点支持公式参数。')),
+                    child: Text(
+                      _label(
+                        widget.parametric
+                            ? '参数 t 默认从 0 到 2π，端点支持公式参数。点击曲线查看附近采样点。'
+                            : '空端点表示无界区间；端点支持公式参数。',
+                      ),
+                    ),
                   ),
                   Align(
                     alignment: Alignment.centerLeft,

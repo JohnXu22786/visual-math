@@ -61,6 +61,7 @@ class ImplicitSurface {
     if (expression.length > 256) throw const FormatException('表达式最长为 256 个字符。');
     const variables = ['x', 'y', 'z'];
     final fields = <_Field>[];
+    final String source;
     try {
       final sides = expression
           .split('=')
@@ -72,7 +73,7 @@ class ImplicitSurface {
           MathExpressionParser.parse(side, variables: variables);
         }
       }
-      final source = sides.length == 1
+      source = sides.length == 1
           ? sides.first
           : '(${sides.first})-(${sides.last})';
       // Extra sign fields can reveal even powers and absolute values. Every
@@ -84,10 +85,32 @@ class ImplicitSurface {
           variables: variables,
         ).toSet().take(3),
       ]) {
-        final evaluate = MathExpressionParser.parse(code, variables: variables);
+        final evaluate = MathExpressionParser.parse(
+          code,
+          variables: variables,
+          requireFinite: true,
+        );
+        final verifyZero = MathExpressionParser.parse(
+          code,
+          variables: variables,
+          checked: true,
+        );
         fields.add((p) {
           try {
-            return evaluate({'x': p.x, 'y': p.y, 'z': p.z});
+            final coordinates = {'x': p.x, 'y': p.y, 'z': p.z};
+            final value = evaluate(coordinates);
+            // A rounded zero bypasses bracket refinement. Reject it when
+            // checked arithmetic detects that a nonzero addend was lost.
+            if (value == 0) {
+              try {
+                verifyZero(coordinates);
+              } on UncertainEvaluation catch (error) {
+                // The finite evaluator also recognizes exact multiples of
+                // half-pi where the sign checker cannot certify a sign.
+                if (!error.nearZero) rethrow;
+              }
+            }
+            return value;
           } catch (_) {
             return double.nan;
           }
@@ -96,7 +119,14 @@ class ImplicitSurface {
     } catch (_) {
       throw const FormatException('请输入含 x、y、z 的有效表达式或等式。');
     }
-    return _IsoGrid(minimum, maximum, resolution, tolerance, fields).build();
+    return _IsoGrid(
+      minimum,
+      maximum,
+      resolution,
+      tolerance,
+      fields,
+      source,
+    ).build();
   }
 }
 
@@ -108,7 +138,25 @@ class _IsoGrid {
   final int n;
   final double tolerance;
   final List<_Field> fields;
-  _IsoGrid(this.lo, this.hi, this.n, this.tolerance, this.fields);
+  final String source;
+  _IsoGrid(this.lo, this.hi, this.n, this.tolerance, this.fields, this.source);
+
+  late final bool _continuousBox = _continuous(lo, hi);
+
+  bool _continuous(Point3D a, Point3D b) {
+    (double, double) range(double x, double y) =>
+        (math.min(x, y), math.max(x, y));
+    return MathExpressionParser.isContinuousOn(
+      source,
+      variables: const ['x', 'y', 'z'],
+      substitutions: const {},
+      intervals: {
+        'x': range(a.x, b.x),
+        'y': range(a.y, b.y),
+        'z': range(a.z, b.z),
+      },
+    );
+  }
 
   final crossings = <(Point3D, Point3D), Point3D>{};
   final vertices = <Point3D, int>{};
@@ -317,8 +365,11 @@ class _IsoGrid {
       if (i >= minimumStep &&
           math.max(leftMagnitude, rightMagnitude) <= scale * precision &&
           f.abs() <= tolerance &&
-          original.abs() <= tolerance)
-        return mid;
+          original.abs() <= tolerance) {
+        // A removable singularity can look like a converged sign change.
+        if (_continuousBox || _continuous(left, right)) return mid;
+        break;
+      }
     }
     failed.add(cell);
     return null;

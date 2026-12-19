@@ -32,6 +32,8 @@ void main() {
     );
     expect(translated.mesh.indices, isNotEmpty);
     expect(translated.failedCells, 0);
+    final trig = ImplicitSurface.sample('cos(pi*x)=0');
+    expect(trig.mesh.vertices.map((p) => p.x).toSet(), {-1.5, -0.5, 0.5, 1.5});
     final rounded = ImplicitSurface.sample(
       'x*x=0.01',
       minimum: Point3D.origin,
@@ -104,6 +106,17 @@ void main() {
   });
 
   test('non-finite regions and unresolved poles do not become triangles', () {
+    for (final expression in ['1/(1/x)', 'exp(-1000*x)']) {
+      final result = ImplicitSurface.sample(expression);
+      expect(result.mesh.indices, isEmpty, reason: expression);
+      expect(result.invalidCells, greaterThan(0), reason: expression);
+    }
+    final cancellation = ImplicitSurface.sample(
+      '1e16+(x^2+1)=1e16',
+      resolution: 4,
+    );
+    expect(cancellation.mesh.indices, isEmpty);
+    expect(cancellation.invalidCells, greaterThan(0));
     final partial = ImplicitSurface.sample('sqrt(x)-z');
     expect(partial.invalidCells, greaterThan(0));
     expect(partial.mesh.vertices, isNotEmpty);
@@ -117,6 +130,9 @@ void main() {
     final jump = ImplicitSurface.sample('floor(x)-0.000001');
     expect(jump.mesh.indices, isEmpty);
     expect(jump.failedCells, greaterThan(0));
+    final removable = ImplicitSurface.sample('(x-0.13)^2/(x-0.13)');
+    expect(removable.mesh.indices, isEmpty);
+    expect(removable.incompleteCenters, isNotEmpty);
     final decimalPole = ImplicitSurface.sample('1/(x-0.13)');
     expect(decimalPole.invalidCells, greaterThan(0));
     expect(decimalPole.mesh.indices, isEmpty);
