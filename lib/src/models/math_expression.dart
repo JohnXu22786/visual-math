@@ -1,6 +1,8 @@
 import 'math_expression_parser.dart';
 import 'math_input_catalog.dart';
 
+part 'parametric_curve.dart';
+
 /// The type of a math expression.
 enum MathExpressionType {
   /// Explicit y = f(x) — a single-valued function of x.
@@ -8,6 +10,9 @@ enum MathExpressionType {
 
   /// Implicit f(x,y) = 0 — a contour/relation in the plane.
   implicit,
+
+  /// Ordered curve (x(t), y(t)) in the plane.
+  parametric,
 }
 
 /// Represents a single math expression with its various forms.
@@ -52,6 +57,8 @@ class MathExpression {
   /// For implicit equations: evaluates f(x, y). Null for explicit.
   final double Function(double, double)? implicitEvaluator;
 
+  final _ParametricCurve? _curve;
+
   /// Whether this expression is valid (non-empty and parseable).
   bool get isValid => rawExpression.isNotEmpty && _parseError == null;
 
@@ -71,8 +78,10 @@ class MathExpression {
     this.explicitParameterValues = const {},
     required this.evaluator,
     this.implicitEvaluator,
+    _ParametricCurve? curve,
     String? parseError,
-  }) : _parseError = parseError;
+  }) : _curve = curve,
+       _parseError = parseError;
 
   /// Create a [MathExpression] from user input.
   ///
@@ -93,6 +102,42 @@ class MathExpression {
         evaluator: (_) => 0.0,
         parseError: null,
       );
+    }
+
+    final pair = _coordinatePair(trimmed);
+    if (pair != null) {
+      try {
+        final x = _normalizeExpression(pair.$1);
+        final y = _normalizeExpression(pair.$2);
+        final normalized = '($x,$y)';
+        if (RegExp(r'\b[xy]\b').hasMatch(normalized)) {
+          throw const FormatException('参数曲线请使用 t 作为自变量');
+        }
+        final names = _extractParameters(normalized)..remove('t');
+        return MathExpression._(
+          rawExpression: trimmed,
+          normalizedExpression: normalized,
+          type: MathExpressionType.parametric,
+          latexDisplay: trimmed.contains('=')
+              ? _toLatexDisplay(trimmed)
+              : 'r(t) = $trimmed',
+          parameters: names,
+          evaluator: (_) => double.nan,
+          curve: _ParametricCurve(x, y, names),
+        ).withParameters(parameterValues);
+      } on FormatException catch (error) {
+        return MathExpression._(
+          rawExpression: trimmed,
+          normalizedExpression: '',
+          type: MathExpressionType.parametric,
+          latexDisplay: trimmed.contains('=')
+              ? _toLatexDisplay(trimmed)
+              : 'r(t) = $trimmed',
+          parameters: {},
+          evaluator: (_) => double.nan,
+          parseError: error.toString(),
+        );
+      }
     }
 
     // Strip prefix: y = ..., f(x) = ...
@@ -211,7 +256,9 @@ class MathExpression {
     String? error;
 
     try {
-      if (type == MathExpressionType.implicit) {
+      if (_curve != null) {
+        evalFn = evaluator;
+      } else if (type == MathExpressionType.implicit) {
         final eqParts = normalizedExpression.split('=');
         if (eqParts.length == 2) {
           final implicitExpr = _normalizeExpression(
@@ -246,6 +293,7 @@ class MathExpression {
           ((double x) {
             throw error ?? 'Unknown parse error';
           }),
+      curve: _curve,
       implicitEvaluator: implicitFn,
       parseError: error,
     );
@@ -261,6 +309,7 @@ class MathExpression {
     parameterValues: Map.unmodifiable(parameterValues),
     explicitParameterValues: Map.unmodifiable(explicitParameterValues),
     evaluator: evaluator,
+    curve: _curve,
     implicitEvaluator: implicitEvaluator,
     parseError: parseError,
   );
@@ -282,10 +331,17 @@ class MathExpression {
   /// Sample the function into contiguous finite runs within [xMin]..[xMax].
   /// Invalid samples split runs so graph renderers do not join across
   /// discontinuities such as vertical asymptotes.
+  /// For a parametric pair the interval is in t, [numPoints] seeds adaptive
+  /// sampling, and [parametricTolerance] is a per-coordinate chord error
+  /// target in world units at interior probes, not a global error bound.
+  /// [onParametricGap] receives rejected t intervals and whether an invalid
+  /// sample was observed, as opposed to a finite but unresolved edge.
   List<List<Map<String, double>>> samplePointSegments({
     double xMin = -10,
     double xMax = 10,
     int numPoints = 200,
+    double parametricTolerance = 0.001,
+    void Function(double start, double end, bool invalid)? onParametricGap,
   }) {
     if (!isValid ||
         !xMin.isFinite ||
@@ -294,6 +350,18 @@ class MathExpression {
         !(xMax - xMin).isFinite ||
         numPoints < 2) {
       return [];
+    }
+
+    if (_curve != null) {
+      if (!parametricTolerance.isFinite || parametricTolerance <= 0) return [];
+      return _curve.sample(
+        parameterValues,
+        xMin,
+        xMax,
+        numPoints - 1,
+        parametricTolerance,
+        onParametricGap,
+      );
     }
 
     final step = (xMax - xMin) / (numPoints - 1);
