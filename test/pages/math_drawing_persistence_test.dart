@@ -492,6 +492,78 @@ void main() {
     expect(find.text('有未保存的更改'), findsOneWidget);
   });
 
+  testWidgets(
+    'implicit local analysis selects both coordinates on a narrow canvas',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MathDrawingPage(
+            controller: controller,
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            options: const MathWorkspaceOptions(
+              show3D: false,
+              showFormulaEditor: false,
+              showKeyboard: false,
+            ),
+            initialDocument: MathDrawingDocument(
+              name: 'Circle',
+              drawing: MathDrawingSnapshot(
+                showLocalAnalysis2D: true,
+                formulas: [
+                  FormulaEntry(rawExpression: '(cos(t),sin(t))'),
+                  FormulaEntry(rawExpression: 'x^2+y^2=25'),
+                ],
+                parameters: const {},
+                activeView: ViewMode.mode2D,
+                activeTool: ConstructionTool.move,
+                viewport2D: Viewport.defaultViewport(),
+                camera3D: const Camera3D(),
+                projection3D: ProjectionType.parallel,
+                scene3D: const [],
+              ),
+            ),
+          ),
+        ),
+      );
+      await _pumpWorkspace(tester);
+      MathCanvas canvas() => tester.widget<MathCanvas>(find.byType(MathCanvas));
+      expect(canvas().localAnalysis, isA<ImplicitAnalysisResult>());
+      expect(canvas().localAnalysis!.derivative, isNull);
+      expect(find.text('数值求根'), findsNothing);
+      expect(find.text('区间性质'), findsNothing);
+      await tester.tap(find.text('选择函数与分析位置'));
+      await _pumpWorkspace(tester);
+      await tester.enterText(find.byType(TextField).first, '3');
+      await tester.enterText(find.byType(TextField).last, '4');
+      await tester.tap(find.text('完成'));
+      await _pumpWorkspace(tester);
+      expect(canvas().localAnalysis!.derivative, closeTo(-0.75, 1e-7));
+      expect(find.textContaining('|F|'), findsOneWidget);
+      await tester.tap(find.byTooltip('视图设置'));
+      await _pumpWorkspace(tester);
+      await tester.ensureVisible(find.text('复合区域'));
+      await tester.tap(find.text('复合区域'));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.text('绘制'));
+      await _pumpWorkspace(tester);
+      final height = tester.getSize(find.byType(MathCanvas)).height;
+      await tester.binding.setSurfaceSize(Size(320, 640 - height + 190));
+      await _pumpWorkspace(tester);
+      await tester.tap(find.byTooltip('收起局部分析'));
+      await _pumpWorkspace(tester);
+      expect(find.textContaining('网格近似').hitTestable(), findsOneWidget);
+      expect(canvas().localAnalysis!.derivative, closeTo(-0.75, 1e-7));
+      await tester.tap(find.byTooltip('展开局部分析'));
+      await _pumpWorkspace(tester);
+      expect(find.textContaining('|F|'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('local analysis toggles and restores on a narrow canvas', (
     tester,
   ) async {

@@ -1,7 +1,11 @@
+import 'dart:math' as math;
+
 import 'math_expression_parser.dart';
 import 'math_input_catalog.dart';
 
 part 'parametric_curve.dart';
+part 'curve_geometry.dart';
+part 'polar_curve.dart';
 
 /// The type of a math expression.
 enum MathExpressionType {
@@ -59,6 +63,18 @@ class MathExpression {
 
   final _ParametricCurve? _curve;
 
+  /// Whether this expression evaluates a Cartesian coordinate pair in t.
+  bool get isParametricPair => _curve != null && polarRelation == null;
+
+  /// Polar curves use '='. Inequalities compare a nonnegative radial distance
+  /// to the sampled radius. Cartesian expressions return null.
+  String? get polarRelation => _curve?.relation;
+
+  /// Whether the parameter interval is specified in degrees.
+  bool get usesDegrees => _curve?.degrees ?? false;
+
+  double get defaultParameterEnd => usesDegrees ? 360 : 2 * math.pi;
+
   /// Whether this expression is valid (non-empty and parseable).
   bool get isValid => rawExpression.isNotEmpty && _parseError == null;
 
@@ -103,6 +119,9 @@ class MathExpression {
         parseError: null,
       );
     }
+
+    final polar = _parsePolar(trimmed, parameterValues);
+    if (polar != null) return polar;
 
     final pair = _coordinatePair(trimmed);
     if (pair != null) {
@@ -224,6 +243,7 @@ class MathExpression {
     String? source,
     Map<String, double> parameterValues, {
     bool parametric = false,
+    bool polar = false,
   }) {
     if (source == null || source.trim().isEmpty || source.contains('=')) {
       return null;
@@ -237,7 +257,10 @@ class MathExpression {
       return null;
     }
     try {
+      if (expression.type != MathExpressionType.explicit) return null;
       if (parametric && expression.parameters.contains('t')) return null;
+      if (polar && expression.parameters.any({'theta', 'deg', 'r'}.contains))
+        return null;
       final value = parametric
           ? MathExpressionParser.parse(
               expression.normalizedExpression,
@@ -328,7 +351,8 @@ class MathExpression {
     if (_curve == null || !t.isFinite) return null;
     final bindings = {...parameterValues, 't': t};
     try {
-      return (_curve.x(bindings), _curve.y(bindings));
+      final point = _curve.evaluate(bindings);
+      return (point['x']!, point['y']!);
     } catch (_) {
       return null;
     }
@@ -355,11 +379,14 @@ class MathExpression {
   /// sampling, and [parametricTolerance] is a per-coordinate chord error
   /// target in world units at interior probes, not a global error bound.
   /// [onParametricGap] receives rejected t intervals and their causes.
+  /// For polar regions [polarClipRadius] can omit chord refinement when
+  /// all probes lie beyond the viewport. Returned samples remain unclipped.
   List<List<Map<String, double>>> samplePointSegments({
     double xMin = -10,
     double xMax = 10,
     int numPoints = 200,
     double parametricTolerance = 0.001,
+    double polarClipRadius = double.infinity,
     void Function(double start, double end, ParametricGap reason)?
     onParametricGap,
   }) {
@@ -380,6 +407,7 @@ class MathExpression {
         xMax,
         numPoints - 1,
         parametricTolerance,
+        polarClipRadius,
         onParametricGap,
       );
     }

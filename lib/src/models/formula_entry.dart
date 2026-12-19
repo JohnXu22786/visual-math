@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'math_expression.dart';
@@ -77,7 +75,7 @@ class FormulaEntry {
   /// True for unresolved endpoints or an empty or reversed plotting interval.
   bool get hasInvalidDomain =>
       (parsed?.type == MathExpressionType.parametric &&
-          (domainMin ?? 0) >= (domainMax ?? 2 * math.pi)) ||
+          (domainMin ?? 0) >= (domainMax ?? parsed!.defaultParameterEnd)) ||
       (domainMin != null && domainMax != null && domainMax! <= domainMin!) ||
       domainMin?.isFinite == false ||
       domainMax?.isFinite == false ||
@@ -105,6 +103,7 @@ class FormulaEntry {
             lower,
             bindings,
             parametric: parametric,
+            polar: parsed?.polarRelation != null,
           );
     final max = upper.isEmpty
         ? domainMax
@@ -112,6 +111,7 @@ class FormulaEntry {
             upper,
             bindings,
             parametric: parametric,
+            polar: parsed?.polarRelation != null,
           );
     return copyWith(
       domainMin: min,

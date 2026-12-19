@@ -1244,6 +1244,27 @@ String englishWorkspaceLabel(String source) =>
       '俯视 xOy': 'Top view xOy',
       '删除对象': 'Delete object',
       '取消': 'Cancel',
+      '网格中心示例': 'Sample cell centers',
+      '分辨率风险网格': 'Potentially under-resolved cells',
+      '三角形': 'Triangles',
+      '隐式曲面': 'Implicit surface',
+      '已收敛顶点的最大残差': 'Max converged vertex residual',
+      '采样未确认曲面。': 'Sampling could not confirm a surface.',
+      '未覆盖或部分覆盖的网格': 'Skipped or partially covered cells',
+      '非有限值或精度不足': 'Non-finite or uncertain',
+      '退化': 'Degenerate',
+      '每轴网格数 (4–32)': 'Cells per axis (4–32)',
+      '顶点容差 |F|': 'Vertex tolerance |F|',
+      '闭盒内的数值重建。高曲率、薄层、切触和奇异处可能漏采或误连，不能保证拓扑完整。': 'Numerical reconstruction in a closed box. High curvature, thin sheets, tangencies and singularities can cause gaps or false connections. Topology is uncertain.',
+      '各轴范围须在 ±10000 内，跨度至少为 1e-7。':
+          'Each axis must stay within ±10000 and span at least 1e-7.',
+      '每轴网格数须为 4–32，容差须为 1e-12 至 0.1。':
+          'Use 4–32 cells per axis and a tolerance from 1e-12 to 0.1.',
+      '表达式最长为 256 个字符。': 'Limit expressions to 256 characters.',
+      '请输入含 x、y、z 的有效表达式或等式。':
+          'Enter a valid expression or equation in x, y and z.',
+      '计算量超限，请降低网格数或缩小范围。':
+          'Work limit reached. Reduce the grid size or narrow the bounds.',
       '坐标轴': 'Axes',
       '填充色': 'Fill color',
       '展开图': 'Unfold net',
