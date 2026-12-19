@@ -762,6 +762,36 @@ void main() {
     MathParameterControls controls(WidgetTester tester) => tester
         .widget<MathParameterControls>(find.byType(MathParameterControls));
 
+    testWidgets('2D parametric bounds and radius follow shared sliders', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestApp(initialExpression: '(A*cos(t), A*sin(t))'),
+      );
+      await tester.pumpAndSettle();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+      expect(controls(tester).parameters.keys, ['A']);
+      expect(canvas(tester).curvePoints.last['t'], closeTo(6.283185307, 1e-8));
+      await tester.tap(find.byTooltip('公式操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('设置定义域'));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(fields.last, 'A');
+      await tester.tap(find.text('应用'));
+      await tester.pumpAndSettle();
+      expect(canvas(tester).curvePoints.last['t'], 1);
+      controls(tester)
+          .onChanged('A', controls(tester).parameters['A']!.withValue(2));
+      await tester.pump();
+      expect(canvas(tester).curvePoints.first['x'], 2);
+      expect(canvas(tester).curvePoints.last['t'], 2);
+    });
+
     testWidgets(
       'shared sliders update committed curves without submitting drafts',
       (tester) async {

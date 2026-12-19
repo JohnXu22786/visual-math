@@ -2517,6 +2517,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
     for (final entry in _plottedFormulas) {
       final lower = _resolveDomainEndpoint(entry.domainMinExpression);
       final upper = _resolveDomainEndpoint(entry.domainMaxExpression);
+      if (entry.parsed?.type == MathExpressionType.parametric &&
+          (lower ?? 0) >= (upper ?? 2 * dart_math.pi))
+        return true;
       if ((entry.domainMinExpression.isNotEmpty && lower == null) ||
           (entry.domainMaxExpression.isNotEmpty && upper == null) ||
           (lower != null && upper != null && lower >= upper)) {
@@ -2646,6 +2649,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         f.domainEndExpression,
         parameterValues,
       );
+      if (parsed.type == MathExpressionType.parametric &&
+          (domainParameters.contains('t') ||
+              (domainStart ?? 0) >= (domainEnd ?? 2 * dart_math.pi))) {
+        if (skipInvalid) continue;
+        _showError('请设置递增的有限参数区间，端点不能含 t。');
+        return;
+      }
       if ((f.domainStartExpression.trim().isNotEmpty && domainStart == null) ||
           (f.domainEndExpression.trim().isNotEmpty && domainEnd == null) ||
           (domainStart != null &&
@@ -3125,6 +3135,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final result = await showDialog<(String, String, bool, bool)?>(
       context: context,
       builder: (_) => _DomainEditorDialog(
+        parametric:
+            _currentView == ViewMode.mode2D &&
+            MathExpression.fromInput(formula.controller.text).type ==
+                MathExpressionType.parametric,
         title: labels
             .resolve('公式 {index} 定义域')
             .replaceAll('{index}', '${index + 1}'),
@@ -5203,6 +5217,7 @@ typedef _DiscardedFormulaDraft = ({
 
 /// State for a single formula row.
 class _DomainEditorDialog extends StatefulWidget {
+  final bool parametric;
   final String title;
   final String lowerExpression;
   final String upperExpression;
@@ -5213,6 +5228,7 @@ class _DomainEditorDialog extends StatefulWidget {
   final String Function(String sourceText) labelResolver;
 
   const _DomainEditorDialog({
+    required this.parametric,
     required this.title,
     required this.lowerExpression,
     required this.upperExpression,
@@ -5351,7 +5367,9 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _lower.text.isEmpty ? '−∞' : _label('左端点'),
+                              label: _lower.text.isEmpty
+                                  ? (widget.parametric ? '0' : '−∞')
+                                  : _label('左端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = true;
@@ -5371,7 +5389,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                           .surfaceContainerLow,
                                     ),
                                     child: Text(
-                                      '−∞',
+                                      widget.parametric ? '0' : '−∞',
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -5401,7 +5419,9 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              label: _upper.text.isEmpty ? '+∞' : _label('右端点'),
+                              label: _upper.text.isEmpty
+                                  ? (widget.parametric ? '2π' : '+∞')
+                                  : _label('右端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
                                 _editingLower = false;
@@ -5421,7 +5441,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                           .surfaceContainerLow,
                                     ),
                                     child: Text(
-                                      '+∞',
+                                      widget.parametric ? '2π' : '+∞',
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -5455,7 +5475,13 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   ),
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: Text(_label('空端点表示无界区间；端点支持公式参数。')),
+                    child: Text(
+                      _label(
+                        widget.parametric
+                            ? '参数 t 默认从 0 到 2π，端点支持公式参数。点击曲线查看附近采样点。'
+                            : '空端点表示无界区间；端点支持公式参数。',
+                      ),
+                    ),
                   ),
                   Align(
                     alignment: Alignment.centerLeft,

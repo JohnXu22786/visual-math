@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'math_expression.dart';
@@ -40,7 +42,7 @@ class FormulaEntry {
   /// The previous 3D plot retained while this row is hidden.
   final Object3D? hiddenPlot3D;
 
-  /// Optional lower/upper x-domain expressions, stored exactly as entered.
+  /// Optional lower/upper x-domain (or parametric t-domain) expressions, stored exactly as entered.
   final String? domainStartExpression;
   final String? domainEndExpression;
   final bool includeDomainStart;
@@ -49,7 +51,7 @@ class FormulaEntry {
   /// Current parameter values (only relevant if [parsed] has parameters).
   final Map<String, double> parameterValues;
 
-  /// Optional numeric x interval resolved from the formula's endpoint inputs.
+  /// Optional numeric x or t interval resolved from the formula's endpoint inputs.
   final double? domainMin;
   final double? domainMax;
   final bool includeDomainMin;
@@ -60,6 +62,19 @@ class FormulaEntry {
 
   /// True for unresolved endpoints or an empty or reversed plotting interval.
   bool get hasInvalidDomain =>
+      (parsed?.type == MathExpressionType.parametric &&
+          ((domainMin ?? 0) >= (domainMax ?? 2 * math.pi) ||
+              [
+                domainStartExpression,
+                domainEndExpression,
+                domainMinExpression,
+                domainMaxExpression,
+              ].any(
+                (input) =>
+                    input != null &&
+                    input.isNotEmpty &&
+                    MathExpression.fromInput(input).parameters.contains('t'),
+              ))) ||
       (domainMin != null && domainMax != null && domainMax! <= domainMin!) ||
       domainMin?.isFinite == false ||
       domainMax?.isFinite == false ||
