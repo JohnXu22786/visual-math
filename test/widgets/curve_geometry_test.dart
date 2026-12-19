@@ -42,4 +42,22 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('polar formulas retain domain actions without pair geometry', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'r(deg)=deg/90+sin(theta)',
+          initialMathematicalMode: false,
+          initialShowWebView: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('公式操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('设置定义域'), findsOneWidget);
+    expect(find.text('参数曲线几何'), findsNothing);
+  });
 }

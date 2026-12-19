@@ -76,6 +76,10 @@ void main() {
     'cusps, corners and incompatible second derivatives withhold frames',
     () {
       expect(
+        measure('(t,max(0.00000002*abs(t),t^2))', start: -1, end: 1).tangent,
+        isNull,
+      );
+      expect(
         measure(
           '(t,0.000001*t*abs(t)*max(0,1-2000*abs(t)))',
           start: -1,
@@ -126,6 +130,13 @@ void main() {
     },
   );
   test('invalid, uncertain, unresolved and open intervals stay distinct', () {
+    expect(
+      measure('(t,floor(2^44*t)/2^44)', start: -0.5, end: 0.5).tangent,
+      isNull,
+    );
+    expect(measure('(t-(t%1),0)', end: 1e9, t: 0.5).length, isNull);
+    expect(measure('(floor(t),0)', end: 1e9, t: 0.5).length, isNull);
+    expect(measure("r(deg)=2").lengthStatus, CurveStatus.invalid);
     expect(measure('(t+floor(t/1000000),0)', end: 1000000).length, isNull);
     expect(measure('(1/t,t)').lengthStatus, CurveStatus.invalid);
     expect(measure('(t,exp(1000))').lengthStatus, CurveStatus.uncertain);
@@ -140,6 +151,14 @@ void main() {
   });
   test('short intervals do not mask curvature through rounding', () {
     expect(
+      measure(
+        '(t,min(t^2,0.000000000000001))',
+        start: -0.5,
+        end: 0.5,
+      ).curvature,
+      anyOf(isNull, closeTo(2, 1e-6)),
+    );
+    expect(
       measure('(0.000001*t,1+0.00000000001*t^2)', end: 2).curvature,
       isNull,
     );
@@ -149,6 +168,12 @@ void main() {
     expect(g.curvature, isNull);
   });
   test('oscillations aliased on the first grids cannot certify a line', () {
+    final thin = measure(
+      '(1000000*min(t,1-t,0.25),max(0,1-2048*abs(t-1/256)))',
+      end: 1,
+      t: 0.5,
+    );
+    expect(thin.signedArea, anyOf(isNull, closeTo(-488.28125, 1e-4)));
     final peak = measure('(t,max(0,1-100000*abs(t-0.1)))', end: 1, t: 0.1);
     expect(peak.length, anyOf(isNull, closeTo(2.99998, 1e-6)));
     final spike = measure('(t,max(0,1-2048*abs(t-1/256)))', end: 1, t: 0.5);

@@ -54,7 +54,10 @@ CurveGeometry analyzeCurve(
 }) {
   final curve = expression._curve;
   final span = end - start;
-  if (curve == null || !span.isFinite || span <= 0) {
+  if (curve == null ||
+      !expression.isParametricPair ||
+      !span.isFinite ||
+      span <= 0) {
     return const CurveGeometry._(
       CurveStatus.invalid,
       CurveStatus.invalid,
@@ -73,7 +76,8 @@ CurveGeometry analyzeCurve(
     }
     values['t'] = u;
     try {
-      final p = _Vector(curve.x(values), curve.y(values));
+      final sample = curve.evaluate(values);
+      final p = _Vector(sample['x']!, sample['y']!);
       if (p.x.isFinite && p.y.isFinite) return p;
     } on UncertainEvaluation {
       sampleFailure = CurveStatus.uncertain;
@@ -86,11 +90,19 @@ CurveGeometry analyzeCurve(
     throw CurveStatus.invalid;
   }
 
+  // Even a monotone staircase can match every chord and derivative
+  // stencil. Rounding and remainder operations need a continuity proof.
+  final mayJump = RegExp(r'%|\b(?:floor|ceil|round)\s*\(')
+      .hasMatch(expression.normalizedExpression);
   final probes = <double, _Vector>{};
   var local = CurveStatus.converged;
   (double, double)? tangent;
   double? curvature, curvatureError, vectorError;
   try {
+    if (mayJump) {
+      at(t);
+      throw CurveStatus.uncertain;
+    }
     final frame = _frameAt((u) => probes[u] = at(u), t, start, end);
     tangent = (frame.$1.x, frame.$1.y);
     curvature = frame.$2;
@@ -103,7 +115,7 @@ CurveGeometry analyzeCurve(
 
   try {
     if (sampleFailure != null) throw sampleFailure!;
-    if (!includeStart || !includeEnd) throw CurveStatus.uncertain;
+    if (mayJump || !includeStart || !includeEnd) throw CurveStatus.uncertain;
     final origin = at(start);
     final gap = origin.distanceTo(at(end));
     // Midpoint speed from the secant gives |Δr| per panel. The same
@@ -153,10 +165,12 @@ CurveGeometry analyzeCurve(
     if (failure != null) throw failure!;
     // Any inscribed polygon is a lower bound on length, including narrow
     // features resolved by adaptive probes but missed by a regular grid.
-    var lowerBound = 0.0;
+    var lowerBound = 0.0, polygonArea = 0.0;
     var last = origin;
     void append(_Vector next) {
       lowerBound += next.distanceTo(last);
+      final p = last - origin, q = next - origin;
+      polygonArea += (p.x * q.y - p.y * q.x) / 2;
       last = next;
     }
 
@@ -185,13 +199,17 @@ CurveGeometry analyzeCurve(
       }
       if (previous != null) {
         final dl = (length - previous.$1).abs();
+        // Thin features can alter signed area without measurably changing
+        // length. Check the adaptive polygon too, allowing for chord error.
         final da = (area - previous.$2).abs();
+        final polygonDelta = (area - polygonArea).abs();
+        final areaScale = math.max(area.abs(), length * length * 1e-4);
         // Allow only a few floating-point rounding units of endpoint drift.
         final closed = gap <= 2e-15 * length;
         if (lowerBound <= length * (1 + 1e-8) &&
             dl <= 1e-8 * length &&
             (!closed ||
-                da <= 1e-8 * math.max(area.abs(), length * length * 1e-4))) {
+                da <= 1e-8 * areaScale && polygonDelta <= 1e-6 * areaScale)) {
           return CurveGeometry._(
             CurveStatus.converged,
             closed ? CurveStatus.converged : CurveStatus.notClosed,
@@ -199,7 +217,7 @@ CurveGeometry analyzeCurve(
             length: length,
             lengthError: dl,
             signedArea: closed ? area : null,
-            areaError: closed ? da : null,
+            areaError: closed ? math.max(da, polygonDelta) : null,
             curvature: curvature,
             tangent: tangent,
             curvatureError: curvatureError,
@@ -320,14 +338,22 @@ CurveGeometry analyzeCurve(
   for (var step = direction / 4; step.abs() > minStep; step /= 2) {
     for (final side in [step, if (t != start && t != end) -step]) {
       final (velocity, acceleration) = estimate(side);
-      final noise = math.max(1, p.magnitude) * 1e-14 / step / step;
+      // Only the normal component of acceleration contributes to curvature.
+      // A large tangential displacement must not hide resolved normal motion.
+      final scaleX =
+          p.x.abs() + v.x.abs() * step.abs() + a.x.abs() * step * step;
+      final scaleY =
+          p.y.abs() + v.y.abs() * step.abs() + a.y.abs() * step * step;
+      final projectedScale =
+          tangent.x.abs() * scaleY + tangent.y.abs() * scaleX;
+      final noise = (projectedScale + t.abs() * speed) * 1e-14 / step / step;
       final difference = (signedCurvature(velocity, acceleration) - curvature)
           .abs();
       final curvatureNoise = noise / speed / speed;
       if (difference > curvatureNoise) {
         curvatureError = math.max(curvatureError, difference);
       }
-      if (difference > 4 * coarseError + curvatureNoise) {
+      if (difference > 4 * coarseError + curvatureNoise + 1e-10) {
         throw CurveStatus.unstable;
       }
       if (!(velocity.distanceTo(v) <= 1e-5 * speed)) throw CurveStatus.unstable;

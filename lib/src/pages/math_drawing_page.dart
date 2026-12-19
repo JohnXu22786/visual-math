@@ -2552,7 +2552,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         entry.parsed,
       );
       if (entry.parsed?.type == MathExpressionType.parametric &&
-          (lower ?? 0) >= (upper ?? 2 * dart_math.pi))
+          (lower ?? 0) >= (upper ?? entry.parsed!.defaultParameterEnd))
         return true;
       if ((entry.domainMinExpression.isNotEmpty && lower == null) ||
           (entry.domainMaxExpression.isNotEmpty && upper == null) ||
@@ -2679,15 +2679,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
         f.domainStartExpression,
         parameterValues,
         parametric: parsed.type == MathExpressionType.parametric,
+        polar: parsed.polarRelation != null,
       );
       final domainEnd = MathExpression.resolveDomainBound(
         f.domainEndExpression,
         parameterValues,
         parametric: parsed.type == MathExpressionType.parametric,
+        polar: parsed.polarRelation != null,
       );
       if (parsed.type == MathExpressionType.parametric &&
           (domainParameters.contains('t') ||
-              (domainStart ?? 0) >= (domainEnd ?? 2 * dart_math.pi))) {
+              (domainStart ?? 0) >=
+                  (domainEnd ?? parsed.defaultParameterEnd))) {
         if (skipInvalid) continue;
         _showError('请设置递增的有限参数区间，端点不能含 t。');
         return;
@@ -2767,7 +2770,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
         if (_parameters.containsKey(name)) name: _parameters[name]!.value,
     };
     if (curve?.type == MathExpressionType.parametric) {
-      return MathExpression.resolveDomainBound(input, values, parametric: true);
+      return MathExpression.resolveDomainBound(
+        input,
+        values,
+        parametric: true,
+        polar: curve!.polarRelation != null,
+      );
     }
     try {
       final value = expression.withParameters(values).evaluator(0);
@@ -3175,10 +3183,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final result = await showDialog<(String, String, bool, bool)?>(
       context: context,
       builder: (_) => _DomainEditorDialog(
-        parametric:
-            _currentView == ViewMode.mode2D &&
-            MathExpression.fromInput(formula.controller.text).type ==
-                MathExpressionType.parametric,
+        expression: _currentView == ViewMode.mode2D
+            ? MathExpression.fromInput(formula.controller.text)
+            : null,
         title: labels
             .resolve('公式 {index} 定义域')
             .replaceAll('{index}', '${index + 1}'),
@@ -4244,8 +4251,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 ),
               ),
               if (_currentView == ViewMode.mode2D &&
-                  MathExpression.fromInput(f.controller.text).type ==
-                      MathExpressionType.parametric)
+                  MathExpression.fromInput(f.controller.text).isParametricPair)
                 PopupMenuItem(
                   value: 'geometry',
                   child: ListTile(
@@ -5300,7 +5306,13 @@ typedef _DiscardedFormulaDraft = ({
 
 /// State for a single formula row.
 class _DomainEditorDialog extends StatefulWidget {
-  final bool parametric;
+  final MathExpression? expression;
+  bool get parametric => expression?.type == MathExpressionType.parametric;
+  String get upperHint => expression?.usesDegrees == true
+      ? '360'
+      : parametric
+      ? '2π'
+      : '+∞';
   final String title;
   final String lowerExpression;
   final String upperExpression;
@@ -5311,7 +5323,7 @@ class _DomainEditorDialog extends StatefulWidget {
   final String Function(String sourceText) labelResolver;
 
   const _DomainEditorDialog({
-    required this.parametric,
+    required this.expression,
     required this.title,
     required this.lowerExpression,
     required this.upperExpression,
@@ -5503,7 +5515,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                 if (mounted) setState(() {});
                               },
                               label: _upper.text.isEmpty
-                                  ? (widget.parametric ? '2π' : '+∞')
+                                  ? widget.upperHint
                                   : _label('右端点'),
                               onModeChanged: (_) {},
                               onActivate: () => setState(() {
@@ -5524,7 +5536,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                           .surfaceContainerLow,
                                     ),
                                     child: Text(
-                                      widget.parametric ? '2π' : '+∞',
+                                      widget.upperHint,
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -5560,7 +5572,11 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                     alignment: Alignment.centerLeft,
                     child: Text(
                       _label(
-                        widget.parametric
+                        widget.expression?.polarRelation != null
+                            ? (widget.expression!.usesDegrees
+                                  ? '极角单位为度，默认 0 到 360。输入 720 可绘制两圈。有限角度采样可能遗漏高频细节。'
+                                  : '极角单位为弧度，默认 0 到 2π。输入 4π 可绘制两圈。有限角度采样可能遗漏高频细节。')
+                            : widget.parametric
                             ? '参数 t 默认从 0 到 2π，端点支持公式参数。点击曲线查看附近采样点。'
                             : '空端点表示无界区间；端点支持公式参数。',
                       ),

@@ -107,6 +107,32 @@ For `MathExpressionType.parametric`, use `samplePointSegments` with `xMin`
 and `xMax` as t bounds. Samples carry `t`, `x` and `y`. The scalar evaluator
 returns NaN for coordinate pairs.
 
+### Polar curves and regions
+
+In 2D, try `r(theta)=a*cos(3*theta)` for a rose, `r=1+cos(θ)` for a
+cardioid or `r(deg)=deg/360` for a spiral. Set the angular interval
+with the same domain editor and brackets. Use `r(theta)` for radians
+(default 0 to 2π) or `r(deg)` for degrees (0 to 360). For two turns,
+set the upper bound to 4π or 720 respectively. In either mode `theta`
+(or θ) is the angle in radians, `deg` is its degree value and trig functions
+take radians. Negative radii plot on the opposite ray (θ + π).
+
+For a region, enter `r(theta)<=2*cos(theta)` or `r(deg)>1`. Each angle
+contributes the **nonnegative distances** satisfying the inequality.
+For a negative bound, the first relation includes no distances and the
+second includes the whole ray. Repeated turns form one union. A strict
+radial limit is dashed. Solid and dashed cuts indicate included and excluded
+angular endpoints. Faint cuts mark sampling gaps where boundary membership
+is uncertain.
+
+Polar expressions use the parametric sampler. Samples include the interval
+parameter `t`, radians `theta` and signed bound `r`. For regions the
+Cartesian boundary coordinates use max(0, r). Finite angular sampling can
+miss high-frequency details and discontinuities. Intervals beyond 4096
+turns are reported as unresolved. After about 131,000 evaluations the
+sampler finishes the current seed, marks the remaining interval unresolved
+and checks the final endpoint separately.
+
 The canvases do not include an editor, formula list, or workspace navigation.
 Use `MathDrawingPage` for the complete workspace. For a focused 3D canvas:
 
