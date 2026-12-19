@@ -23,6 +23,16 @@ void main() {
     expect(find.byType(MathCanvas), findsOneWidget);
     expect(find.byType(MathKeyboard), findsOneWidget);
     expect(find.text('a = 1'), findsOneWidget);
+    expect(find.byIcon(Icons.calculate_outlined), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.keyboard_hide));
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsNothing);
+
+    await tester.tap(find.byTooltip('展开数学键盘'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    expect(find.text('a = 1'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
