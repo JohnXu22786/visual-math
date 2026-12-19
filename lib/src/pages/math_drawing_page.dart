@@ -4024,25 +4024,28 @@ class MathDrawingPageState extends State<MathDrawingPage>
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          // ---- Left spacing before color indicator ----
-          const SizedBox(width: 4),
-
-          // ---- Color indicator (tappable) ----
-          GestureDetector(
-            onTap: () => _showColorPicker(index),
-            child: Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: f.color,
-                shape: BoxShape.circle,
-                border: hasChanged
-                    ? Border.all(color: cs.primary, width: 2)
-                    : null,
+          SizedBox.square(
+            dimension: MathUiTokens.swatchTapTarget,
+            child: IconButton(
+              tooltip: widget.options.presentation.labels.withIndex(
+                widget.options.presentation.labels.formulaColorLabel,
+                index + 1,
+              ),
+              onPressed: () => _showColorPicker(index),
+              iconSize: 22,
+              icon: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: f.color,
+                  shape: BoxShape.circle,
+                  border: hasChanged
+                      ? Border.all(color: cs.primary, width: 2)
+                      : null,
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 12),
 
           // A retained editor per row keeps its structural cursor and undo.
           Expanded(
