@@ -88,6 +88,32 @@ class MathExpressionParser {
     }
   }
 
+  /// Whether structural evidence establishes continuity on a neighborhood,
+  /// including domain restrictions on trigonometric and reciprocal functions.
+  static bool isContinuousOn(
+    String source, {
+    required Iterable<String> variables,
+    required Map<String, double> substitutions,
+    required Map<String, (double, double)> intervals,
+  }) {
+    try {
+      return _RootEvidenceParser(
+            _tokenize(source),
+            variables.toSet(),
+            substitutions: substitutions,
+            intervals: intervals,
+          ).parse().continuous ||
+          hasContinuousRange(
+            source,
+            variables: variables,
+            substitutions: substitutions,
+            intervals: intervals,
+          );
+    } on FormatException {
+      return false;
+    }
+  }
+
   /// Whether arithmetic bounds establish a finite, continuous value
   /// throughout the supplied intervals.
   static bool hasContinuousRange(
