@@ -26,6 +26,12 @@ class StartupSequenceState {
   final int completedDocuments;
   final int totalDocuments;
 
+  double? get progress {
+    if (phase == StartupSequencePhase.completionPending) return 1.0;
+    if (phase != StartupSequencePhase.audit || totalDocuments == 0) return null;
+    return completedDocuments / totalDocuments;
+  }
+
   bool get canEnterShell => phase == StartupSequencePhase.ready;
   bool get isRunning =>
       phase == StartupSequencePhase.preferences ||
@@ -97,6 +103,8 @@ class StartupSequenceController extends ChangeNotifier {
           _state = StartupSequenceState(
             phase: StartupSequencePhase.completionPending,
             audit: result,
+            completedDocuments: _state.totalDocuments,
+            totalDocuments: _state.totalDocuments,
           );
           notifyListeners();
           await _wait(remaining);
