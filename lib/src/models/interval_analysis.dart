@@ -98,9 +98,13 @@ IntervalAnalysis analyzeIntervals(
     expression.normalizedExpression,
     variables: ['x', ...expression.parameters],
     checked: true,
-    onRoundedSum: () => uncertain = true,
+    allowApproximateZeros: true,
+    onCancellation: (scale) {
+      if (scale > 0) uncertain = true;
+    },
   );
   var discontinuous = roots.skippedInvalid;
+  var hasValidSample = false;
   double? value(double x) {
     if (x < start ||
         x > end ||
@@ -109,7 +113,10 @@ IntervalAnalysis analyzeIntervals(
       return null;
     try {
       final y = evaluate({...expression.parameterValues, 'x': x});
-      if (y.isFinite) return y;
+      if (y.isFinite) {
+        hasValidSample = true;
+        return y;
+      }
       discontinuous = true;
       return null;
     } on UncertainEvaluation {
@@ -150,9 +157,10 @@ IntervalAnalysis analyzeIntervals(
       uncertain = true;
       continue;
     }
+    final xs = [for (var j = 1; j < 8; j++) a + j * h];
     final ys = <double>[];
-    for (var j = 1; j < 8; j++) {
-      final y = value(a + j * h);
+    for (final x in xs) {
+      final y = value(x);
       if (y == null) break;
       ys.add(y);
     }
@@ -163,7 +171,13 @@ IntervalAnalysis analyzeIntervals(
     // differences are too small, also compare the full six-substep span.
     final tolerance = scale * 5e-16;
     final curvatureTolerance = 2 * tolerance;
-    final differences = [for (var j = 1; j < ys.length; j++) ys[j] - ys[j - 1]];
+    // Normalize each increment to its nominal span. Rounded probe
+    // coordinates need not be equally spaced, even for a straight line.
+    double increment(int from, int to) =>
+        (ys[to] - ys[from]) * ((to - from) * h / (xs[to] - xs[from]));
+    final differences = [
+      for (var j = 1; j < ys.length; j++) increment(j - 1, j),
+    ];
     final changes = [
       for (var j = 1; j < differences.length; j++)
         differences[j] - differences[j - 1],
@@ -175,7 +189,7 @@ IntervalAnalysis analyzeIntervals(
     }
     double? sampledZero;
     if (ys.where((y) => y == 0).length == 1) {
-      sampledZero = a + (ys.indexOf(0) + 1) * h;
+      sampledZero = xs[ys.indexOf(0)];
     }
     // A genuine jump retains most of its height under subdivision.
     // Subdivide both sides of a nonlinear increment. A jump against
@@ -188,7 +202,7 @@ IntervalAnalysis analyzeIntervals(
       double nextX,
       double nextY, [
       int depth = 0,
-      double? initial,
+      double? previousMismatch,
     ]) {
       final midX = x + (nextX - x) / 2;
       if (midX == x || midX == nextX) return false;
@@ -200,20 +214,25 @@ IntervalAnalysis analyzeIntervals(
       falls |= y - mid > tolerance || mid - nextY > tolerance;
       final l = (mid - y).abs(), r = (nextY - mid).abs();
       final peakHalf = math.max(l, r);
-      final magnitude = initial ?? math.max((nextY - y).abs(), peakHalf);
-      final mismatch = ((mid - y) - (nextY - mid)).abs();
-      if (mismatch <= tolerance * 2 + peakHalf * 0.05) return false;
-      if (depth >= 5)
-        return peakHalf > magnitude / 8 + tolerance &&
-            peakHalf > 0.8 * (nextY - y).abs();
-      return jump(x, y, midX, mid, depth + 1, magnitude) ||
-          jump(midX, mid, nextX, nextY, depth + 1, magnitude);
+      final ratio = (midX - x) / (nextX - midX);
+      final mismatch = ((mid - y) - (nextY - mid) * ratio).abs();
+      // Smooth second differences shrink under subdivision. A jump
+      // survives even when its height is small compared with the slope.
+      if (mismatch <= tolerance * 2) return false;
+      if (previousMismatch != null &&
+          mismatch < previousMismatch * 0.5 &&
+          mismatch <= peakHalf * 0.05) {
+        return false;
+      }
+      if (depth >= 5) return mismatch >= previousMismatch! * 0.8;
+      return jump(x, y, midX, mid, depth + 1, mismatch) ||
+          jump(midX, mid, nextX, nextY, depth + 1, mismatch);
     }
 
-    if ((left != null && jump(a, left, a + h, ys.first)) ||
-        (right != null && jump(b - h, ys.last, b, right)) ||
+    if ((left != null && jump(a, left, xs.first, ys.first)) ||
+        (right != null && jump(xs.last, ys.last, b, right)) ||
         differences.asMap().keys.any(
-          (j) => jump(a + (j + 1) * h, ys[j], a + (j + 2) * h, ys[j + 1]),
+          (j) => jump(xs[j], ys[j], xs[j + 1], ys[j + 1]),
         )) {
       discontinuous = true;
       uncertain = true;
@@ -315,7 +334,7 @@ IntervalAnalysis analyzeIntervals(
     final curvature = classify(
       changes,
       curvatureTolerance,
-      (ys.last - ys[3]) - (ys[3] - ys.first),
+      increment(3, 6) - increment(0, 3),
     );
     if (slope == 0 && peak > tolerance) {
       // An unresolved turn may instead be a singularity (even-order pole).
@@ -324,6 +343,12 @@ IntervalAnalysis analyzeIntervals(
         discontinuous = true;
       }
       continue;
+    }
+    // Checked trigonometric zeros can have a large absolute residual
+    // in the unchecked root search when the function is scaled.
+    if (sign != 0) {
+      if (left == 0) zeros.add(a);
+      if (right == 0) zeros.add(b);
     }
     final previous = intervals.lastOrNull;
     final adjacent = previous != null && previous.upper == a && left != null;
@@ -350,6 +375,11 @@ IntervalAnalysis analyzeIntervals(
       slope: slope,
       curvature: curvature,
     ));
+  }
+  // An unchecked root scan can miss a division by zero hidden inside
+  // another operation. Numerical uncertainty alone cannot rule out a domain.
+  if (!hasValidSample && discontinuous && !uncertain) {
+    return const IntervalAnalysis._(IntervalStatus.invalidDomain);
   }
   if (intervals.length > count ~/ 4) uncertain = true;
   return IntervalAnalysis._(

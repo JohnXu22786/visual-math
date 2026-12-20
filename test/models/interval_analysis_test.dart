@@ -5,6 +5,13 @@ void main() {
   IntervalAnalysis scan(String source) =>
       analyzeIntervals(FormulaEntry(rawExpression: source), -2, 2);
 
+  test('distinguishes trigonometric inflections from reciprocal poles', () {
+    expect(scan('sin(pi*x)').inflections, [-1, 0, 1]);
+    final reciprocal = scan('1/sin(pi*x)');
+    expect(reciprocal.inflections, isEmpty);
+    expect(reciprocal.discontinuous, isTrue);
+  });
+
   test('partitions crossings, extrema and a nonstationary inflection', () {
     final result = scan('x^3-3*x');
     expect(result.inflections, [closeTo(0, 1e-5)]);
@@ -63,6 +70,20 @@ void main() {
     );
   });
 
+  test('accounts for unequal probe spacing on a shifted line', () {
+    final line = analyzeIntervals(
+      const FormulaEntry(rawExpression: 'x-1'),
+      1,
+      1.1,
+    );
+    expect(line.discontinuous, isFalse);
+    final part = line.intervals.single;
+    expect(part.slope, 1);
+    expect(part.curvature, 0);
+    expect(part.includeLower, isFalse);
+    expect(part.includeUpper, isTrue);
+  });
+
   test('uses current bindings and clips open and closed endpoints', () {
     final result = analyzeIntervals(
       FormulaEntry(
@@ -82,6 +103,12 @@ void main() {
     expect(result.intervals.last.upper, 1);
     expect(result.intervals.last.includeUpper, isTrue);
     expect(scan('x+2').intervals.first.includeLower, isFalse);
+    final sine = analyzeIntervals(
+      const FormulaEntry(rawExpression: '1000000*sin(pi*x)'),
+      0.5,
+      1,
+    );
+    expect(sine.intervals.last.includeUpper, isFalse);
   });
 
   test('does not bridge holes or classify poles as inflections', () {
@@ -157,6 +184,15 @@ void main() {
       2,
     );
     expect(tinyJump.intervals.any((i) => i.lower < 1 && i.upper > 1), isFalse);
+    for (final divisor in [16384, 65536]) {
+      final rise = analyzeIntervals(
+        FormulaEntry(rawExpression: '2+x+floor(x)/$divisor'),
+        0,
+        2,
+      );
+      expect(rise.discontinuous, isTrue);
+      expect(rise.intervals.any((i) => i.lower < 1 && i.upper > 1), isFalse);
+    }
     final masked = scan('2+1/(1/x)');
     expect(masked.discontinuous, isTrue);
     expect(masked.intervals.any((i) => i.lower < 0 && i.upper > 0), isFalse);
@@ -170,6 +206,7 @@ void main() {
       IntervalStatus.invalidInterval,
     );
     expect(scan('sqrt(x-4)').status, IntervalStatus.invalidDomain);
+    expect(scan('x+1/(1/(x-x))').status, IntervalStatus.invalidDomain);
     expect(
       analyzeIntervals(formula, 1e16, 1e16 + 2).status,
       IntervalStatus.insufficient,

@@ -19,7 +19,9 @@ import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
 import 'math_ui_tokens.dart';
 import 'implicit_surface_dialog.dart';
+import 'surface_analysis_dialog.dart';
 import 'math_canvas_controller.dart';
+import 'vector_field_dialog.dart';
 
 // Re-export so pages can use these without direct imports
 export '../models/math_3d_scene.dart' show ProjectionType;
@@ -301,7 +303,10 @@ class _SolidSourceDependency {
 }
 
 enum _ViewAction {
+  vectorField,
   implicitSurface,
+  surfaceIntersection,
+  surfaceAnalysis,
   fit,
   zoomIn,
   zoomOut,
@@ -7805,12 +7810,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   // Build
   // ==================================================================
 
-  Future<void> _showImplicitSurface() async {
+  Future<void> _showSurfaceDialog(_ViewAction action) async {
     final surface = await showDialog<Object3D>(
       context: context,
       builder: (context) => _dialog(
         context,
-        ImplicitSurfaceDialog(label: _label, errorBuilder: widget.errorBuilder),
+        action == _ViewAction.surfaceAnalysis
+            ? SurfaceAnalysisDialog(
+                label: _label,
+                errorBuilder: widget.errorBuilder,
+              )
+            : ImplicitSurfaceDialog(
+                intersection: action == _ViewAction.surfaceIntersection,
+                label: _label,
+                errorBuilder: widget.errorBuilder,
+              ),
       ),
     );
     if (mounted && surface != null) _appendCreatedObject(surface);
@@ -7818,8 +7832,18 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _handleViewAction(_ViewAction action) {
     switch (action) {
+      case _ViewAction.vectorField:
+        showDialog<void>(
+          context: context,
+          builder: (context) => _dialog(
+            context,
+            VectorFieldDialog(spatial: true, resolve: _label),
+          ),
+        );
+      case _ViewAction.surfaceIntersection:
       case _ViewAction.implicitSurface:
-        _showImplicitSurface();
+      case _ViewAction.surfaceAnalysis:
+        _showSurfaceDialog(action);
       case _ViewAction.fit:
         fitToView(source: MathCanvasChangeSource.user);
       case _ViewAction.zoomIn:
@@ -7901,6 +7925,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       value: _ViewAction.implicitSurface,
       child: Text(_label('隐式曲面')),
     ),
+    PopupMenuItem(
+      value: _ViewAction.surfaceIntersection,
+      child: Text(_label('截面与交线')),
+    ),
+    PopupMenuItem(
+      value: _ViewAction.surfaceAnalysis,
+      child: Text(_label('曲面微分')),
+    ),
     _menuToggle(
       value: _ViewAction.toggleAxes,
       icon: Icons.straighten,
@@ -7920,6 +7952,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       selected: _showGrid,
     ),
     const PopupMenuDivider(),
+    PopupMenuItem(
+      value: _ViewAction.vectorField,
+      child: ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.multiple_stop, size: 20),
+        title: Text(_label('向量场')),
+      ),
+    ),
     PopupMenuItem(
       value: _ViewAction.parallelProjection,
       child: Row(

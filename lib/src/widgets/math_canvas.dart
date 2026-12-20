@@ -19,6 +19,7 @@ import '../models/implicit_region.dart';
 import 'implicit_region_overlay.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
+import 'vector_field_dialog.dart';
 
 /// Callback types for canvas → parent communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, double>> points);
@@ -2828,6 +2829,12 @@ class MathCanvasState extends State<MathCanvas> {
 
   Future<void> _handleViewSetting(String value) async {
     switch (value) {
+      case 'vectorField':
+        await showDialog<void>(
+          context: context,
+          builder: (_) => VectorFieldDialog(spatial: false, resolve: _label),
+        );
+        return;
       case 'axes':
         setState(() => _showAxes = !_showAxes);
         widget.onDisplaySettingsChanged?.call();
@@ -4033,6 +4040,15 @@ class MathCanvasState extends State<MathCanvas> {
                             label: _label('局部分析'),
                             selected: widget.showLocalAnalysis,
                           ),
+                        PopupMenuItem(
+                          value: 'vectorField',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.multiple_stop, size: 20),
+                            title: Text(_label('向量场')),
+                          ),
+                        ),
                         PopupMenuItem(
                           value: 'characteristicPoints',
                           child: ListTile(
