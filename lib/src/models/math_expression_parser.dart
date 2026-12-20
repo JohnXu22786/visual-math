@@ -20,11 +20,14 @@ class MathExpressionParser {
     this._requireFinite = false,
     this._allowApproximateZeros = false,
     this._onCancellation,
+    this._rejectRoundedZeros = false,
   ]);
   final bool _checked;
   final bool _requireFinite;
   final bool _allowApproximateZeros;
   final void Function(double)? _onCancellation;
+  final bool _rejectRoundedZeros;
+  bool get _trackCancellation => _onCancellation != null || _rejectRoundedZeros;
   double _cancellationScale = 0;
   // A final sum may be rescaled or negated before becoming the output.
   // Never propagate this permission into a denominator or function call.
@@ -57,6 +60,8 @@ class MathExpressionParser {
   /// certified sign. Non-finite results still fail.
   /// [onCancellation] reports the scale of cancellation and lost addends
   /// for an absolute error estimate in approximate-zero mode.
+  /// [rejectRoundedZeros] rejects checked intermediate residuals obscured
+  /// by cancellation before a power or product can mask the uncertainty.
   static double Function(Map<String, num>) parse(
     String source, {
     required Iterable<String> variables,
@@ -64,6 +69,7 @@ class MathExpressionParser {
     bool requireFinite = false,
     bool allowApproximateZeros = false,
     void Function(double)? onCancellation,
+    bool rejectRoundedZeros = false,
   }) {
     final parser = MathExpressionParser._(
       _tokenize(source),
@@ -72,6 +78,7 @@ class MathExpressionParser {
       requireFinite,
       allowApproximateZeros,
       onCancellation,
+      rejectRoundedZeros,
     );
     final expression = parser._parseExpression();
     if (allowApproximateZeros) parser._markResidual(expression);
@@ -82,12 +89,12 @@ class MathExpressionParser {
         parser._current.offset,
       );
     }
-    if (onCancellation == null)
+    if (!parser._trackCancellation)
       return (values) => expression(values).toDouble();
     return (values) {
       parser._cancellationScale = 0;
       final result = expression(values).toDouble();
-      onCancellation(parser._cancellationScale);
+      onCancellation?.call(parser._cancellationScale);
       return result;
     };
   }
@@ -355,6 +362,19 @@ class MathExpressionParser {
     };
   }
 
+  // Dekker split for a binary64 product. For division, test whether
+  // multiplying the rounded quotient by the divisor recovers the dividend
+  // exactly, including the low bits lost by that multiplication.
+  static bool _exactProduct(double a, double b, double product) {
+    if (a * b != product) return false;
+    if (a == 0 || b == 0 || a.abs() == 1 || b.abs() == 1) return true;
+    const splitter = 134217729.0; // 2^27 + 1
+    final ax = splitter * a, bx = splitter * b;
+    final ah = ax - (ax - a), bh = bx - (bx - b);
+    final al = a - ah, bl = b - bh;
+    return (((ah * bh - product) + al * bh) + ah * bl) + al * bl == 0;
+  }
+
   _NumericExpression _checkedBinary(
     String op,
     _NumericExpression left,
@@ -365,7 +385,7 @@ class MathExpressionParser {
     operation = _guard((values) {
       final double a, b;
       final prior = _cancellationScale;
-      if (_onCancellation != null) _cancellationScale = 0;
+      if (_trackCancellation) _cancellationScale = 0;
       try {
         b = right(values).toDouble();
       } on UncertainEvaluation {
@@ -374,7 +394,7 @@ class MathExpressionParser {
         rethrow;
       }
       final rightScale = _cancellationScale;
-      if (_onCancellation != null) _cancellationScale = 0;
+      if (_trackCancellation) _cancellationScale = 0;
       try {
         a = left(values).toDouble();
       } on UncertainEvaluation {
@@ -391,18 +411,40 @@ class MathExpressionParser {
         throw const FormatException('Division by zero');
       }
       final result = apply(a, b);
-      if (_onCancellation != null) {
+      if (_rejectRoundedZeros && !result.isFinite) return result;
+      if (_trackCancellation) {
         // Express each operand's cancellation allowance in the units of
         // this result, including products and rescaled equations.
         final leftScale = _cancellationScale;
         final scale = switch (op) {
           '*' => leftScale * b.abs() + rightScale * a.abs(),
           '/' => (leftScale + rightScale * result.abs()) / b.abs(),
-          'pow' when rightScale == 0 && b > 1 =>
-            a == 0 ? 0.0 : leftScale * (b * result / a).abs(),
+          'log' when _rejectRoundedZeros =>
+            ((rightScale / b) + (leftScale / a) * result.abs()) /
+                math.log(a).abs(),
+          'nrt' when _rejectRoundedZeros =>
+            b == 0
+                ? 0.0
+                : (result / a).abs() *
+                      (rightScale / b.abs() +
+                          leftScale * (math.log(b.abs()) / a).abs()),
+          'pow' when _rejectRoundedZeros && a == 0 && b > 0 => 0.0,
+          'pow' when _rejectRoundedZeros && a > 0 && rightScale > 0 =>
+            result.abs() *
+                ((leftScale / a * b).abs() + rightScale * math.log(a).abs()),
+          'pow' when rightScale == 0 && (b > 1 || _rejectRoundedZeros) =>
+            a == 0 || leftScale == 0 ? 0.0 : leftScale * (b * result / a).abs(),
           _ => math.max(leftScale, rightScale),
         };
         _cancellationScale = math.max(prior, scale);
+        if (_rejectRoundedZeros &&
+            ((op == '*' && !_exactProduct(a, b, result.toDouble())) ||
+                (op == '/' && !_exactProduct(result.toDouble(), b, a)))) {
+          _cancellationScale = math.max(
+            _cancellationScale,
+            result.toDouble().abs(),
+          );
+        }
       }
       if (_allowApproximateZeros &&
           result == 1 &&
@@ -420,7 +462,10 @@ class MathExpressionParser {
         // differences compare its absolute scale with the output.
         final small = a.abs() < signed.abs() ? a : signed;
         final large = a.abs() < signed.abs() ? signed : a;
-        if (_onCancellation != null && result - large != small) {
+        // At 2^53 even integer products and literals can lose a unit.
+        if (_trackCancellation &&
+            (result - large != small ||
+                (_rejectRoundedZeros && large.abs() >= 9007199254740992))) {
           _cancellationScale = math.max(
             _cancellationScale,
             math.max(a.abs(), b.abs()),
@@ -433,6 +478,13 @@ class MathExpressionParser {
             result.abs() <= math.max(a.abs(), b.abs()) * 4.44e-16) {
           throw const UncertainEvaluation(nearZero: true);
         }
+      }
+      if (_rejectRoundedZeros &&
+          (!_cancellationScale.isFinite ||
+              (_cancellationScale > 0 &&
+                  result.abs() <=
+                      _cancellationScale * 2.220446049250313e-16))) {
+        throw const UncertainEvaluation();
       }
       if (result == 0 &&
           switch (op) {
@@ -537,6 +589,20 @@ class MathExpressionParser {
           RegExp('[1-9]').hasMatch(token.text.split(RegExp('[eE]')).first)) {
         return (_) => throw const UncertainEvaluation();
       }
+      // Binary64 only guarantees a round trip for 15 decimal digits.
+      if (_rejectRoundedZeros && token.text.length > 15) {
+        final digits = token.text
+            .split(RegExp('[eE]'))
+            .first
+            .replaceAll('.', '')
+            .replaceAll(RegExp(r'^0+|0+$'), '');
+        if (digits.length > 15) {
+          return (_) {
+            _cancellationScale = math.max(_cancellationScale, number.abs());
+            return number;
+          };
+        }
+      }
       return (_) => number;
     }
     if (_match('(')) {
@@ -566,9 +632,42 @@ class MathExpressionParser {
       _consume(')');
     }
 
-    final unary = _unaryFunctions[name];
-    if (unary != null && arguments.length == 1) {
+    final function = _unaryFunctions[name];
+    if (function != null && arguments.length == 1) {
       final argument = arguments.single;
+      double unary(double input) {
+        final result = function(input);
+        if (_rejectRoundedZeros && name == 'fact' && _cancellationScale > 0) {
+          throw const UncertainEvaluation();
+        }
+        if (!_rejectRoundedZeros || _cancellationScale == 0 || !result.isFinite)
+          return result;
+        // Estimate argument rounding in output units, including functions
+        // that substantially compress or expand their input's scale.
+        const epsilon = 2.220446049250313e-16;
+        final step = _cancellationScale * epsilon;
+        final below = function(input - step), above = function(input + step);
+        _cancellationScale = math.max(
+          result.abs(),
+          math.max((result - below).abs(), (above - result).abs()) / epsilon,
+        );
+        return result;
+      }
+
+      if (_rejectRoundedZeros && name == 'sqrt') {
+        return (values) {
+          final prior = _cancellationScale;
+          _cancellationScale = 0;
+          final input = argument(values).toDouble();
+          final root = math.sqrt(input);
+          final scale = root > 0 ? _cancellationScale / (2 * root) : 0.0;
+          _cancellationScale = math.max(
+            prior,
+            _exactProduct(root, root, input) ? scale : math.max(root, scale),
+          );
+          return root;
+        };
+      }
       if (_checkDomain && const {'ln', 'log', 'artanh'}.contains(name)) {
         return (values) {
           final input = argument(values).toDouble();
@@ -579,9 +678,19 @@ class MathExpressionParser {
       }
       if (_checked && const {'ceil', 'floor', 'round'}.contains(name)) {
         return (values) {
+          final prior = _cancellationScale;
+          if (_rejectRoundedZeros) _cancellationScale = 0;
           final input = argument(values).toDouble();
           final fraction = (input - input.roundToDouble()).abs();
           final distance = name == 'round' ? 0.5 - fraction : fraction;
+          if (_rejectRoundedZeros) {
+            // Stable integer rounding removes uncertainty in the argument.
+            if (_cancellationScale > 0 &&
+                distance <= _cancellationScale * 2.220446049250313e-16) {
+              throw const UncertainEvaluation();
+            }
+            _cancellationScale = prior;
+          }
           if (distance > 0 && distance <= input.abs() * 4.44e-16)
             throw const UncertainEvaluation();
           return unary(input);
@@ -681,11 +790,34 @@ class MathExpressionParser {
     }
     final variadic = _variadicFunctions[name];
     if (variadic != null && arguments.length >= variadic.$1) {
+      if (_rejectRoundedZeros) {
+        return (values) {
+          final prior = _cancellationScale;
+          final inputs = <double>[], scales = <double>[];
+          for (final argument in arguments) {
+            _cancellationScale = 0;
+            inputs.add(argument(values).toDouble());
+            scales.add(_cancellationScale);
+          }
+          final result = variadic.$2(inputs);
+          _cancellationScale = prior;
+          // Only extrema selected by min/max contribute to the result.
+          for (var i = 0; i < inputs.length; i++) {
+            if (inputs[i] == result || name == 'gcd') {
+              _cancellationScale = math.max(_cancellationScale, scales[i]);
+            }
+          }
+          return result;
+        };
+      }
       return (values) => variadic.$2(
         arguments.map((argument) => argument(values).toDouble()).toList(),
       );
     }
-    final supportedArities = <int>{if (unary != null) 1, if (binary != null) 2};
+    final supportedArities = <int>{
+      if (function != null) 1,
+      if (binary != null) 2,
+    };
     if (variadic != null) supportedArities.add(variadic.$1);
     if (supportedArities.isEmpty) {
       throw FormatException('Unknown function $name', null, token.offset);

@@ -21,6 +21,7 @@ import 'math_ui_tokens.dart';
 import 'implicit_surface_dialog.dart';
 import 'surface_analysis_dialog.dart';
 import 'math_canvas_controller.dart';
+import 'vector_field_dialog.dart';
 
 // Re-export so pages can use these without direct imports
 export '../models/math_3d_scene.dart' show ProjectionType;
@@ -302,6 +303,7 @@ class _SolidSourceDependency {
 }
 
 enum _ViewAction {
+  vectorField,
   implicitSurface,
   surfaceIntersection,
   surfaceAnalysis,
@@ -7830,6 +7832,14 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _handleViewAction(_ViewAction action) {
     switch (action) {
+      case _ViewAction.vectorField:
+        showDialog<void>(
+          context: context,
+          builder: (context) => _dialog(
+            context,
+            VectorFieldDialog(spatial: true, resolve: _label),
+          ),
+        );
       case _ViewAction.surfaceIntersection:
       case _ViewAction.implicitSurface:
       case _ViewAction.surfaceAnalysis:
@@ -7942,6 +7952,15 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       selected: _showGrid,
     ),
     const PopupMenuDivider(),
+    PopupMenuItem(
+      value: _ViewAction.vectorField,
+      child: ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.multiple_stop, size: 20),
+        title: Text(_label('向量场')),
+      ),
+    ),
     PopupMenuItem(
       value: _ViewAction.parallelProjection,
       child: Row(
