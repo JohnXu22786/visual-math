@@ -51,12 +51,15 @@ class RootCandidate {
 class RootSearchResult {
   final RootSearchStatus status;
   final List<RootCandidate> candidates;
-  final bool skippedInvalid;
+
+  /// Non-finite or throwing probes, including those found during refinement.
+  final Set<double> invalidSamples;
+  bool get skippedInvalid => invalidSamples.isNotEmpty;
 
   const RootSearchResult._(
     this.status, [
     this.candidates = const [],
-    this.skippedInvalid = false,
+    this.invalidSamples = const {},
   ]);
 }
 
@@ -111,7 +114,7 @@ RootSearchResult scanRoots(
   int steps = 512,
   bool requireZeroAtTangency = false,
 }) {
-  var skippedInvalid = false;
+  final invalidSamples = <double>{};
   _Sample? sample(double x) {
     if ((x == start && !includeStart) || (x == end && !includeEnd)) {
       return null;
@@ -122,7 +125,7 @@ RootSearchResult scanRoots(
     } catch (_) {
       // A throwing evaluator breaks the bracket just like a non-finite value.
     }
-    skippedInvalid = true;
+    invalidSamples.add(x);
     return null;
   }
 
@@ -282,7 +285,7 @@ RootSearchResult scanRoots(
   return RootSearchResult._(
     status,
     List.unmodifiable(candidates),
-    skippedInvalid,
+    Set.unmodifiable(invalidSamples),
   );
 }
 

@@ -534,6 +534,7 @@ void main() {
       expect(canvas().localAnalysis, isA<ImplicitAnalysisResult>());
       expect(canvas().localAnalysis!.derivative, isNull);
       expect(find.text('数值求根'), findsNothing);
+      expect(find.text('区间性质'), findsNothing);
       await tester.tap(find.text('选择函数与分析位置'));
       await _pumpWorkspace(tester);
       await tester.enterText(find.byType(TextField).first, '3');

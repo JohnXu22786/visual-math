@@ -29,6 +29,7 @@ import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
 import '../widgets/root_search_dialog.dart';
+import '../widgets/interval_analysis_dialog.dart';
 import '../widgets/curve_geometry_dialog.dart';
 import 'math_workspace_options.dart';
 
@@ -4678,7 +4679,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ],
               ),
-              if (selected != null && !implicit)
+              if (selected != null && !implicit) ...[
                 TextButton.icon(
                   onPressed: () => showDialog<void>(
                     context: context,
@@ -4688,6 +4689,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   icon: const Icon(Icons.search, size: 18),
                   label: Text(resolve('数值求根')),
                 ),
+                TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => IntervalAnalysisDialog(
+                      formula: selected,
+                      resolve: resolve,
+                    ),
+                  ),
+                  icon: const Icon(Icons.show_chart, size: 18),
+                  label: Text(resolve('区间性质')),
+                ),
+              ],
               const SizedBox(height: 6),
               if (implicit)
                 Text(
