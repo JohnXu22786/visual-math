@@ -170,20 +170,42 @@ class MathExpressionParser {
     required Iterable<String> variables,
     required Map<String, double> substitutions,
     required Map<String, (double, double)> intervals,
+  }) =>
+      continuousRange(
+        source,
+        variables: variables,
+        substitutions: substitutions,
+        intervals: intervals,
+      ) !=
+      null;
+
+  /// Arithmetic bounds, or null if continuity is unresolved. With
+  /// [forQuadrature], reject detected rounding loss and possible folds.
+  static (double, double)? continuousRange(
+    String source, {
+    required Iterable<String> variables,
+    required Map<String, double> substitutions,
+    required Map<String, (double, double)> intervals,
+    bool forQuadrature = false,
   }) {
     try {
-      final node = _RootEvidenceParser(
+      final parser = _RootEvidenceParser(
         _tokenize(source),
         variables.toSet(),
         substitutions: substitutions,
         intervals: intervals,
         arithmeticOnly: true,
-      ).parse();
-      return node.continuous &&
+      );
+      final node = parser.parse();
+      if (forQuadrature && parser.samplingRisk) return null;
+      if (node.continuous &&
           node.lowerBound?.isFinite == true &&
-          node.upperBound?.isFinite == true;
+          node.upperBound?.isFinite == true) {
+        return (node.lowerBound!, node.upperBound!);
+      }
+      return null;
     } on FormatException {
-      return false;
+      return null;
     }
   }
 
@@ -1184,6 +1206,13 @@ class _RootEvidenceParser {
   final Map<String, double> substitutions;
   final Map<String, (double, double)> intervals;
   final bool arithmeticOnly;
+  bool samplingRisk = false;
+
+  // Subnormal values have fewer significant bits. Later scaling can
+  // magnify their rounding error enough to move a pole outside the box.
+  bool _subnormal(double value) =>
+      value != 0 && value.abs() < 2.2250738585072014e-308;
+
   int position = 0;
   _Token get current => tokens[position];
   bool take(String text) {
@@ -1343,6 +1372,8 @@ class _RootEvidenceParser {
       final value = double.tryParse(token.text);
       final zero = RegExp(r'^(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?\d+)?$')
           .hasMatch(token.text);
+      if (value != null && (_subnormal(value) || value == 0 && !zero))
+        samplingRisk = true;
       final integer = arithmeticOnly
           ? _integralValue(value)
           : RegExp(r'^\d+$').hasMatch(token.text)
@@ -1410,6 +1441,10 @@ class _RootEvidenceParser {
                 argument?.upperBound != null
             ? _absoluteInterval(argument!.lowerBound!, argument.upperBound!)
             : null;
+        if (absBounds != null && absBounds.$1 == 0 && absBounds.$2 > 0 ||
+            token.text == 'sqrt' && argument?.lowerBound == 0) {
+          samplingRisk = true;
+        }
         final expBounds =
             token.text == 'exp' &&
                 argument?.lowerBound != null &&
@@ -1844,12 +1879,18 @@ class _RootEvidenceParser {
       final upper = math.exp(products.reduce(math.max));
       return lower.isFinite && upper.isFinite ? (lower, upper) : null;
     }
+    if (baseLower == 0 &&
+        (exponentLower != exponentUpper ||
+            exponentLower.truncateToDouble() != exponentLower))
+      samplingRisk = true;
     final powers = [
       math.pow(baseLower, exponentLower).toDouble(),
       math.pow(baseLower, exponentUpper).toDouble(),
       math.pow(baseUpper, exponentLower).toDouble(),
       math.pow(baseUpper, exponentUpper).toDouble(),
     ];
+    if (powers.any(_subnormal) || baseLower > 0 && powers.contains(0))
+      samplingRisk = true;
     final lower = powers.reduce(math.min);
     final upper = powers.reduce(math.max);
     if (!lower.isFinite || !upper.isFinite) return null;
@@ -1990,6 +2031,37 @@ class _RootEvidenceParser {
         return null;
     }
     if (!lower.isFinite || !upper.isFinite) return null;
+    if (arithmeticOnly && (_subnormal(lower) || _subnormal(upper)))
+      samplingRisk = true;
+    // Products, quotients and powers may underflow before later factors
+    // restore their scale, even when the final result looks ordinary.
+    if (arithmeticOnly &&
+        (operation == '*' || operation == '/' || operation == '^') &&
+        (lower == 0 && upper == 0 && !left.zero && !right.zero ||
+            (lower == 0 || upper == 0) &&
+                (a > 0 || b < 0) &&
+                (c > 0 || d < 0))) {
+      samplingRisk = true;
+    }
+    // A lost term can hide a denominator zero even inside a constant.
+    if (arithmeticOnly && (operation == '+' || operation == '-')) {
+      bool lostPrecision(double x, double y, double result) {
+        // FastTwoSum residual relative to the smaller term. Losing half
+        // its significant digits can distort later cancellation.
+        final (large, small) = x.abs() >= y.abs() ? (x, y) : (y, x);
+        final residual = small - (result - large);
+        // Also catch amplification of rounding already in an operand.
+        return result != 0 && result.abs() <= large.abs() * 1e-8 ||
+            residual.abs() > small.abs() * 1e-8;
+      }
+
+      if (lower == upper && (a != b || c != d) ||
+          lower == 0 && upper == 0 && a != 0 && left.code != right.code ||
+          lostPrecision(a, operation == '+' ? c : -d, lower) ||
+          lostPrecision(b, operation == '+' ? d : -c, upper)) {
+        samplingRisk = true;
+      }
+    }
     return (lower, upper);
   }
 }
