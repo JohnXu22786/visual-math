@@ -37,7 +37,15 @@ class ImplicitSurface {
     Point3D maximum = const Point3D(2, 2, 2),
     int resolution = 16,
     double tolerance = 1e-5,
-  }) {
+  }) => _grid(expression, minimum, maximum, resolution, tolerance).build();
+
+  static _IsoGrid _grid(
+    String expression,
+    Point3D minimum,
+    Point3D maximum,
+    int resolution,
+    double tolerance,
+  ) {
     for (final (lo, hi) in [
       (minimum.x, maximum.x),
       (minimum.y, maximum.y),
@@ -119,14 +127,7 @@ class ImplicitSurface {
     } catch (_) {
       throw const FormatException('请输入含 x、y、z 的有效表达式或等式。');
     }
-    return _IsoGrid(
-      minimum,
-      maximum,
-      resolution,
-      tolerance,
-      fields,
-      source,
-    ).build();
+    return _IsoGrid(minimum, maximum, resolution, tolerance, fields, source);
   }
 }
 
@@ -167,8 +168,9 @@ class _IsoGrid {
   double residual = 0;
   int probes = 0;
 
+  double axis(double a, double b, int i) => i == n ? b : a + (b - a) * i / n;
+
   ImplicitSurface build() {
-    double axis(double a, double b, int i) => i == n ? b : a + (b - a) * i / n;
     final points = [
       for (int z = 0; z <= n; z++)
         for (int y = 0; y <= n; y++)

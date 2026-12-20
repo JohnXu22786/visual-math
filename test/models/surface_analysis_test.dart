@@ -35,6 +35,44 @@ void main() {
     expect(edge.oneSided, isTrue);
     expect(
       SurfaceAnalysis(
+        '131072+x^2+y^2-0.00000095367431640625*(abs(x)+abs(y)-abs(x+y))',
+        step: 1 / 1024,
+      ).at(0, 0).gradient,
+      isNull,
+    );
+    expect(
+      SurfaceAnalysis(
+        '1099511627776*(x+y)+abs(x-y)',
+        step: 1 / 1024,
+        dy: -1,
+      ).at(0, 0).gradient,
+      isNull,
+    );
+    expect(
+      SurfaceAnalysis(
+        '131072+x^2+y^2-0.00000095367431640625*abs(x)',
+        step: 1 / 1024,
+      ).at(0, 0).gradient,
+      isNull,
+    );
+    const scaledPlane = '0.000000000001*(x-1)';
+    expect(
+      SurfaceAnalysis(scaledPlane, implicit: true).at(1, 0, 0).normal!.x,
+      closeTo(1e-12, 1e-18),
+    );
+    expect(SurfaceAnalysis(scaledPlane).search().points, isEmpty);
+    for (final formula in [
+      '0.000000000001*abs(1000000*x-1000000)',
+      '0.000001*abs(x-1)',
+    ]) {
+      expect(SurfaceAnalysis(formula).at(1, 0).gradient, isNull);
+    }
+    expect(
+      SurfaceAnalysis('8*x^2+y^2-1').at(0, 1).gradient!.y,
+      closeTo(2, 1e-7),
+    );
+    expect(
+      SurfaceAnalysis(
         'x',
         minimum: Point3D.origin,
         dx: -1,
@@ -69,9 +107,12 @@ void main() {
       '10000000000000000+x',
       '(10000000000000000+x)-10000000000000000',
       'sqrt(abs(x*y))',
+      '0.000000000001*abs(1000000*x)',
+      'x^2+y^2-0.000001*(abs(x)+abs(y)-abs(x+y))+x^3',
       '10000000000000+10*x-(10000000000000+9.9*x)+x^2+y^2',
       '10000000000000000*(acos(x/10000000000000000)-pi/2)+x^2+y^2',
       'x^2+y^2-0.000001*abs(x)+2*x^3',
+      'x^2+y^2-0.000001*abs(x)+2*abs(x)^3',
       '1000000000000000*(2^(x/1000000000000000)-1)+x^2+y^2',
       '1000000000000000*(pow(2,x/1000000000000000)-1)+x^2+y^2',
       '1000000000000000*(exp(x/1000000000000000)-1)+x^2+y^2',
@@ -87,6 +128,14 @@ void main() {
   });
 
   test('bounded search refines off-grid extrema and mixed saddles', () {
+    for (final power in [4, 6]) {
+      final smooth = SurfaceAnalysis('1+x^$power+x^2+y^2').at(0, 0);
+      expect(smooth.kind, SurfaceCriticalKind.minimum);
+    }
+    expect(
+      SurfaceAnalysis('(x-1.5)^2+y^2').at(1.5, 0).kind,
+      SurfaceCriticalKind.minimum,
+    );
     final rotated = SurfaceAnalysis(
       '137438953472*(x+y)^2+(x-y-0.5)^2',
       step: 1 / 1024,
@@ -127,6 +176,19 @@ void main() {
       '1000000000000*(cos(x/1000000)-1)+0.1*x^2+y^2',
     );
     expect(scaled.at(0, 0).kind, anyOf(isNull, SurfaceCriticalKind.uncertain));
+    final directionalFold = SurfaceAnalysis(
+      'x^2+y^2+10*((y-2*x)*(y-4*x)-abs((y-2*x)*(y-4*x)))',
+      dx: 1,
+      dy: 3,
+    );
+    expect(directionalFold.at(0, 0).kind, SurfaceCriticalKind.uncertain);
+    final canceled = SurfaceAnalysis(
+      'x*(100000000000000+x-100000000000000)-0.5*x^2+y^2',
+    );
+    expect(
+      canceled.at(0, 0).kind,
+      anyOf(isNull, SurfaceCriticalKind.uncertain),
+    );
     final rounded = SurfaceAnalysis('cos(x)-1+0.1*x^2+y^2', step: 1e-9);
     expect(rounded.at(0, 0).kind, anyOf(isNull, SurfaceCriticalKind.uncertain));
     final oscillating = SurfaceAnalysis(
@@ -137,6 +199,12 @@ void main() {
       oscillating.at(0, 0).kind,
       anyOf(isNull, SurfaceCriticalKind.uncertain),
     );
+    final monotone = SurfaceAnalysis(
+      'x^3+0.000000476837158203125*x+y^2',
+      step: 1 / 1024,
+    );
+    expect(monotone.at(0, 0).gradient!.x, closeTo(4.76837158203125e-7, 1e-13));
+    expect(monotone.search().points, isEmpty);
     expect(SurfaceAnalysis('x+y').search().points, isEmpty);
     expect(SurfaceAnalysis('0.0000000001*x').search().points, isEmpty);
     expect(SurfaceAnalysis('sqrt(-1)').search().invalid, greaterThan(0));
@@ -170,6 +238,12 @@ void main() {
       SurfaceAnalysis('x^2+y^2+z^2', implicit: true).at(0, 0, 0).normal,
       isNull,
     );
+    for (final crease in ['z+abs(x)/5=0', '0.000000000001*(z+abs(x)/5)=0']) {
+      expect(
+        SurfaceAnalysis(crease, implicit: true).at(0, 0, 0).normal,
+        isNull,
+      );
+    }
     expect(() => SurfaceAnalysis('x=', implicit: true), throwsFormatException);
   });
 }

@@ -81,7 +81,8 @@ class SurfaceAnalysis {
   final double dx, dy;
   final Point3D minimum, maximum;
   final double step;
-  late final _Field _sample;
+  late final (double, double) Function(Point3D) _evaluate;
+
   late final bool Function(Point3D, Point3D) _continuous;
 
   SurfaceAnalysis(
@@ -123,6 +124,7 @@ class SurfaceAnalysis {
       if (sides.length > (implicit ? 2 : 1)) throw const FormatException();
       // Evaluate each side as a complete expression so F and F=0 apply
       // identical precision checks to F, including its final residual.
+      var scale = 0.0;
       final evaluators = sides
           .map(
             (side) => MathExpressionParser.parse(
@@ -130,13 +132,15 @@ class SurfaceAnalysis {
               variables: variables,
               checked: true,
               allowApproximateZeros: true,
+              onCancellation: (value) => scale = math.max(scale, value),
             ),
           )
           .toList();
       final source = sides.length == 1
           ? sides.first
           : '(${sides.first})-(${sides.last})';
-      _sample = (p) {
+      _evaluate = (p) {
+        scale = 0;
         try {
           final values = {
             ...params,
@@ -145,13 +149,16 @@ class SurfaceAnalysis {
             if (implicit) 'z': p.z,
           };
           final left = evaluators.first(values);
-          return implicit && evaluators.length == 2
-              ? left - evaluators.last(values)
-              : left;
+          if (evaluators.length == 1) return (left, scale);
+          final right = evaluators.last(values);
+          return (
+            left - right,
+            math.max(scale, math.max(left.abs(), right.abs())),
+          );
         } on UncertainEvaluation {
-          return double.infinity;
+          return (double.infinity, 0.0);
         } catch (_) {
-          return double.nan;
+          return (double.nan, 0.0);
         }
       };
       _continuous = (a, b) => MathExpressionParser.isContinuousOn(
@@ -201,7 +208,7 @@ class SurfaceAnalysis {
             (includeBoundary ? 2 : 3),
       );
     }
-    final center = _sample(p);
+    final (center, cancellationScale) = _evaluate(p);
     final point = implicit ? p : Point3D(x, y, center);
     final edge = sides.any((s) => s != 0);
     final residual = implicit && center.isFinite ? center.abs() : null;
@@ -225,14 +232,22 @@ class SurfaceAnalysis {
     final slopes = <double>[];
     var error = 0.0;
     var stationary = true;
-    final roundoff = center.abs() * 4e-15 / h;
+    var refinedError = 0.0;
+    var coordinateNoise = 0.0;
+    var valueScale = math.max(center.abs(), cancellationScale);
+    double sample(Point3D p) {
+      final (value, scale) = _evaluate(p);
+      valueScale = math.max(valueScale, scale);
+      return value;
+    }
+
     final curvature = <double>[];
     // Cancellation can leave a zero center even when intermediate values
     // are order one. Retain a roundoff floor before dividing by h².
-    var curvatureError = math.max(1.0, center.abs()) * 3.2e-14 / (h * h);
+    var curvatureError = math.max(1.0, valueScale) * 3.2e-14 / (h * h);
     for (final (i, side) in sides.indexed) {
       double delta(double t) =>
-          _sample(
+          sample(
             Point3D(
               x + (i == 0 ? t : 0),
               y + (i == 1 ? t : 0),
@@ -257,6 +272,14 @@ class SurfaceAnalysis {
       final slope = side == 0
           ? (estimates[0] + estimates[2]) / 2
           : estimates.first;
+      // Rounding x ± h changes the one-sided slopes by approximately
+      // the coordinate error times local curvature, even at a zero.
+      final coordinateError =
+          coords[i].abs() *
+          2e-15 *
+          (seconds.map((v) => v.abs()).reduce(math.max) + slope.abs() / h);
+      coordinateNoise = math.max(coordinateNoise, coordinateError);
+      final roundoff = valueScale * 4e-15 / h;
       final noise =
           estimates
               .followedBy(extra)
@@ -268,20 +291,46 @@ class SurfaceAnalysis {
       if (side == 0) {
         // A persistent jump between one-sided slopes signals a kink even
         // when the jump is smaller than the absolute slope tolerance.
-        final jump = (estimates[0] - estimates[2]).abs();
-        final change =
-            ((estimates[0] - estimates[2]) - (estimates[1] - estimates[3]))
-                .abs();
-        final resolution = roundoff + 1e-12 * (1 + slope.abs());
-        if (jump > 2 * change + 8 * resolution)
+        // Extrapolate the signed jump twice to remove O(h²) terms
+        // that can otherwise hide a smaller persistent discontinuity.
+        final fine = estimates[0] - estimates[2];
+        final coarse = estimates[1] - estimates[3];
+        final first = (4 * fine - coarse) / 3;
+        final second = 2 * (extra[0] - extra[1]) - fine;
+        // A large intermediate may be scaled down before the result.
+        // Do not let its error budget excuse a jump resolved at every
+        // scale with the same sign and magnitude.
+        final variation = math.max(
+          (coarse - fine).abs(),
+          (extra[0] - extra[1] - fine).abs(),
+        );
+        if (fine.abs() >
+            4 * variation +
+                8 * coordinateError +
+                center.abs() * 1.8e-15 / h +
+                1.5e-14 * slope.abs())
+          return fail(SurfaceStatus.unstable);
+        final resolution = roundoff + coordinateError + 2e-15 * slope.abs();
+        if (second.abs() > 2 * (first - second).abs() + 8 * resolution)
           return fail(SurfaceStatus.unstable);
       }
-      slopes.add(slope);
+      // Compare directions after canceling the same O(h²) truncation
+      // term on every axis. One axis must not mask a kink on another.
+      final coarse = side == 0
+          ? (estimates[1] + estimates[3]) / 2
+          : estimates[1];
+      final independent = side == 0 ? (extra[0] + extra[1]) / 2 : extra[0];
+      final refined = (4 * slope - coarse) / 3;
+      final uncertainty =
+          (refined - (2 * independent - slope)).abs() + roundoff;
+      if (!uncertainty.isFinite) return fail(SurfaceStatus.unstable);
+      refinedError = math.max(refinedError, uncertainty + coordinateError);
+      slopes.add(refined);
       error = math.max(error, noise);
       if (!edge && !implicit) {
         final second = (seconds[1] + seconds[4]) / 2;
         curvature.add(second);
-        if (slope.abs() > 2 * noise) stationary = false;
+        if (refined.abs() > 2 * uncertainty) stationary = false;
         for (final v in seconds) {
           curvatureError = math.max(curvatureError, (v - second).abs());
         }
@@ -292,21 +341,42 @@ class SurfaceAnalysis {
     // Partial derivatives alone do not guarantee a linear approximation.
     // Probe diagonals on all available sides, including the box corners.
     final axisError = error;
+    final directionalCurvatures = <(double, double, double)>[];
     bool agrees(double vx, double vy, double vz) {
       double delta(double t) =>
-          _sample(Point3D(x + t * vx, y + t * vy, z + t * vz)) - center;
+          sample(Point3D(x + t * vx, y + t * vy, z + t * vz)) - center;
       final expected = g.x * vx + g.y * vy + g.z * vz;
       final middle = delta(h);
-      final fine = (4 * delta(h / 2) - middle) / h;
+      final half = delta(h / 2);
+      final fine = (4 * half - middle) / h;
+      if (!implicit && !edge) {
+        directionalCurvatures.add((vx, vy, 4 * (middle - 2 * half) / (h * h)));
+      }
       final coarse = (4 * middle - delta(2 * h)) / (2 * h);
+      final u = h / math.sqrt2;
+      final refined = 2 * (4 * delta(u / 2) - delta(u)) / u - fine;
+      if (!refined.isFinite ||
+          (refined - expected).abs() >
+              2 * (refined - (4 * fine - coarse) / 3).abs() +
+                  8 * refinedError +
+                  1.5e-14 * g.magnitude)
+        return false;
       final diff = (fine - expected).abs();
+      // A mismatch persisting across resolutions must not be hidden by
+      // the more conservative error allowance on the coordinate axes.
+      if (diff >
+          4 * (fine - coarse).abs() +
+              8 * coordinateNoise +
+              center.abs() * 1.8e-15 / h +
+              1.5e-14 * g.magnitude)
+        return false;
       error = math.max(error, diff);
       return diff.isFinite &&
           coarse.isFinite &&
           diff <=
               2 * (fine - coarse).abs() +
                   8 * axisError +
-                  1e-11 * (1 + expected.abs()) &&
+                  1.5e-14 * g.magnitude &&
           diff <= 1e-5 * (1 + expected.abs()) + 8 * axisError;
     }
 
@@ -329,6 +399,9 @@ class SurfaceAnalysis {
         }
       }
     }
+    error = math.max(error, valueScale * 4e-15 / h);
+    if (!error.isFinite || error > 1e-5 * (1 + g.magnitude))
+      return fail(SurfaceStatus.unstable);
     if (implicit) {
       final status = residual! > 1e-7 * g.magnitude
           ? SurfaceStatus.offSurface
@@ -363,10 +436,10 @@ class SurfaceAnalysis {
         (h, h / 2),
       ]) {
         for (final dx in [-u, u]) {
-          final fx = _sample(Point3D(x + dx, y, 0));
+          final fx = sample(Point3D(x + dx, y, 0));
           for (final dy in [-v, v]) {
-            final fy = _sample(Point3D(x, y + dy, 0));
-            final fxy = _sample(Point3D(x + dx, y + dy, 0));
+            final fy = sample(Point3D(x, y + dy, 0));
+            final fxy = sample(Point3D(x + dx, y + dy, 0));
             mixed.add(((fxy - fx) - (fy - center)) / (dx * dy));
           }
         }
@@ -375,6 +448,17 @@ class SurfaceAnalysis {
       for (final v in mixed) {
         curvatureError = math.max(curvatureError, (v - xy).abs());
       }
+      // A Hessian must also explain the curvature along every sampled
+      // ray, particularly the direction chosen by the caller.
+      for (final (vx, vy, observed) in directionalCurvatures) {
+        final predicted =
+            curvature[0] * vx * vx + 2 * xy * vx * vy + curvature[1] * vy * vy;
+        curvatureError = math.max(
+          curvatureError,
+          (observed - predicted).abs() / (vx * vx + vy * vy),
+        );
+      }
+      curvatureError = math.max(curvatureError, valueScale * 3.2e-14 / (h * h));
       if (curvatureError.isFinite && xy.isFinite) {
         hessian = (
           xx: curvature[0],
