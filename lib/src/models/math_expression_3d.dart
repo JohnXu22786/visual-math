@@ -6,6 +6,8 @@ import 'math_expression_parser.dart';
 import 'math_3d_object.dart';
 
 part 'implicit_surface.dart';
+part 'surface_intersection.dart';
+part 'surface_analysis.dart';
 
 typedef _CurveComponent = ({
   double Function(double) evaluate,

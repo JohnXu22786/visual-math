@@ -28,7 +28,8 @@ class VectorField {
           source,
           variables: variables,
           checked: true,
-          allowExactTrigZeros: true,
+          allowApproximateZeros: true,
+          rejectRoundedZeros: true,
         ),
     ]);
   }

@@ -1,3 +1,5 @@
+import "dart:math" as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/src/models/vector_field.dart';
 import 'package:visual_math/visual_math.dart';
@@ -9,6 +11,21 @@ void main() {
     expect(grid.samples.length, 25);
     expect(grid.samples.first.value!.normalized(), const Vector3D(.6, .8, 0));
     expect(grid.samples.first.value!.magnitude, 5);
+    for (final (expression, expected) in [
+      ('1e16^(-1)', 1e-16),
+      ('1e16^0', 1.0),
+      ('1e-200^(-1)', 1e200),
+      ('1e20*exp(-140/3)', 1e20 * math.exp(-140 / 3)),
+      ('2*ln(1e20/3)', 2 * math.log(1e20 / 3)),
+      ('2*log(2,1e20/3)', 2 * (math.log(1e20 / 3) / math.log(2))),
+      ('2*nrt(3,1e30/3)', 2 * math.pow(1e30 / 3, 1 / 3).toDouble()),
+      ('0^(1/3)', 0.0),
+      ('max(1/3,x^2)', 1 / 3),
+      ('max(x^2,1/3)', 1 / 3),
+    ]) {
+      final actual = VectorField([expression, '0']).at(Point3D.origin);
+      expect(actual?.x, expected, reason: expression);
+    }
     expect(field.derivatives(Point3D.origin), (
       divergence: 0.0,
       curl: Vector3D.zero,
@@ -46,6 +63,8 @@ void main() {
     },
   );
   test('refines off-grid candidates and respects the closed search box', () {
+    final stepped = VectorField(['x-floor(y+0.1)', 'y-0.5']);
+    expect(stepped.at(const Point3D(0, .5, 0)), Vector3D.zero);
     final root = VectorField(['x-0.3', 'y+0.4', 'z-1'])
         .sample(radius: 1, count: 3)
         .roots
@@ -87,6 +106,16 @@ void main() {
         '0*cot(pi*x)',
         '0*csc(pi*x)',
         '(1e16+x)-1e16',
+        '(1e16+3)-(1e16+4)',
+        '(1e15+0.3)-(1e15+0.2)',
+        '1e9*((1e7+0.300000001)-(1e7+0.3))',
+        '180000000*(sqrt(8100000000000001)-90000000)',
+        '1e16*(1.0000000000000001-1)',
+        '1e16*(sqrt(1.2100000000000002)-1.1)',
+        '1e18*(1000000000/1000000001-999999999/1000000000)',
+        '100000001*100000001-10000000200000000',
+        '(1e16+1-1e16)^2',
+        '(1e16+1-1e16)*(1e16+1-1e16)',
       ]) {
         final uncertain = VectorField([component, 'y'])
             .sample(radius: 1, count: 3);
@@ -125,6 +154,13 @@ void main() {
         VectorField(['nrt(3,x)', '0']).derivatives(Point3D.origin),
         isNull,
       );
+      final factorial = VectorField(['fact((1/3)*3)', 'y'])
+          .evaluate(Point3D.origin);
+      expect(factorial.uncertain, isTrue);
+      final evenRoot = VectorField(['nrt(2,x)', 'y'])
+          .sample(radius: 1, count: 3);
+      expect(evenRoot.invalid, 3);
+      expect(evenRoot.uncertain, 0);
       final masked = VectorField(['1/(1/x)', 'y']).sample(radius: 1, count: 5);
       expect(masked.invalid, 5);
       expect(masked.roots, isEmpty);
