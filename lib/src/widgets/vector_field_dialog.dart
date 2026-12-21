@@ -353,14 +353,15 @@ class VectorFieldPainter extends CustomPainter {
       }
       canvas.drawPath(path, paint);
     }
-    if (tracks.isEmpty) canvas.drawCircle(
-      _position(size, probe),
-      6,
-      paint
-        ..style = PaintingStyle.stroke
-        ..color = colors.tertiary
-        ..strokeWidth = 2,
-    );
+    if (tracks.isEmpty)
+      canvas.drawCircle(
+        _position(size, probe),
+        6,
+        paint
+          ..style = PaintingStyle.stroke
+          ..color = colors.tertiary
+          ..strokeWidth = 2,
+      );
     canvas.restore();
   }
 

@@ -10,6 +10,7 @@ typedef OdeSample = ({double time, Point3D point});
 class OdeTrace {
   final List<OdeSample> samples;
   final OdeStop stop;
+
   /// Maximum accepted absolute local step-doubling estimate, not global error.
   final double? error;
   const OdeTrace(this.samples, this.stop, this.error);
@@ -26,19 +27,32 @@ OdeTrace integrateOde({
   required double tolerance,
   bool scalar = false,
 }) {
-  if (field.spatial || ![seed.x, seed.y, start, end, maxStep, tolerance]
-      .every((v) => v.isFinite) || maxStep <= 0 || tolerance <= 0 ||
-      !(end - start).isFinite || (scalar && seed.x != start)) {
+  if (field.spatial ||
+      ![
+        seed.x,
+        seed.y,
+        start,
+        end,
+        maxStep,
+        tolerance,
+      ].every((v) => v.isFinite) ||
+      maxStep <= 0 ||
+      tolerance <= 0 ||
+      !(end - start).isFinite ||
+      (scalar && seed.x != start)) {
     throw ArgumentError('Invalid planar initial value problem');
   }
   final samples = <OdeSample>[(time: start, point: seed)];
   double? worst;
-  OdeTrace done(OdeStop stop) => OdeTrace(List.unmodifiable(samples), stop, worst);
+  OdeTrace done(OdeStop stop) =>
+      OdeTrace(List.unmodifiable(samples), stop, worst);
   const limit = 1e12;
   OdeStop failure = OdeStop.resolution;
   Vector3D? velocity(Point3D p) {
-    if (!p.x.isFinite || !p.y.isFinite ||
-        p.x.abs() > limit || p.y.abs() > limit) {
+    if (!p.x.isFinite ||
+        !p.y.isFinite ||
+        p.x.abs() > limit ||
+        p.y.abs() > limit) {
       failure = OdeStop.growth;
       return null;
     }
@@ -47,10 +61,14 @@ OdeTrace integrateOde({
     return v;
   }
 
-  final continuousThroughout = field.continuousInPlane(-limit, limit, -limit, limit);
+  final continuousThroughout = field.continuousInPlane(
+    -limit,
+    limit,
+    -limit,
+    limit,
+  );
   Point3D? rk(Point3D p, double t, double h) {
-    Point3D stage(Point3D q, double s) =>
-        scalar ? Point3D(s, q.y, 0) : q;
+    Point3D stage(Point3D q, double s) => scalar ? Point3D(s, q.y, 0) : q;
     var xmin = p.x, xmax = p.x, ymin = p.y, ymax = p.y;
     Vector3D? visit(Point3D q) {
       xmin = math.min(xmin, q.x);
@@ -59,6 +77,7 @@ OdeTrace integrateOde({
       ymax = math.max(ymax, q.y);
       return velocity(q);
     }
+
     final a = visit(p);
     if (a == null) return null;
     final b = visit(stage(p + a * (h / 2), t + h / 2));
@@ -69,7 +88,8 @@ OdeTrace integrateOde({
     if (d == null) return null;
     final q = stage(p + (a + b * 2 + c * 2 + d) * (h / 6), t + h);
     if (visit(q) == null) return null;
-    if (!continuousThroughout && !field.continuousInPlane(xmin, xmax, ymin, ymax)) {
+    if (!continuousThroughout &&
+        !field.continuousInPlane(xmin, xmax, ymin, ymax)) {
       failure = OdeStop.unconfirmed;
       return null;
     }
@@ -107,11 +127,14 @@ OdeTrace integrateOde({
     }
     final error = big.distanceTo(fine) / 15;
     // Scale each component separately. A large x must not hide error in y.
-    final ratio = math.max(
-      scalar ? 0.0 : (big.x - fine.x).abs() / math.max(1.0, fine.x.abs()),
-      (big.y - fine.y).abs() / math.max(1.0, fine.y.abs()),
-    ) / 15;
-    if (!error.isFinite || ratio > effectiveTolerance ||
+    final ratio =
+        math.max(
+          scalar ? 0.0 : (big.x - fine.x).abs() / math.max(1.0, fine.x.abs()),
+          (big.y - fine.y).abs() / math.max(1.0, fine.y.abs()),
+        ) /
+        15;
+    if (!error.isFinite ||
+        ratio > effectiveTolerance ||
         size(fine) > 1.5 * math.max(1.0, size(p))) {
       failure = OdeStop.resolution;
       if (++consecutiveRejects >= 48) return done(failure);
@@ -129,19 +152,24 @@ OdeTrace integrateOde({
     if (newSize > oldSize && newSize >= nextLevel) {
       // A large step jumping multiple levels cannot establish a time trend.
       final skipped = newSize >= 2 * nextLevel;
-      final fraction = ((nextLevel - oldSize) / (newSize - oldSize)).clamp(0.0, 1.0);
+      final fraction = ((nextLevel - oldSize) / (newSize - oldSize)).clamp(
+        0.0,
+        1.0,
+      );
       final crossing = oldTime + (t - oldTime) * fraction;
       final duration = (crossing - lastCross).abs();
       final ratio = duration / lastDuration;
-      shrinking = !skipped && lastDuration.isFinite && ratio >= .1 && ratio <= .8
-          ? shrinking + 1 : 0;
+      shrinking =
+          !skipped && lastDuration.isFinite && ratio >= .1 && ratio <= .8
+          ? shrinking + 1
+          : 0;
       // Measure from the interpolated threshold, not the end of a possibly
       // clipped trial step. Do this before allowing a normal endpoint exit.
       // Half of the geometric tail is the conservative edge, not a rigorous
       // confidence bound. When in doubt report growth instead of completion.
       final remainingFromCrossing = (end - crossing).abs();
-      if (shrinking >= 7 && remainingFromCrossing >=
-          .5 * duration * ratio / (1 - ratio)) {
+      if (shrinking >= 7 &&
+          remainingFromCrossing >= .5 * duration * ratio / (1 - ratio)) {
         return done(OdeStop.growth);
       }
       lastCross = crossing;
@@ -152,7 +180,10 @@ OdeTrace integrateOde({
     }
     if (t == end) return done(OdeStop.boundary);
     failure = OdeStop.resolution;
-    width = math.min(maxStep, h.abs() * (ratio < effectiveTolerance / 32 ? 2 : 1));
+    width = math.min(
+      maxStep,
+      h.abs() * (ratio < effectiveTolerance / 32 ? 2 : 1),
+    );
   }
   return done(OdeStop.budget);
 }

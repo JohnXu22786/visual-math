@@ -29,9 +29,15 @@ void main() {
     expect(same.error, isNull);
   });
   test('invalid seed value, step underflow and budget retain the prefix', () {
-    final invalid = integrateOde(field: VectorField(['1', '1/x']),
-      seed: Point3D.origin, start: 0, end: 1, maxStep: .1,
-      tolerance: 1e-6, scalar: true);
+    final invalid = integrateOde(
+      field: VectorField(['1', '1/x']),
+      seed: Point3D.origin,
+      start: 0,
+      end: 1,
+      maxStep: .1,
+      tolerance: 1e-6,
+      scalar: true,
+    );
     expect(invalid.stop, OdeStop.domain);
     expect(invalid.samples.length, 1);
     expect(invalid.error, isNull);
@@ -44,9 +50,15 @@ void main() {
     expect(() => linear(0, 1, 0), throwsArgumentError);
   });
   test('smooth min/max, unsafe nested argument, and uncertified function', () {
-    OdeTrace solve(String source) => integrateOde(field: VectorField(['1', source]),
-      seed: Point3D.origin, start: 0, end: 1, maxStep: .2,
-      tolerance: 1e-6, scalar: true);
+    OdeTrace solve(String source) => integrateOde(
+      field: VectorField(['1', source]),
+      seed: Point3D.origin,
+      start: 0,
+      end: 1,
+      maxStep: .2,
+      tolerance: 1e-6,
+      scalar: true,
+    );
     for (final source in ['min(x,x)', 'max(x, min(x,0), 0)']) {
       final trace = solve(source);
       expect(trace.stop, OdeStop.boundary);
@@ -59,12 +71,21 @@ void main() {
     expect(unknown.stop, OdeStop.unconfirmed);
     expect(unknown.samples.length, 1);
   });
-  test('off-grid pole cannot be bridged even with deliberately loose tolerance', () {
-    final trace = integrateOde(field: VectorField(['1', '1/(x-0.37)']),
-      seed: Point3D.origin, start: 0, end: 1, maxStep: 1,
-      tolerance: .5, scalar: true);
-    expect(trace.stop, isNot(OdeStop.boundary));
-    expect(trace.samples.last.time, allOf(greaterThan(.35), lessThan(.37)));
-    expect(trace.samples.every((s) => s.time < .37), isTrue);
-  });
+  test(
+    'off-grid pole cannot be bridged even with deliberately loose tolerance',
+    () {
+      final trace = integrateOde(
+        field: VectorField(['1', '1/(x-0.37)']),
+        seed: Point3D.origin,
+        start: 0,
+        end: 1,
+        maxStep: 1,
+        tolerance: .5,
+        scalar: true,
+      );
+      expect(trace.stop, isNot(OdeStop.boundary));
+      expect(trace.samples.last.time, allOf(greaterThan(.35), lessThan(.37)));
+      expect(trace.samples.every((s) => s.time < .37), isTrue);
+    },
+  );
 }

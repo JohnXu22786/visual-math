@@ -22,11 +22,16 @@ class VectorField {
   /// Certify continuity across the entire rectangle, not just sampled stages.
   /// An unsupported expression yields false rather than a spurious connection.
   bool continuousInPlane(double xmin, double xmax, double ymin, double ymax) =>
-      !spatial && _expressions.every((source) =>
-        MathExpressionParser.isContinuousOn(source,
-          variables: const ['x', 'y'], substitutions: const {},
+      !spatial &&
+      _expressions.every(
+        (source) => MathExpressionParser.isContinuousOn(
+          source,
+          variables: const ['x', 'y'],
+          substitutions: const {},
           includeFiniteExtrema: true,
-          intervals: {'x': (xmin, xmax), 'y': (ymin, ymax)}));
+          intervals: {'x': (xmin, xmax), 'y': (ymin, ymax)},
+        ),
+      );
 
   factory VectorField(List<String> expressions) {
     if (expressions.length != 2 && expressions.length != 3)

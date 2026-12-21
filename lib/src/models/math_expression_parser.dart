@@ -1415,18 +1415,29 @@ class _RootEvidenceParser {
             !const {'abs', 'sqrt', 'pow'}.contains(token.text)) {
           return _RootEvidenceNode(token.text, token.text);
         }
-        if (includeFiniteExtrema && !arithmeticOnly &&
-            {'min', 'max'}.contains(token.text) && args.isNotEmpty &&
-            args.every((arg) => arg.continuous &&
-                arg.lowerBound?.isFinite == true && arg.upperBound?.isFinite == true)) {
+        if (includeFiniteExtrema &&
+            !arithmeticOnly &&
+            {'min', 'max'}.contains(token.text) &&
+            args.isNotEmpty &&
+            args.every(
+              (arg) =>
+                  arg.continuous &&
+                  arg.lowerBound?.isFinite == true &&
+                  arg.upperBound?.isFinite == true,
+            )) {
           // Finite extrema of continuous real-valued functions are continuous;
           // both operations are monotone in each argument.
-          final combine = token.text == 'min' ? math.min<double> : math.max<double>;
+          final combine = token.text == 'min'
+              ? math.min<double>
+              : math.max<double>;
           final lo = args.map((a) => a.lowerBound!).reduce(combine);
           final hi = args.map((a) => a.upperBound!).reduce(combine);
           return _RootEvidenceNode(
-            token.text, '${token.text}(${args.map((a) => a.code).join(',')})',
-            continuous: true, lowerBound: lo, upperBound: hi,
+            token.text,
+            '${token.text}(${args.map((a) => a.code).join(',')})',
+            continuous: true,
+            lowerBound: lo,
+            upperBound: hi,
             nonzero: lo > 0 || hi < 0,
           );
         }
