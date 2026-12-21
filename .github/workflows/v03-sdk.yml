@@ -49,3 +49,85 @@ jobs:
     uses: ./.github/workflows/build-example.yml
     with:
       ref: ${{ github.sha }}
+
+  format-proof:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 501
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify PR preview and reviewed Dart source
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = 'd255f3fa2cd80e06fb77abcd5f3198ba00b55e21'
+          test "$(git rev-parse HEAD^2)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse HEAD^2^)" = '878887d0d8763b65f6087b012b326d01db898978'
+          test "$(git rev-parse 'HEAD^2^^{tree}')" = '098ec2358cce13551ce44461311421c09b3159b5'
+          test "$(git diff --name-only '098ec2358cce13551ce44461311421c09b3159b5' HEAD)" = '.github/workflows/v03-sdk.yml'
+          printf 'Preview %s tree %s head %s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$EXPECTED_HEAD"
+          cat > "$RUNNER_TEMP/format-paths" <<'PATHS'
+          lib/src/models/vector_field.dart
+          lib/src/widgets/math_canvas.dart
+          lib/src/widgets/vector_field_dialog.dart
+          lib/src/models/ode_trace.dart
+          lib/src/widgets/ode_dialog.dart
+          test/models/ode_trace_test.dart
+          test/widgets/ode_dialog_test.dart
+          lib/src/models/math_expression_parser.dart
+          PATHS
+          test "$(git rev-parse 'HEAD:lib/src/models/vector_field.dart')" = '0bda47dc2b49eac51a8ca301a6cfc4f05b199fad'
+          test "$(git rev-parse 'HEAD:lib/src/widgets/math_canvas.dart')" = '4861f88ec92c075ab64cccba62366a9d294096de'
+          test "$(git rev-parse 'HEAD:lib/src/widgets/vector_field_dialog.dart')" = 'b876452c711c2400a6f79fbca4862c9411a6689d'
+          test "$(git rev-parse 'HEAD:lib/src/models/ode_trace.dart')" = '301193e48d2588c08162677ec49bc27c05ef377c'
+          test "$(git rev-parse 'HEAD:lib/src/widgets/ode_dialog.dart')" = '7b5c2e50c1ad519f4127a4090c75ee8e977cad0f'
+          test "$(git rev-parse 'HEAD:test/models/ode_trace_test.dart')" = 'c434dc1facfaf8bb2fccc4105038f3cc8a56f9ab'
+          test "$(git rev-parse 'HEAD:test/widgets/ode_dialog_test.dart')" = '1d0ee3ad821a3257eb3d1982ab4d998120fd8cd4'
+          test "$(git rev-parse 'HEAD:lib/src/models/math_expression_parser.dart')" = '0ed3ba879678a61537261f62275d8c75130e3888'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          cache: true
+      - name: Resolve the three package environments
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version
+          dart --version
+          for dir in . example examples/sdk_consumer; do (cd "$dir" && flutter pub get); done
+      - name: Verify format and retain only the scoped patch on mismatch
+        id: proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t paths < "$RUNNER_TEMP/format-paths"
+          test "${#paths[@]}" -eq 8
+          git diff --quiet HEAD -- "${paths[@]}"
+          for p in "${paths[@]}"; do printf 'Before %s %s\n' "$(git hash-object "$p")" "$p"; done
+          result=0
+          dart format --output=none --set-exit-if-changed "${paths[@]}" || result=$?
+          if ((result == 0)); then exit 0; fi
+          if ((result != 1)); then exit "$result"; fi
+          dart format "${paths[@]}"
+          for p in "${paths[@]}"; do printf 'After %s %s\n' "$(git hash-object "$p")" "$p"; done
+          git diff --no-ext-diff --no-textconv HEAD -- "${paths[@]}" > "$RUNNER_TEMP/format-only.patch"
+          size=$(wc -c < "$RUNNER_TEMP/format-only.patch")
+          ((size > 0 && size <= 1048576))
+          echo 'has_patch=true' >> "$GITHUB_OUTPUT"
+          exit "$result"
+      - name: Retain formatter patch for source review
+        if: failure() && steps.proof.outputs.has_patch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: format-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/format-only.patch
+          retention-days: 1
+          if-no-files-found: error
