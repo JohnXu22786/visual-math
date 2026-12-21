@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/math_3d_object.dart';
 import '../models/vector_field.dart';
+import '../models/ode_trace.dart';
 
 class VectorFieldDialog extends StatefulWidget {
   final bool spatial;
@@ -81,7 +82,7 @@ class _VectorFieldDialogState extends State<VectorFieldDialog> {
                 aspectRatio: 1,
                 child: Builder(
                   builder: (context) {
-                    final painter = _FieldPainter(
+                    final painter = VectorFieldPainter(
                       result,
                       cs,
                       probe,
@@ -224,7 +225,7 @@ class _VectorFieldDialogState extends State<VectorFieldDialog> {
   }
 }
 
-class _FieldPainter extends CustomPainter {
+class VectorFieldPainter extends CustomPainter {
   final FieldGrid grid;
   final ColorScheme colors;
   final Point3D probe;
@@ -232,7 +233,8 @@ class _FieldPainter extends CustomPainter {
   final bool normalize;
   final int count;
   final double? angle;
-  _FieldPainter(
+  final List<OdeTrace> tracks;
+  VectorFieldPainter(
     this.grid,
     this.colors,
     this.probe,
@@ -240,8 +242,9 @@ class _FieldPainter extends CustomPainter {
     this.normalize,
     this.radius,
     this.count,
-    this.angle,
-  );
+    this.angle, {
+    this.tracks = const [],
+  });
 
   Offset _project(Vector3D v) {
     if (angle == null) return Offset(v.x, -v.y);
@@ -332,17 +335,36 @@ class _FieldPainter extends CustomPainter {
         canvas.drawLine(end, end - head - side, paint);
       }
     }
-    canvas.drawCircle(
-      _position(size, probe),
-      6,
+    for (var i = 0; i < tracks.length; i++) {
+      final points = tracks[i].samples;
       paint
         ..style = PaintingStyle.stroke
-        ..color = colors.tertiary
-        ..strokeWidth = 2,
-    );
+        ..color = [colors.tertiary, colors.secondary, colors.onSurface][i % 3]
+        ..strokeWidth = 2;
+      final path = Path();
+      for (var j = 0; j < points.length; j++) {
+        final position = _position(size, points[j].point);
+        if (j == 0) {
+          path.moveTo(position.dx, position.dy);
+          canvas.drawCircle(position, 3, paint);
+        } else {
+          path.lineTo(position.dx, position.dy);
+        }
+      }
+      canvas.drawPath(path, paint);
+    }
+    if (tracks.isEmpty)
+      canvas.drawCircle(
+        _position(size, probe),
+        6,
+        paint
+          ..style = PaintingStyle.stroke
+          ..color = colors.tertiary
+          ..strokeWidth = 2,
+      );
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_FieldPainter old) => true;
+  bool shouldRepaint(VectorFieldPainter old) => true;
 }

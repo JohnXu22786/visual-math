@@ -16,7 +16,22 @@ typedef FieldGrid = ({
 class VectorField {
   final List<double Function(Map<String, num>)> _components;
   bool get spatial => _components.length == 3;
-  VectorField._(this._components);
+  final List<String> _expressions;
+  VectorField._(this._components, this._expressions);
+
+  /// Certify continuity across the entire rectangle, not just sampled stages.
+  /// An unsupported expression yields false rather than a spurious connection.
+  bool continuousInPlane(double xmin, double xmax, double ymin, double ymax) =>
+      !spatial &&
+      _expressions.every(
+        (source) => MathExpressionParser.isContinuousOn(
+          source,
+          variables: const ['x', 'y'],
+          substitutions: const {},
+          includeFiniteExtrema: true,
+          intervals: {'x': (xmin, xmax), 'y': (ymin, ymax)},
+        ),
+      );
 
   factory VectorField(List<String> expressions) {
     if (expressions.length != 2 && expressions.length != 3)
@@ -31,7 +46,7 @@ class VectorField {
           allowApproximateZeros: true,
           rejectRoundedZeros: true,
         ),
-    ]);
+    ], List.unmodifiable(expressions));
   }
 
   Vector3D? at(Point3D p) => evaluate(p).value;
