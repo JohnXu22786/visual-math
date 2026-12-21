@@ -20,6 +20,7 @@ import 'implicit_region_overlay.dart';
 import 'math_ui_tokens.dart';
 import 'math_canvas_controller.dart';
 import 'vector_field_dialog.dart';
+import 'ode_dialog.dart';
 
 /// Callback types for canvas → parent communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, double>> points);
@@ -2829,6 +2830,12 @@ class MathCanvasState extends State<MathCanvas> {
 
   Future<void> _handleViewSetting(String value) async {
     switch (value) {
+      case 'ode':
+        await showDialog<void>(
+          context: context,
+          builder: (_) => OdeDialog(resolve: _label),
+        );
+        return;
       case 'vectorField':
         await showDialog<void>(
           context: context,
@@ -4040,6 +4047,15 @@ class MathCanvasState extends State<MathCanvas> {
                             label: _label('局部分析'),
                             selected: widget.showLocalAnalysis,
                           ),
+                        PopupMenuItem(
+                          value: 'ode',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.timeline, size: 20),
+                            title: Text(_label('常微分方程与流线')),
+                          ),
+                        ),
                         PopupMenuItem(
                           value: 'vectorField',
                           child: ListTile(
