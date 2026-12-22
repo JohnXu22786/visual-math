@@ -3,12 +3,7 @@ import 'dart:convert';
 import '../../lib/src/models/math_expression.dart';
 
 void main() {
-  const inputs = [
-    'log(x,8)',
-    r'\log_{x}(8)',
-    'log(2,x)',
-    r'\log_{2}(x)',
-  ];
+  const inputs = ['log(x,8)', r'\log_{x}(8)', 'log(2,x)', r'\log_{2}(x)'];
   const values = [
     -1.0,
     0.0,

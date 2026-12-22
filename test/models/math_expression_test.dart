@@ -49,7 +49,11 @@ void main() {
           double.negativeInfinity,
           double.nan,
         ]) {
-          expect(expr.evaluator(argument), isNaN, reason: '$input at $argument');
+          expect(
+            expr.evaluator(argument),
+            isNaN,
+            reason: '$input at $argument',
+          );
         }
         expect(expr.evaluator(0.5), closeTo(-1, 1e-10));
         expect(expr.evaluator(8), closeTo(3, 1e-10));
