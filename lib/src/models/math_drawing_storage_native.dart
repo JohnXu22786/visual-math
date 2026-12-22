@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_linux/shared_preferences_linux.dart';
@@ -484,13 +485,28 @@ Future<void> _migrateLegacyDirectoryContents(
   Directory destination,
   File marker,
 ) async {
-  // Reserve original source names before allocating any recovered copy.
-  // Directory enumeration order is not guaranteed.
   final files = await source
       .list(followLinks: false)
       .where((entity) => entity is File)
       .cast<File>()
       .toList();
+  await _copyLegacyDirectoryFiles(files, destination, marker);
+}
+
+@visibleForTesting
+Future<void> copyLegacyDirectoryFilesForTesting(
+  List<File> files,
+  Directory destination,
+  File marker,
+) => _copyLegacyDirectoryFiles(files, destination, marker);
+
+Future<void> _copyLegacyDirectoryFiles(
+  List<File> files,
+  Directory destination,
+  File marker,
+) async {
+  // Reserve original source names before allocating any recovered copy.
+  // Directory enumeration order is not guaranteed.
   final sourcePaths = <String>{};
   for (final file in files) {
     final base = file.uri.pathSegments.last;
