@@ -7,10 +7,14 @@ const _backupType = XTypeGroup(
 );
 const _acceptPreviewUpdatesKey = 'visual_math_accept_preview_updates';
 
+enum _DataOperation { restore, clear }
+
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
     super.key,
     required this.documentStorage,
+    required this.onDataOperation,
+    required this.onDrawingDeleted,
     required this.isEnglish,
     required this.isActive,
     required this.themeMode,
@@ -19,12 +23,13 @@ class _SettingsDestination extends StatefulWidget {
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
     required this.onNoticeSuppressionChanged,
-    required this.onDrawingDeleted,
     this.releaseFetcher,
     this.linuxInstallGuideDetector,
   });
 
   final MathDrawingStorage documentStorage;
+  final ValueChanged<_DataOperation?> onDataOperation;
+  final ValueChanged<String> onDrawingDeleted;
   final bool isEnglish;
   final bool isActive;
   final ThemeMode themeMode;
@@ -33,7 +38,6 @@ class _SettingsDestination extends StatefulWidget {
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
   final ValueChanged<bool> onNoticeSuppressionChanged;
-  final ValueChanged<String> onDrawingDeleted;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
@@ -1207,11 +1211,14 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   Future<void> _restoreBackup() async {
     setState(() => _managingData = true);
     try {
+      widget.onDataOperation(_DataOperation.restore);
       final selected = await openFile(acceptedTypeGroups: [_backupType]);
       if (selected == null || !mounted) return;
       final backup = VisualMathSettingsBackup.decode(
         await selected.readAsBytes(),
       );
+      if (!mounted) return;
+      widget.onDataOperation(null);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -1234,6 +1241,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         ),
       );
       if (confirmed != true || !mounted) return;
+      widget.onDataOperation(_DataOperation.restore);
       final previousSettings = await _currentSettings();
       await restoreBackupData(
         storage: widget.documentStorage,
@@ -1254,7 +1262,10 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _managingData = false);
+      if (mounted) {
+        widget.onDataOperation(null);
+        setState(() => _managingData = false);
+      }
     }
   }
 
@@ -1309,6 +1320,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     if (confirmed != true || !mounted) return;
     setState(() => _managingData = true);
     try {
+      widget.onDataOperation(_DataOperation.clear);
       final previousSettings = await _currentSettings();
       final deletedNames = await clearBackupData(
         storage: widget.documentStorage,
@@ -1335,7 +1347,10 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _managingData = false);
+      if (mounted) {
+        widget.onDataOperation(null);
+        setState(() => _managingData = false);
+      }
     }
   }
 
