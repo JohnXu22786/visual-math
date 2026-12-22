@@ -587,6 +587,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.initialShowWebView) _reportUnavailable();
     if (oldWidget.initialShowWebView && !widget.initialShowWebView) {
+      _hostGeneration++;
       _hostFailure = null;
       _failure = null;
       _cancelPendingFutures();
@@ -687,7 +688,9 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       initialParameters: initialParameters,
     );
     controller.load(html).catchError((Object error) {
-      _loadError(controller, error.toString());
+      if (mounted && controller == _webViewController) {
+        _loadError(controller, error.toString());
+      }
     });
   }
 
@@ -902,14 +905,24 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     }
     final cs = Theme.of(context).colorScheme;
 
+    final generation = _hostGeneration;
+    bool currentHost() =>
+        mounted &&
+        generation == _hostGeneration &&
+        widget.initialShowWebView &&
+        _failure == null &&
+        _hostFailure == null;
+
     return Stack(
       children: [
         KeyedSubtree(
-          key: ValueKey(_hostGeneration),
+          key: ValueKey(generation),
           child: buildCanvasView(
-            onCreated: _onWebViewCreated,
+            onCreated: (ctrl) {
+              if (currentHost()) _onWebViewCreated(ctrl);
+            },
             onMessage: (ctrl, payload) {
-              if (!mounted || ctrl != _webViewController) return;
+              if (!currentHost() || ctrl != _webViewController) return;
               try {
                 final message = jsonDecode(payload) as Map<String, dynamic>;
                 _handleWebViewMessage(message);
@@ -918,7 +931,8 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               }
             },
             onLoaded: (ctrl) async {
-              if (_loadFinished || ctrl != _webViewController) return;
+              if (!currentHost() || _loadFinished || ctrl != _webViewController)
+                return;
               var initialized = false;
               try {
                 initialized =
@@ -929,13 +943,13 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               } catch (e) {
                 debugPrint('[MathCanvas] Initialization check failed: $e');
               }
-              if (!mounted || _loadFinished || ctrl != _webViewController)
+              if (!currentHost() || _loadFinished || ctrl != _webViewController)
                 return;
               if (initialized) {
                 setState(() => _loadFinished = true);
                 _pageReady = true;
                 await _drainCommands();
-                if (mounted && ctrl == _webViewController) {
+                if (currentHost() && ctrl == _webViewController) {
                   _startupComplete = true;
                   widget.onReady?.call();
                 }
@@ -947,7 +961,9 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
                 }
               }
             },
-            onError: _loadError,
+            onError: (ctrl, error) {
+              if (currentHost()) _loadError(ctrl, error);
+            },
           ),
         ),
         // Loading overlay
