@@ -437,6 +437,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   late bool _runtimePreferenceLoaded;
   late bool _runtimeAvailable;
   int _hostGeneration = 0;
+  int? _linuxFailureGeneration;
 
   String? _hostFailure;
 
@@ -508,7 +509,24 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     final available = hasLinuxWebKit;
     final availabilityChanged = available != _runtimeAvailable;
     _runtimeAvailable = available;
-    if (availabilityChanged) _hostGeneration++;
+    if (availabilityChanged) {
+      // WebKitGTK reports runtime loss before invoking the failing host's
+      // onError. Retire its commands now, but accept that error exactly once.
+      final retiring = _hostGeneration++;
+      _linuxFailureGeneration = null;
+      if (!available &&
+          widget.initialShowWebView &&
+          LinuxWebKitRuntime.instance.status ==
+              LinuxWebKitStatus.runtimeFailure) {
+        _linuxFailureGeneration = retiring;
+        // A different canvas may have reported the shared runtime failure.
+        // Never leave our retired host authorized for a future error.
+        scheduleMicrotask(() {
+          if (_linuxFailureGeneration == retiring)
+            _linuxFailureGeneration = null;
+        });
+      }
+    }
     if (available) {
       _hostFailure = null;
     } else if (availabilityChanged ||
@@ -588,6 +606,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     if (!oldWidget.initialShowWebView) _reportUnavailable();
     if (oldWidget.initialShowWebView && !widget.initialShowWebView) {
       _hostGeneration++;
+      _linuxFailureGeneration = null;
       _hostFailure = null;
       _failure = null;
       _cancelPendingFutures();
@@ -962,7 +981,10 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               }
             },
             onError: (ctrl, error) {
-              if (currentHost()) _loadError(ctrl, error);
+              if (!currentHost() && generation != _linuxFailureGeneration)
+                return;
+              _linuxFailureGeneration = null;
+              _loadError(ctrl, error);
             },
           ),
         ),

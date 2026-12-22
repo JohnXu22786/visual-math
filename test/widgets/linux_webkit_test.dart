@@ -346,6 +346,7 @@ void main() {
       await tester.pump();
       expect(ready, isTrue);
       await event('failed');
+      await event('failed'); // The host reports this generation only once.
       await tester.pump();
       expect(find.text(errors.single), findsOneWidget);
       calls.clear();
