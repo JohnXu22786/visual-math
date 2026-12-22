@@ -127,9 +127,7 @@ void main() {
       drawing: drawing,
       extensions: const {'occupied': true},
     ).encode();
-    final encodedName = base64Url
-        .encode(utf8.encode(name))
-        .replaceAll('=', '');
+    final encodedName = base64Url.encode(utf8.encode(name)).replaceAll('=', '');
     final legacyDirectory = Directory('${documents.path}/visual_math')
       ..createSync();
     final sourceFile = File('${legacyDirectory.path}/doc-$encodedName.vm');
@@ -141,8 +139,7 @@ void main() {
       '${legacyDirectory.path}/doc-$encodedRecoveryName.vm',
     );
     await occupiedFile.writeAsString(occupiedRecovery);
-    final destination = Directory('${support.path}/visual_math')
-      ..createSync();
+    final destination = Directory('${support.path}/visual_math')..createSync();
     await File('${destination.path}/doc-$encodedName.vm')
         .writeAsString(current);
 
@@ -183,7 +180,10 @@ void main() {
   test('reserves source names when the original collides first', () async {
     await verifyCollision(reverse: false);
   });
-  test('reserves source names when the recovery sibling arrives first', () async {
-    await verifyCollision(reverse: true);
-  });
+  test(
+    'reserves source names when the recovery sibling arrives first',
+    () async {
+      await verifyCollision(reverse: true);
+    },
+  );
 }
