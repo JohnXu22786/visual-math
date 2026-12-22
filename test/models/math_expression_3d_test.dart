@@ -726,6 +726,30 @@ void main() {
       }
     });
 
+    test('samples each shared edge once on a dense continuous grid', () {
+      const gridX = 90;
+      const gridY = 70;
+      const vertexCount = (gridX + 1) * (gridY + 1);
+      const edgeCount =
+          gridX * (gridY + 1) + (gridX + 1) * gridY + gridX * gridY;
+      var samples = 0;
+      final mesh = SurfaceMesh.fromFunction(
+        xMin: -5,
+        xMax: 5,
+        yMin: -5,
+        yMax: 5,
+        gridX: gridX,
+        gridY: gridY,
+        f: (x, y) {
+          samples++;
+          return 2.0 * x + y;
+        },
+      );
+      expect(mesh.vertices, hasLength(vertexCount));
+      expect(mesh.indices, hasLength(gridX * gridY * 6));
+      expect(samples, vertexCount + edgeCount);
+    });
+
     test('sampleSurfaceGrid returns proper mesh data', () {
       final expr = Expression3D.surface('x^2 + y^2');
       final mesh = expr.sampleSurfaceGrid(
