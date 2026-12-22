@@ -161,6 +161,15 @@ void main() {
         isTrue,
       );
       expect(
+        await File('${legacyDirectory.path}/doc-$encodedName.vm').readAsString(),
+        legacy,
+      );
+      expect(
+        await File('${legacyDirectory.path}/doc-$encodedRecoveryName.vm')
+            .readAsString(),
+        occupiedRecovery,
+      );
+      expect(
         await File('${destination.path}/.legacy-documents-migrated-v1')
             .readAsString(),
         'done',
