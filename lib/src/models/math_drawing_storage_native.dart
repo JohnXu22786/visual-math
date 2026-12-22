@@ -484,8 +484,22 @@ Future<void> _migrateLegacyDirectoryContents(
   Directory destination,
   File marker,
 ) async {
-  await for (final entity in source.list(followLinks: false)) {
-    if (entity is! File) continue;
+  // Reserve original source names before allocating any recovered copy.
+  // Directory enumeration order is not guaranteed.
+  final files = await source
+      .list(followLinks: false)
+      .where((entity) => entity is File)
+      .cast<File>()
+      .toList();
+  final sourcePaths = <String>{};
+  for (final file in files) {
+    final base = file.uri.pathSegments.last;
+    if (!base.endsWith('.vm')) continue;
+    sourcePaths.add(base);
+    final legacyName = _legacyName(base);
+    if (legacyName != null) sourcePaths.add(_fileName(legacyName));
+  }
+  for (final entity in files) {
     final target = File(
       '${destination.path}${Platform.pathSeparator}${entity.uri.pathSegments.last}',
     );
@@ -524,6 +538,10 @@ Future<void> _migrateLegacyDirectoryContents(
       var index = 1;
       while (true) {
         final recoveredName = '$legacyName (recovered $index)';
+        if (sourcePaths.contains(_fileName(recoveredName))) {
+          index++;
+          continue;
+        }
         final recovered = File(
           '${destination.path}${Platform.pathSeparator}${_fileName(recoveredName)}',
         );
