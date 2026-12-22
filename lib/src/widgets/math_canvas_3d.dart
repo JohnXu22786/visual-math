@@ -5740,12 +5740,17 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
   }
 
-  bool _wouldCreateAttachmentCycle(int pointIndex, int targetIndex) {
+  bool _wouldCreateAttachmentCycle(
+    int pointIndex,
+    int targetIndex, {
+    bool includeUpstreamCycles = true,
+  }) {
     final visiting = <int>{};
     final visited = <int>{};
     bool visit(int index) {
       if (index < 0 || index >= _objects.length) return false;
-      if (index == pointIndex || visiting.contains(index)) return true;
+      if (index == pointIndex) return true;
+      if (visiting.contains(index)) return includeUpstreamCycles;
       if (visited.contains(index)) return false;
       visiting.add(index);
       final attachment = _pointAttachments[index];
@@ -6461,6 +6466,21 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       final delta = event.localPosition - _pointerDownPosition!;
       if (!_pointMoved && delta.distance < 5) return;
       _pointMoved = true;
+      final index = _selectedPointIndex!;
+      final dependency = _constructionDependencies[index];
+      // Keep points in restored cycles editable, but lock their dependents.
+      if (dependency != null &&
+          dependency.tool == ConstructionTool.midpoint &&
+          dependency.sourcePointIndices.whereType<int>().isNotEmpty &&
+          !dependency.sourcePointIndices.whereType<int>().any(
+            (source) => _wouldCreateAttachmentCycle(
+              index,
+              source,
+              includeUpstreamCycles: false,
+            ),
+          )) {
+        return;
+      }
       final start = _pointBeforeDrag!.point;
       Point3D position;
       if (_pointDragMode == PointDragMode.height) {
