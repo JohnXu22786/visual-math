@@ -27,6 +27,34 @@ void main() {
     }
   });
 
+  test('distinguishes translated corners from differentiable controls', () {
+    const at = 2.0;
+    for (final input in [
+      'abs(x-2)',
+      '3+max(x-2,0)',
+      '3+max(x-2,2*(x-2))',
+      '3+min(2-x,2*(2-x))',
+    ]) {
+      final result = MathLocalAnalysis.derivativeAt(
+        MathExpression.fromInput(input),
+        at,
+      );
+      expect(result.status, LocalDerivativeStatus.unstable, reason: input);
+      expect(result.derivative, isNull, reason: input);
+      expect(result.secondDerivative, isNull, reason: input);
+      expect(result.hasFiniteTangent, isFalse, reason: input);
+    }
+
+    for (final input in ['3+3*(x-2)+abs(x-2)^1.25', '3+3*(x-2)+(x-2)^2']) {
+      final result = MathLocalAnalysis.derivativeAt(
+        MathExpression.fromInput(input),
+        at,
+      );
+      expect(result.hasFiniteTangent, isTrue, reason: input);
+      expect(result.derivative, closeTo(3, 1e-5), reason: input);
+    }
+  });
+
   test('keeps smooth tangents despite curvature or rounding noise', () {
     final slow = MathLocalAnalysis.derivativeAt(
       MathExpression.fromInput('3*x+abs(x)^1.001+abs(x)^1.002'),

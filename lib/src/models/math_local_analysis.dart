@@ -222,6 +222,8 @@ class MathLocalAnalysis {
     // A corner leaves a nonzero gap even if the slopes share a sign.
     // Estimate the limiting gap from three scales (Aitken's delta-squared)
     // so a slowly decaying curvature term alone does not imply a corner.
+    // This is a sampling heuristic, not a differentiability proof: several
+    // slowly decaying terms can mask a genuine gap within the refinement cap.
     var previous = coarseGap;
     var current = fineGap;
     var persistent = false;

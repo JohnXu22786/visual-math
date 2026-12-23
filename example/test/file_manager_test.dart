@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
@@ -64,6 +65,36 @@ class MemoryDrawings extends MathDrawingStorage
     if (!await copy(name, newName)) return false;
     items.remove(name);
     return true;
+  }
+}
+
+class _GatedDiskFiles extends MathDrawingStorage
+    implements MathDrawingFileManagement {
+  final gates = <String, Completer<void>>{};
+  final started = <String>[];
+  final _platform = const MathDrawingStorage();
+
+  Future<void> _wait(String operation) async {
+    started.add(operation);
+    await gates[operation]?.future;
+  }
+
+  @override
+  Future<void> delete(String name) async {
+    await _wait('delete');
+    await super.delete(name);
+  }
+
+  @override
+  Future<bool> copy(String name, String newName) async {
+    await _wait('copy');
+    return _platform.fileManagement!.copy(name, newName);
+  }
+
+  @override
+  Future<bool> rename(String name, String newName) async {
+    await _wait('rename');
+    return _platform.fileManagement!.rename(name, newName);
   }
 }
 
@@ -839,6 +870,229 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Files returns to the examples menu via Back', (tester) async {
+    setScreen(tester, const Size(320, 640));
+    final storage = MemoryDrawings()..items['Saved'] = document('Saved');
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('root-files'),
+        home: FilesPage(documentStorage: storage, isEnglish: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BackButtonIcon), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('examples'),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: ExampleMenu(documentStorage: storage, isEnglish: true),
+      ),
+    );
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FilesPage), findsOneWidget);
+    final back = find.ancestor(
+      of: find.byType(BackButtonIcon),
+      matching: find.byType(IconButton),
+    );
+    expect(back.hitTestable(), findsOneWidget);
+    expect(find.byTooltip('New drawing').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.longPress(find.text('Saved'));
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel selection'));
+    await tester.pumpAndSettle();
+    expect(back.hitTestable(), findsOneWidget);
+    expect(find.byTooltip('New drawing').hitTestable(), findsOneWidget);
+
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.byType(ExampleMenu), findsOneWidget);
+    expect(find.byType(FilesPage), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('standalone Files Back waits for a file operation', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final root = Directory.systemTemp.createTempSync('vm-files-back-');
+    final files = Directory('${root.path}/visual_math')..createSync();
+    File('${files.path}/.legacy-documents-migrated-v1').writeAsStringSync('');
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathProvider, (_) async => root.path);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      root.deleteSync(recursive: true);
+    });
+    final storage = _GatedDiskFiles();
+    final alpha = document('Alpha');
+    final control = document('Control');
+    await tester.runAsync(() async {
+      for (final drawing in [alpha, control, document('Delete me')]) {
+        await storage.save(drawing);
+      }
+    });
+
+    Future<void> waitUntil(
+      bool Function() ready, {
+      String state = 'its expected state',
+    }) async {
+      for (var i = 0; i < 250 && !ready(); i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 4)),
+        );
+      }
+      if (ready()) return;
+      final listError = find
+          .text('Could not load drawings. Please try again.')
+          .evaluate()
+          .isNotEmpty;
+      final loading = find
+          .byType(CircularProgressIndicator)
+          .evaluate()
+          .isNotEmpty;
+      fail(
+        'Files did not reach $state (loading: $loading, list error: $listError)',
+      );
+    }
+
+    Map<String, String> disk() {
+      final drawings = <String, String>{};
+      for (final file in files.listSync().whereType<File>()) {
+        if (!file.path.endsWith('.vm')) continue;
+        final drawing = MathDrawingDocument.decode(file.readAsStringSync());
+        drawings[drawing.name] = drawing.encode();
+      }
+      return drawings;
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(home: ExampleMenu(documentStorage: storage, isEnglish: true)),
+    );
+    final filesPage = find.byType(FilesPage);
+    final filesBack = find.descendant(
+      of: filesPage,
+      matching: find.ancestor(
+        of: find.byType(BackButtonIcon),
+        matching: find.byType(IconButton),
+      ),
+    );
+    Finder fileRow(String name) => find.descendant(
+      of: filesPage,
+      matching: find.widgetWithText(ListTile, name),
+    );
+    Finder fileActionsFor(String name) => find.descendant(
+      of: fileRow(name),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is PopupMenuButton<dynamic> &&
+            widget.tooltip == 'File actions',
+      ),
+    );
+    bool filesReady() {
+      final pages = filesPage.evaluate().toList();
+      return pages.length == 1 &&
+          pages.single.mounted &&
+          ModalRoute.of(pages.single)?.isCurrent == true &&
+          filesBack.hitTestable().evaluate().length == 1 &&
+          tester.widget<IconButton>(filesBack).onPressed != null;
+    }
+
+    bool fileActionReady(String name) {
+      final action = fileActionsFor(name).hitTestable();
+      return action.evaluate().length == 1 &&
+          tester.widget<PopupMenuButton<dynamic>>(action).enabled;
+    }
+
+    await tester.tap(find.text('Files'));
+    await waitUntil(
+      () => filesReady() && fileActionReady('Delete me'),
+      state: 'the active Files page with Delete me ready',
+    );
+    expect(filesBack, findsOneWidget);
+    expect(find.byTooltip('Back'), findsOneWidget);
+
+    Future<void> openAction(String name, String action) async {
+      await waitUntil(
+        () => filesReady() && fileActionReady(name),
+        state: 'the active Files page with actions ready for $name',
+      );
+      await tester.tap(fileActionsFor(name).hitTestable());
+      await tester.pumpAndSettle();
+      final item = find.text(action).hitTestable();
+      expect(item, findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> expectBlocked(String operation) async {
+      await waitUntil(() => storage.started.contains(operation));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.widget<IconButton>(filesBack).onPressed, isNull);
+      await tester.tap(filesBack, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(FilesPage), findsOneWidget);
+      expect(find.byType(ExampleMenu), findsNothing);
+    }
+
+    storage.gates['delete'] = Completer<void>();
+    await openAction('Delete me', 'Delete');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await expectBlocked('delete');
+    expect(disk().keys, contains('Delete me'));
+    storage.gates['delete']!.complete();
+    await waitUntil(
+      () =>
+          filesReady() &&
+          fileRow('Delete me').evaluate().isEmpty &&
+          fileActionReady('Alpha') &&
+          fileActionReady('Control'),
+      state: 'refreshed survivors with Alpha and Control actions ready',
+    );
+    final survivors = {'Alpha': alpha.encode(), 'Control': control.encode()};
+    expect(disk(), survivors);
+
+    for (final operation in ['Copy', 'Rename']) {
+      final key = operation.toLowerCase();
+      storage.gates[key] = Completer<void>();
+      await openAction('Alpha', operation);
+      await tester.enterText(find.byType(TextFormField), 'Control');
+      await tester.tap(find.widgetWithText(TextButton, 'OK'));
+      await expectBlocked(key);
+      const error = 'A drawing with that name already exists.';
+      expect(find.text(error), findsNothing);
+      storage.gates[key]!.complete();
+      await waitUntil(
+        () =>
+            find.text(error).evaluate().isNotEmpty &&
+            tester.widget<IconButton>(filesBack).onPressed != null,
+      );
+      expect(disk(), survivors);
+      ScaffoldMessenger.of(tester.element(filesPage)).removeCurrentSnackBar();
+      await waitUntil(
+        () => find.text(error).evaluate().isEmpty,
+        state: 'the dismissed $operation error',
+      );
+      expect(find.text(error), findsNothing);
+    }
+    expect(storage.started, ['delete', 'copy', 'rename']);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(filesBack);
+    await tester.pumpAndSettle();
+    expect(find.byType(ExampleMenu), findsOneWidget);
+    expect(find.byType(FilesPage), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   for (final labels in [
     (
       language: 'en',
@@ -934,6 +1188,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(BackButtonIcon), findsNothing);
     await tester.tap(find.byTooltip('New drawing'));
     await tester.pumpAndSettle();
 

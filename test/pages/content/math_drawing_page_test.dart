@@ -2309,6 +2309,43 @@ void main() {
     },
   );
 
+  testWidgets('3D drawing sends a disconnected pole mesh to the canvas', (
+    tester,
+  ) async {
+    const pole = 0.1;
+    const expression = '1/(x-0.1)';
+    await tester.pumpWidget(_buildTestApp(initialExpression: expression));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await _plotWithKeyboard(tester, 0);
+
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final surface = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
+    expect(surface.type, Object3DType.surface);
+    expect(surface.vertices, hasLength(31 * 31));
+    expect(surface.indices, hasLength(29 * 30 * 6));
+    var leftTriangles = 0;
+    var rightTriangles = 0;
+    for (var i = 0; i < surface.indices.length; i += 3) {
+      final a = surface.vertices[surface.indices[i]].x < pole;
+      final b = surface.vertices[surface.indices[i + 1]].x < pole;
+      final c = surface.vertices[surface.indices[i + 2]].x < pole;
+      expect(b, a);
+      expect(c, a);
+      if (a) {
+        leftTriangles++;
+      } else {
+        rightTriangles++;
+      }
+    }
+    expect(leftTriangles, 15 * 30 * 2);
+    expect(rightTriangles, 14 * 30 * 2);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('legacy unmarked objects and attachments survive plotting', (
     tester,
   ) async {
