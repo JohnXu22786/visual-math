@@ -25,6 +25,13 @@ import 'math_canvas_controller.dart';
 export '../models/math_3d_scene.dart' show ProjectionType;
 export '../models/math_3d_tool.dart' show ConstructionTool;
 
+typedef _CircleInfo = ({
+  Point3D center,
+  double radius,
+  double radiusSquared,
+  Vector3D normal,
+});
+
 /// Callback types for canvas → parent communication.
 typedef On3DReady = void Function();
 typedef On3DViewportChange = void Function();
@@ -3814,9 +3821,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     return (x: x, y: y);
   }
 
-  ({Point3D center, double radius, Vector3D normal})? _circleInfo(
-    Conic3D conic,
-  ) {
+  _CircleInfo? _circleInfo(Conic3D conic) {
     final quadraticScale = dart_math.max(
       conic.quadraticX.abs(),
       conic.quadraticY.abs(),
@@ -3847,6 +3852,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     return (
       center: conic.origin + axisU * centerX + axisV * centerY,
       radius: dart_math.sqrt(radiusSquared),
+      radiusSquared: radiusSquared,
       normal: normal,
     );
   }
@@ -4639,15 +4645,16 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         double parameterScale,
       })
       line,
-      Object3D sphere,
-      Object3D lineObject,
-    ) {
+      Point3D center,
+      double radius,
+      Object3D lineObject, {
+      double? circleRadiusSquared,
+      double circleRoundoff = 0,
+    }) {
       final directionScale = dart_math.max(
         line.direction.x.abs(),
         dart_math.max(line.direction.y.abs(), line.direction.z.abs()),
       );
-      final center = sphere.sphereCenter;
-      final radius = sphere.sphereRadius.abs();
       if (!center.x.isFinite ||
           !center.y.isFinite ||
           !center.z.isFinite ||
@@ -4683,7 +4690,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         exactDirection,
       );
       final (offsetSquared, offsetExponent) = squaredLength(centerOffset);
-      final (radiusSignificand, radiusPower) = binaryDouble(radius);
+      // Conics store radius² directly. Taking a square root and squaring
+      // again can turn an exact diagonal tangent into two crossings.
+      final (radiusSquared, radiusExponent) = circleRadiusSquared == null
+          ? sumProducts([(radius, radius)])
+          : binaryDouble(circleRadiusSquared);
       final (centerProjection, projectionExponent) = sumProducts([
         for (var i = 0; i < centerOffset.length; i++)
           for (final offset in centerOffset[i])
@@ -4693,9 +4704,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       // Keep the quadratic discriminant exact. Normalizing the coordinates
       // first can lose a small perpendicular offset or turn tangency into
       // two crossings.
-      final scaledRadiusSquared =
-          radiusSignificand * radiusSignificand * directionSquared;
-      final scaledRadiusExponent = 2 * radiusPower + directionExponent;
+      final scaledRadiusSquared = radiusSquared * directionSquared;
+      final scaledRadiusExponent = radiusExponent + directionExponent;
       final (chordNumerator, chordExponent) = sumBinaryTerms([
         (scaledRadiusSquared, scaledRadiusExponent),
         (-offsetSquared * directionSquared, offsetExponent + directionExponent),
@@ -4703,16 +4713,19 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       ]);
       const tangentTolerance = 1e-12;
       if (chordNumerator.isNegative) {
-        // Preserve tangency within the existing tolerance relative to the
-        // sum of squared radius and perpendicular distance. Express that
-        // tolerance as a fraction of radius² to compare the exact residual.
+        // Keep the sphere tolerance. A conic already supplies its radius²
+        // and basis roundoff, so allow only that much error on either side
+        // of tangency rather than snapping a representable miss onto it.
+        final negativeLimit = circleRadiusSquared == null
+            ? 2 * tangentTolerance / (1 - tangentTolerance)
+            : circleRoundoff;
         if (scaledRadiusSquared == BigInt.zero ||
             ratio(
                   -chordNumerator,
                   scaledRadiusSquared,
                   chordExponent - scaledRadiusExponent,
                 ) >
-                2 * tangentTolerance / (1 - tangentTolerance)) {
+                negativeLimit) {
           return const [];
         }
       }
@@ -4778,7 +4791,18 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         }
       }
 
-      final isSecant = chordNumerator > BigInt.zero;
+      // Resolve rounding in the conic before clipping. A short segment
+      // may contain the tangent but neither of the two spurious crossings.
+      final roundedCircleTangent =
+          circleRadiusSquared != null &&
+          chordNumerator > BigInt.zero &&
+          ratio(
+                chordNumerator,
+                scaledRadiusSquared,
+                chordExponent - scaledRadiusExponent,
+              ) <=
+              circleRoundoff;
+      final isSecant = chordNumerator > BigInt.zero && !roundedCircleTangent;
       // The dominant coordinate orders points on the line without the
       // cancellation of a parameter measured from a distant origin.
       final axis = line.direction.x.abs() == directionScale
@@ -4819,7 +4843,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                   intersectionTolerance(boundary, intersection, radius),
                   2 * double.minPositive,
                 );
-        if (!closeToBoundary) {
+        if (roundedCircleTangent || !closeToBoundary) {
           return displayedOutside || difference.sign == outsideSign
               ? null
               : intersection;
@@ -4833,11 +4857,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           [boundaryBase.y, boundaryOffset.y, -center.y],
           [boundaryBase.z, boundaryOffset.z, -center.z],
         ];
-        final (sphereSide, _) = sumProducts([
-          (-radius, radius),
-          for (final offset in offsets)
-            for (final term in offset)
-              for (final other in offset) (term, other),
+        final (sphereSide, _) = sumBinaryTerms([
+          (-radiusSquared, radiusExponent),
+          squaredLength(offsets),
         ]);
         final (projection, _) = sumProducts([
           for (var i = 0; i < offsets.length; i++)
@@ -4970,6 +4992,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         double parameterScale,
       })
       line,
+      Object3D lineObject,
       Conic3D conic,
     ) {
       final normal = _conicPlaneNormal(conic);
@@ -4997,6 +5020,36 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       if (planeOffset.abs() >
           _conicPlaneTolerance(conic, line.origin, minimum: 1e-9)) {
         return const [];
+      }
+
+      // A coplanar line cuts the circle at the same points as its sphere.
+      // Distant anchors can erase the separation between the two roots
+      // of the ordinary quadratic, so compute the chord directly.
+      if (conic.quadraticX == conic.quadraticY && conic.quadraticXY == 0) {
+        final circle = _circleInfo(conic);
+        final u = conic.axisU;
+        final v = conic.axisV;
+        final basisRoundoff =
+            (u.dot(u) - 1).abs() + (v.dot(v) - 1).abs() + 2 * u.dot(v).abs();
+        // A scaled or skew basis needs the general conic solver below.
+        const epsilon = 2.220446049250313e-16;
+        if (circle != null && basisRoundoff <= 8 * epsilon) {
+          return lineSphereIntersections(
+                line,
+                circle.center,
+                circle.radius,
+                lineObject,
+                circleRadiusSquared: circle.radiusSquared,
+                // The stored radius² can itself round up, even in an
+                // exact basis, as with a diagonal tangent to radius 1.6.
+                circleRoundoff: basisRoundoff + epsilon,
+              )
+              .where(
+                (point) =>
+                    liesOnConicPlane(point) && _pointOnConic(conic, point),
+              )
+              .toList();
+        }
       }
 
       final originCoordinates = _conicCoordinates(conic, offset);
@@ -5097,8 +5150,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
 
     List<Point3D> circleIntersections(
-      ({Point3D center, double radius, Vector3D normal}) firstCircle,
-      ({Point3D center, double radius, Vector3D normal}) secondCircle,
+      _CircleInfo firstCircle,
+      _CircleInfo secondCircle,
     ) {
       final centerOffset = secondCircle.center - firstCircle.center;
       var coordinateScale = 0.0;
@@ -5490,6 +5543,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         conicSecondLine != null) {
       return lineConicIntersections(
         conicSecondLine,
+        second,
         first.conic!,
       ).where((point) => liesOnSampledCurve(first, point)).toList();
     }
@@ -5498,6 +5552,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         conicFirstLine != null) {
       return lineConicIntersections(
         conicFirstLine,
+        first,
         second.conic!,
       ).where((point) => liesOnSampledCurve(second, point)).toList();
     }
@@ -5620,7 +5675,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     if (other.type == Object3DType.sphere) {
       return lineSphereIntersections(
         line,
-        other,
+        other.sphereCenter,
+        other.sphereRadius.abs(),
         firstLine != null ? first : second,
       );
     }
