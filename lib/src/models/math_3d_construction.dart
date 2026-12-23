@@ -404,7 +404,7 @@ class ConstructionState {
       if (directrix.magnitude < 1e-9) {
         return _reject('准线两点不能重合，请重新选择第二点');
       }
-      if (_isCollinear(_points[1], point, _points[0])) {
+      if (areCollinear(_points[1], point, _points[0])) {
         return _reject('焦点不能位于准线上，请重新选择准线点');
       }
     }
@@ -2455,7 +2455,8 @@ class ConstructionState {
     return negative ? -units : units;
   }
 
-  static bool _isCollinear(Point3D a, Point3D b, Point3D point) {
+  /// Tests collinearity exactly for three finite points.
+  static bool areCollinear(Point3D a, Point3D b, Point3D point) {
     final ax = _doubleSubnormalUnits(a.x);
     final ay = _doubleSubnormalUnits(a.y);
     final az = _doubleSubnormalUnits(a.z);
@@ -3235,7 +3236,7 @@ class ConstructionState {
     if (directrixLength < 1e-9) return null;
     final axis = _unitDirectionBetweenPoints(directrixA, directrixB);
     if (!_isFiniteVector(axis) || axis.magnitude == 0) return null;
-    if (_isCollinear(directrixA, directrixB, focus)) {
+    if (areCollinear(directrixA, directrixB, focus)) {
       return null;
     }
 
