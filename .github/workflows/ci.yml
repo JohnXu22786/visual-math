@@ -33,6 +33,38 @@ jobs:
       - name: Resolve SDK consumer dependencies
         working-directory: examples/sdk_consumer
         run: flutter pub get
+      - name: Capture exact one-file formatter diagnostic
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 460
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = '361fa3b3974bd8df3769d5ff2cd88b61b0590cae'
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA"
+          test "$(git rev-parse HEAD^2^)" = 'c42efd6ecae193cb55a9e332774a18d297e9823e'
+          test "$(git rev-parse 'HEAD^2^^{tree}')" = '7c5d4d347ca8ce5f2b70b062cb8f1e8961f6fc4e'
+          test "$(git diff --name-only '7c5d4d347ca8ce5f2b70b062cb8f1e8961f6fc4e' HEAD)" = '.github/workflows/ci.yml'
+          path='test/pages/content/math_drawing_page_test.dart'
+          old='374b70bd2e6d657bd3d24a0bb3597ef3e4c42945'
+          test "$(git hash-object "$path")" = "$old"
+          trap 'git show "HEAD:$path" > "$path"' EXIT
+          dart --version
+          dart format "$path"
+          echo "Formatter postimage: $(git hash-object "$path")"
+          git diff --no-ext-diff --no-textconv HEAD -- "$path" > "$RUNNER_TEMP/formatter-only.patch"
+          size="$(wc -c < "$RUNNER_TEMP/formatter-only.patch")"
+          test "$size" -gt 0
+          test "$size" -le 65536
+          sha256sum "$RUNNER_TEMP/formatter-only.patch"
+          echo 'FORMAT_PATCH_BEGIN'
+          base64 -w0 "$RUNNER_TEMP/formatter-only.patch"
+          echo
+          echo 'FORMAT_PATCH_END'
+          git show "HEAD:$path" > "$path"
+          test "$(git hash-object "$path")" = "$old"
+          trap - EXIT
       - name: Check changed Dart formatting
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
