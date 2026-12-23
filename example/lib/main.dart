@@ -795,6 +795,7 @@ class HostOwnedCompositionPage extends StatefulWidget {
 
 class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   final _formulaController = TextEditingController(text: 'a*x + b');
+  bool _keyboardVisible = true;
   String _committedFormula = 'a*x + b';
   final _formulaKey = GlobalKey<MathFormulaFieldState>();
   final _canvasKey = GlobalKey<MathCanvasState>();
@@ -875,6 +876,14 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(widget.isEnglish ? 'Host-owned controls' : '宿主控件组合'),
+      actions: [
+        if (!_keyboardVisible)
+          IconButton(
+            tooltip: widget.isEnglish ? 'Expand math keyboard' : '展开数学键盘',
+            icon: const Icon(Icons.keyboard),
+            onPressed: () => setState(() => _keyboardVisible = true),
+          ),
+      ],
     ),
     body: Column(
       children: [
@@ -888,6 +897,7 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
                     key: _formulaKey,
                     controller: _formulaController,
                     mathematical: false,
+                    allowModeSwitch: false,
                     showWebView: false,
                     label: widget.isEnglish ? 'Formula' : '公式',
                     onModeChanged: (_) {},
@@ -922,19 +932,21 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
             labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
           ),
         ),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 280),
-          child: MathKeyboard(
-            activeLabel: widget.isEnglish ? 'Formula' : '公式',
-            labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
-            supportsStructuredEditing: false,
-            onCommand: _command,
-            onDismiss: () {},
-            onCancel: _cancelFormulaEdit,
-            onPlot: _plot,
-            persistenceEnabled: false,
+        if (_keyboardVisible)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: MathKeyboard(
+              activeLabel: widget.isEnglish ? 'Formula' : '公式',
+              labelResolver: (source) =>
+                  _exampleLabel(widget.isEnglish, source),
+              supportsStructuredEditing: false,
+              onCommand: _command,
+              onDismiss: () => setState(() => _keyboardVisible = false),
+              onCancel: _cancelFormulaEdit,
+              onPlot: _plot,
+              persistenceEnabled: false,
+            ),
           ),
-        ),
       ],
     ),
   );
