@@ -365,7 +365,72 @@ class MathLocalAnalysis {
       final rightInterpolation = (at + after) / 2;
       if ((leftMidpoint - leftInterpolation).abs() > localVariation * 0.3 ||
           (rightMidpoint - rightInterpolation).abs() > localVariation * 0.3) {
-        continue;
+        // Flat extrema such as x^4 can deviate from linear interpolation.
+        // Require both sides to move smoothly away from the center.
+        bool consistentMidpoint(double midpoint, double outer, double outerX) {
+          final monotone = isMinimum
+              ? at <= midpoint && midpoint < outer
+              : at >= midpoint && midpoint > outer;
+          if (!monotone) return false;
+          // A single representable step cannot distinguish a jump from
+          // rounded samples of a translated curve.
+          const epsilon = 2.220446049250313e-16;
+          if ((outer - at).abs() <= math.max(at.abs(), outer.abs()) * epsilon)
+            return false;
+
+          // Check both halves. A jump retains its height on refinement,
+          // while the variation of a smooth curve shrinks.
+          bool smooth(
+            double x0,
+            double y0,
+            double x1,
+            double y1,
+            double tolerance,
+            int depth,
+          ) {
+            // A steep outer curve can hide a small jump at the center.
+            // Translation can make one representable step exceed the tolerance.
+            final resolution = math.max(y0.abs(), y1.abs()) * epsilon;
+            final small = (y1 - y0).abs() <= math.max(resolution, tolerance);
+            if (small && (x0 != xs[i] || depth == 0)) return true;
+            if (depth == 0) return false;
+            final x = (x0 + x1) / 2;
+            final y = value(x);
+            if (y == null || y < math.min(y0, y1) || y > math.max(y0, y1)) {
+              return false;
+            }
+            // The center interval must keep shrinking even when the
+            // original tolerance was large compared with a jump.
+            if (x0 == xs[i] &&
+                (y - y0).abs() > (y1 - y0).abs() / 2 + resolution)
+              return false;
+            return smooth(x0, y0, x, y, tolerance, depth - 1) &&
+                smooth(x, y, x1, y1, tolerance, depth - 1);
+          }
+
+          final midX = (xs[i] + outerX) / 2;
+          return smooth(
+                xs[i],
+                at,
+                midX,
+                midpoint,
+                (midpoint - at).abs() / 8,
+                12,
+              ) &&
+              smooth(
+                midX,
+                midpoint,
+                outerX,
+                outer,
+                (outer - midpoint).abs() / 8,
+                12,
+              );
+        }
+
+        if (!consistentMidpoint(leftMidpoint, before, xs[i - 1]) ||
+            !consistentMidpoint(rightMidpoint, after, xs[i + 1])) {
+          continue;
+        }
       }
       final leftSlope = (at - before) / step;
       final rightSlope = (after - at) / step;
@@ -389,12 +454,14 @@ class MathLocalAnalysis {
     // curvature sign change. This deliberately favors false negatives over
     // claiming a stationary inflection from a noisy/discontinuous sample.
     for (var i = 2; i < samples - 2; i++) {
-      final x = xMin + i * step;
-      final before = value(x - step);
-      final at = value(x);
-      final after = value(x + step);
-      final before2 = value(x - 2 * step);
-      final after2 = value(x + 2 * step);
+      // Reuse the grid values so rounding cannot turn an undefined sample
+      // into a large finite value by evaluating an almost identical x.
+      final x = xs[i];
+      final before = ys[i - 1];
+      final at = ys[i];
+      final after = ys[i + 1];
+      final before2 = ys[i - 2];
+      final after2 = ys[i + 2];
       if (before == null ||
           at == null ||
           after == null ||
