@@ -72,6 +72,45 @@ void main() {
     expect(refreshedCrossing.single.point.x, closeTo(0.5, 1e-12));
     expect(refreshedCrossing.single.point.z, closeTo(0, 1e-25));
 
+    for (final kind in Line3DKind.values) {
+      for (final reverse in [false, true]) {
+        final start = reverse ? 1e16 : -1e16;
+        final offsetCrossing = await intersect(
+          Object3D.line(
+            Point3D(start, 0, 0),
+            Point3D(-start, 0, 0),
+            lineKind: kind,
+          ),
+          plane: const Object3D.plane(a: 1, c: 0, d: 1),
+          lineTap: Point3D.origin,
+          planeTap: const Point3D(1, 2, 0),
+        );
+        final note = '$kind, reversed: $reverse';
+        expect(offsetCrossing, hasLength(1), reason: note);
+        expect(
+          offsetCrossing.single.point,
+          const Point3D(1, 0, 0),
+          reason: note,
+        );
+      }
+
+      for (final (x, expected) in [
+        (-1.0, kind == Line3DKind.line),
+        (2.0, kind != Line3DKind.segment),
+      ]) {
+        final result = await intersect(
+          Object3D.line(Point3D.origin, const Point3D(1, 0, 0), lineKind: kind),
+          plane: Object3D.plane(a: 1, c: 0, d: x),
+          planeTap: Point3D(x, 2, 0),
+        );
+        final note = '$kind, x: $x';
+        expect(result, hasLength(expected ? 1 : 0), reason: note);
+        if (expected) {
+          expect(result.single.point, Point3D(x, 0, 0), reason: note);
+        }
+      }
+    }
+
     final extremeCrossing = await intersect(
       const Object3D.line(Point3D(-1e308, 0, 0), Point3D(1e308, 0, 0)),
       plane: const Object3D.plane(a: 1, d: 0),
