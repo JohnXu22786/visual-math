@@ -1788,7 +1788,6 @@ void main() {
     );
     await tester.enterText(source, 'cos(x)');
     await tester.pumpAndSettle();
-    await _chooseFormulaAction(tester, 1, '隐藏公式');
 
     Finder colorButton(int index) => find.byWidgetPredicate(
       (widget) =>
@@ -1798,10 +1797,17 @@ void main() {
       final icon = tester.widget<IconButton>(colorButton(index)).icon;
       return (icon as Container).decoration! as BoxDecoration;
     }
+
     expect(tester.getSize(colorButton(1)).shortestSide, 48);
     expect(tester.getSize(colorButton(2)).shortestSide, 48);
     final draft = dot(2);
     expect(draft.border, isNotNull);
+
+    // Visibility changes replot and commit the existing formula.
+    await _chooseFormulaAction(tester, 1, '隐藏公式');
+    final committed = dot(2);
+    expect(committed.color, draft.color);
+    expect(committed.border, isNull);
 
     await _chooseFormulaAction(tester, 0, '删除公式');
     await tester.tap(find.text('删除').last);
@@ -1812,7 +1818,17 @@ void main() {
     expect(tester.state<MathFormulaFieldState>(editors), same(second));
     expect(tester.widget<MathFormulaField>(editors).controller.text, 'cos(x)');
     expect(dot(1).color, draft.color);
+    expect(dot(1).border, committed.border);
+
+    // Editing the retained row must still draw the same draft outline.
+    final retainedSource = find.descendant(
+      of: editors,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(retainedSource, 'cos(x)+1');
+    await tester.pumpAndSettle();
     expect(dot(1).border, draft.border);
+    expect(dot(1).color, draft.color);
     // The remaining row is still hidden, so its menu offers Show.
     await _chooseFormulaAction(tester, 0, '显示公式');
 
