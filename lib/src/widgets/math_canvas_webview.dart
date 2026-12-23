@@ -421,6 +421,8 @@ class MathCanvasWebView extends StatefulWidget {
   State<MathCanvasWebView> createState() => MathCanvasWebViewState();
 }
 
+enum _CanvasFailure { load, engine }
+
 /// The state class for [MathCanvasWebView], exposing methods that can be
 /// called from the parent widget to control the canvas.
 class _CanvasCommand {
@@ -435,6 +437,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
   late bool _runtimePreferenceLoaded;
   late bool _runtimeAvailable;
   int _hostGeneration = 0;
+  int? _linuxFailureGeneration;
 
   String? _hostFailure;
 
@@ -473,6 +476,7 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     });
   }
 
+  _CanvasFailure? _failure;
   bool _loadFinished = false;
   Set<String> _allowedParameters = {};
   final List<_CanvasCommand> _pendingCommands = [];
@@ -505,7 +509,24 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     final available = hasLinuxWebKit;
     final availabilityChanged = available != _runtimeAvailable;
     _runtimeAvailable = available;
-    if (availabilityChanged) _hostGeneration++;
+    if (availabilityChanged) {
+      // WebKitGTK reports runtime loss before invoking the failing host's
+      // onError. Retire its commands now, but accept that error exactly once.
+      final retiring = _hostGeneration++;
+      _linuxFailureGeneration = null;
+      if (!available &&
+          widget.initialShowWebView &&
+          LinuxWebKitRuntime.instance.status ==
+              LinuxWebKitStatus.runtimeFailure) {
+        _linuxFailureGeneration = retiring;
+        // A different canvas may have reported the shared runtime failure.
+        // Never leave our retired host authorized for a future error.
+        scheduleMicrotask(() {
+          if (_linuxFailureGeneration == retiring)
+            _linuxFailureGeneration = null;
+        });
+      }
+    }
     if (available) {
       _hostFailure = null;
     } else if (availabilityChanged ||
@@ -584,7 +605,10 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.initialShowWebView) _reportUnavailable();
     if (oldWidget.initialShowWebView && !widget.initialShowWebView) {
+      _hostGeneration++;
+      _linuxFailureGeneration = null;
       _hostFailure = null;
+      _failure = null;
       _cancelPendingFutures();
       _webViewController = null;
       _loadFinished = false;
@@ -683,7 +707,9 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       initialParameters: initialParameters,
     );
     controller.load(html).catchError((Object error) {
-      _loadError(controller, error.toString());
+      if (mounted && controller == _webViewController) {
+        _loadError(controller, error.toString());
+      }
     });
   }
 
@@ -705,8 +731,16 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       return;
     }
     if (_loadFinished || controller != _webViewController) return;
-    setState(() => _loadFinished = true);
-    widget.onError?.call('WebView加载失败: $description');
+    _failStartup(_CanvasFailure.load, 'WebView加载失败: $description');
+  }
+
+  void _failStartup(_CanvasFailure failure, String message) {
+    setState(() {
+      _failure = failure;
+      _webViewController = null;
+      _loadFinished = true;
+    });
+    widget.onError?.call(message);
   }
 
   void _handleWebViewMessage(Map<String, dynamic> message) {
@@ -823,6 +857,42 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final failure = _failure;
+    if (failure != null) {
+      final english = Localizations.localeOf(context).languageCode == 'en';
+      final description = failure == _CanvasFailure.load
+          ? (english ? 'Couldn’t load the canvas.' : '画布加载失败')
+          : (english ? 'Couldn’t start the graphing engine.' : '绘图引擎初始化失败');
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  description,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () => setState(() {
+                  _failure = null;
+                  _loadFinished = false;
+                  _hostGeneration++;
+                }),
+                icon: const Icon(Icons.refresh),
+                label: Text(english ? 'Retry' : '重试'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final message = _unavailable;
     if (message != null) {
       final isEnglish = Localizations.localeOf(context).languageCode == 'en';
@@ -854,14 +924,24 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
     }
     final cs = Theme.of(context).colorScheme;
 
+    final generation = _hostGeneration;
+    bool currentHost() =>
+        mounted &&
+        generation == _hostGeneration &&
+        widget.initialShowWebView &&
+        _failure == null &&
+        _hostFailure == null;
+
     return Stack(
       children: [
         KeyedSubtree(
-          key: ValueKey(_hostGeneration),
+          key: ValueKey(generation),
           child: buildCanvasView(
-            onCreated: _onWebViewCreated,
+            onCreated: (ctrl) {
+              if (currentHost()) _onWebViewCreated(ctrl);
+            },
             onMessage: (ctrl, payload) {
-              if (!mounted || ctrl != _webViewController) return;
+              if (!currentHost() || ctrl != _webViewController) return;
               try {
                 final message = jsonDecode(payload) as Map<String, dynamic>;
                 _handleWebViewMessage(message);
@@ -870,7 +950,8 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               }
             },
             onLoaded: (ctrl) async {
-              if (_loadFinished || ctrl != _webViewController) return;
+              if (!currentHost() || _loadFinished || ctrl != _webViewController)
+                return;
               var initialized = false;
               try {
                 initialized =
@@ -881,15 +962,13 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
               } catch (e) {
                 debugPrint('[MathCanvas] Initialization check failed: $e');
               }
-              if (!mounted || _loadFinished || ctrl != _webViewController)
+              if (!currentHost() || _loadFinished || ctrl != _webViewController)
                 return;
-              setState(() {
-                _loadFinished = true;
-              });
               if (initialized) {
+                setState(() => _loadFinished = true);
                 _pageReady = true;
                 await _drainCommands();
-                if (mounted && ctrl == _webViewController) {
+                if (currentHost() && ctrl == _webViewController) {
                   _startupComplete = true;
                   widget.onReady?.call();
                 }
@@ -897,11 +976,16 @@ class MathCanvasWebViewState extends State<MathCanvasWebView> {
                 if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
                   _loadError(ctrl, '绘图引擎初始化失败');
                 } else {
-                  widget.onError?.call('绘图引擎初始化失败');
+                  _failStartup(_CanvasFailure.engine, '绘图引擎初始化失败');
                 }
               }
             },
-            onError: _loadError,
+            onError: (ctrl, error) {
+              if (!currentHost() && generation != _linuxFailureGeneration)
+                return;
+              _linuxFailureGeneration = null;
+              _loadError(ctrl, error);
+            },
           ),
         ),
         // Loading overlay
