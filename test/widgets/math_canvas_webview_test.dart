@@ -3,11 +3,105 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final language in ['en', 'zh']) {
+    testWidgets(
+      'canvas retries load and engine failures without an error callback ($language)',
+      (tester) async {
+        final previous = InAppWebViewPlatform.instance;
+        final platform = _CanvasPlatform();
+        InAppWebViewPlatform.instance = platform;
+        addTearDown(
+          () => InAppWebViewPlatform.instance = previous ?? _CanvasPlatform(),
+        );
+        final key = GlobalKey<MathCanvasWebViewState>();
+        var ready = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            supportedLocales: const [Locale('en'), Locale('zh')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            locale: Locale(language),
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 220,
+                height: 140,
+                child: MathCanvasWebView(key: key, onReady: () => ready++),
+              ),
+            ),
+          ),
+        );
+
+        InAppWebViewController start(_CanvasView view) {
+          final controller = view
+              .controllerFromPlatform<InAppWebViewController>(view.controller);
+          view.params.onWebViewCreated!(controller);
+          return controller;
+        }
+
+        final first = platform.view!;
+        final controller = start(first);
+        await key.currentState!.resetView();
+        await key.currentState!.setViewport(-2, -1, 2, 1);
+        first.params.onReceivedError!(
+          controller,
+          WebResourceRequest(url: WebUri('about:blank'), isForMainFrame: true),
+          WebResourceError(
+            description: 'offline',
+            type: WebResourceErrorType.UNKNOWN,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.text(language == 'en' ? 'Couldn’t load the canvas.' : '画布加载失败'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text(language == 'en' ? 'Retry' : '重试'));
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        final second = platform.view!;
+        final next = start(second);
+        start(first); // A delayed creation must not reclaim the fresh host.
+        first.params.onLoadStop!(controller, null);
+        second.params.onLoadStop!(next, null);
+        await tester.pump();
+        expect(
+          find.text(
+            language == 'en'
+                ? 'Couldn’t start the graphing engine.'
+                : '绘图引擎初始化失败',
+          ),
+          findsOneWidget,
+        );
+        expect(first.controller.sources, isEmpty);
+        expect(ready, 0);
+
+        platform.initialized = true;
+        await tester.tap(find.text(language == 'en' ? 'Retry' : '重试'));
+        await tester.pump();
+        final third = platform.view!;
+        third.params.onLoadStop!(start(third), null);
+        await tester.pump();
+        expect(ready, 1);
+        expect(
+          third.controller.sources.where(
+            (source) =>
+                source.startsWith('window.resetView(') ||
+                source.startsWith('window.setViewport('),
+          ),
+          ['window.resetView();', 'window.setViewport(-2.0, -1.0, 2.0, 1.0);'],
+        );
+        expect(find.text(language == 'en' ? 'Retry' : '重试'), findsNothing);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      },
+    );
+  }
 
   testWidgets('failed graph initialization reports an error instead of ready', (
     tester,
@@ -137,6 +231,7 @@ void main() {
     final currentController = currentView
         .controllerFromPlatform<InAppWebViewController>(currentView.controller);
     currentView.params.onWebViewCreated!(currentController);
+    oldView.params.onWebViewCreated!(oldController);
 
     oldConsoleCallback(
       oldController,
