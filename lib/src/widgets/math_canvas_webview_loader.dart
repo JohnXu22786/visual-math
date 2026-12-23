@@ -28,7 +28,7 @@ Widget buildCanvasView({
   required void Function(CanvasController) onCreated,
   required void Function(CanvasController, String) onMessage,
   required void Function(CanvasController) onLoaded,
-  required void Function(CanvasController, String) onError,
+  required void Function(CanvasController, String?) onError,
 }) {
   if (defaultTargetPlatform == TargetPlatform.linux) {
     return LinuxWebKit(
@@ -42,7 +42,7 @@ Widget buildCanvasView({
         onLoaded(page);
       },
       onMessage: onMessage,
-      onError: (page) => onError(page, 'WebKitGTK 不可用'),
+      onError: (page) => onError(page, null),
     );
   }
   return InAppWebView(
