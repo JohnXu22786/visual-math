@@ -3359,6 +3359,48 @@ class ConstructionState {
     );
   }
 
+  // A crossing requires the radial vectors to be exactly opposite. Test
+  // proportionality in integer units so large near misses retain their waist.
+  static (double, Point3D)? _axisCrossing(
+    Point3D axisStart,
+    Point3D axisEnd,
+    Point3D profileStart,
+    Point3D profileEnd,
+  ) {
+    final x = _doubleSubnormalUnits(axisStart.x);
+    final y = _doubleSubnormalUnits(axisStart.y);
+    final z = _doubleSubnormalUnits(axisStart.z);
+    final dx = _doubleSubnormalUnits(axisEnd.x) - x;
+    final dy = _doubleSubnormalUnits(axisEnd.y) - y;
+    final dz = _doubleSubnormalUnits(axisEnd.z) - z;
+    List<BigInt> cross(Point3D point) {
+      final px = _doubleSubnormalUnits(point.x) - x;
+      final py = _doubleSubnormalUnits(point.y) - y;
+      final pz = _doubleSubnormalUnits(point.z) - z;
+      return [dy * pz - dz * py, dz * px - dx * pz, dx * py - dy * px];
+    }
+
+    final start = cross(profileStart);
+    final end = cross(profileEnd);
+    final pivot = start.indexWhere((value) => value != BigInt.zero);
+    if (pivot < 0 || start[pivot].sign * end[pivot].sign >= 0) return null;
+    for (var i = 0; i < 3; i++) {
+      if (start[i] * end[pivot] != end[i] * start[pivot]) return null;
+    }
+
+    // Interpolate from the nearer endpoint. A fraction measured from the
+    // far end can round to one and erase the shorter cone.
+    final a = start[pivot].abs();
+    final b = end[pivot].abs();
+    final total = a + b;
+    final shift = dart_math.max(0, total.bitLength - 1000);
+    final fraction = ((a <= b ? a : b) >> shift) / (total >> shift);
+    if (a <= b) {
+      return (fraction, profileStart + (profileEnd - profileStart) * fraction);
+    }
+    return (1 - fraction, profileEnd + (profileStart - profileEnd) * fraction);
+  }
+
   Object3D _createSurfaceOfRevolution(
     Point3D axisStart,
     Point3D axisEnd,
@@ -3371,12 +3413,37 @@ class ConstructionState {
     }
     const rings = 16;
     const segments = 32;
+    final samples = [
+      profileStart,
+      for (var i = 1; i < rings; i++)
+        profileStart + (profileEnd - profileStart) * (i / rings),
+      profileEnd,
+    ];
+    int? apex;
+    if (_axisCrossing(axisStart, axisEnd, profileStart, profileEnd) case (
+      final t,
+      final point,
+    )) {
+      final position = t * rings;
+      apex = position.ceil().clamp(1, rings);
+      if (position == apex && apex < rings) {
+        samples[apex] = point;
+      } else {
+        samples.insert(apex, point);
+      }
+    }
+
     final vertices = <Point3D>[];
-    for (var ring = 0; ring <= rings; ring++) {
-      final t = ring / rings;
-      final profile = profileStart + (profileEnd - profileStart) * t;
+    final offsets = <int>[];
+    for (var ring = 0; ring < samples.length; ring++) {
+      offsets.add(vertices.length);
+      final profile = samples[ring];
       final relative = profile - axisStart;
       final axial = relative.dot(axis);
+      if (ring == apex) {
+        vertices.add(axisStart + axis * axial);
+        continue;
+      }
       final radial = relative - axis * axial;
       final perpendicular = axis.cross(radial).normalized() * radial.magnitude;
       for (var segment = 0; segment < segments; segment++) {
@@ -3390,14 +3457,22 @@ class ConstructionState {
       }
     }
     final indices = <int>[];
-    for (var ring = 0; ring < rings; ring++) {
+    for (var ring = 0; ring < samples.length - 1; ring++) {
+      final lower = offsets[ring];
+      final upper = offsets[ring + 1];
       for (var segment = 0; segment < segments; segment++) {
         final next = (segment + 1) % segments;
-        final a = ring * segments + segment;
-        final b = ring * segments + next;
-        final c = (ring + 1) * segments + next;
-        final d = (ring + 1) * segments + segment;
-        indices.addAll([a, b, c, a, c, d]);
+        if (ring == apex) {
+          indices.addAll([lower, upper + next, upper + segment]);
+        } else if (ring + 1 == apex) {
+          indices.addAll([lower + segment, lower + next, upper]);
+        } else {
+          final a = lower + segment;
+          final b = lower + next;
+          final c = upper + next;
+          final d = upper + segment;
+          indices.addAll([a, b, c, a, c, d]);
+        }
       }
     }
     return Object3D.surface(
