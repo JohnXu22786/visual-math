@@ -318,6 +318,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   bool _runtimeNoticePreferencesLoaded = false;
   bool _runtimeNoticeDismissedForSession = false;
   bool _opening = false;
+  _DataOperation? _dataOperation;
   bool _keyboardOpen = false;
 
   bool get _isLinuxHost =>
@@ -407,6 +408,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
 
   void _select(int index) {
     if (_opening ||
+        _dataOperation != null ||
+        _editor.currentState?.renaming == true ||
         _editor.currentState?.saving == true ||
         _files.currentState?._busy == true) {
       return;
@@ -418,7 +421,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
 
   Future<void> _open(String? name) async {
     FocusScope.of(context).unfocus();
-    if (_opening) return;
+    if (_opening || _dataOperation != null) return;
     setState(() {
       _selectedIndex = 0;
       _opening = true;
@@ -581,7 +584,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       MathDrawingPage(
         key: _editor,
         controller: _controller,
-        canExitRoot: () => _files.currentState?._busy != true,
+        canExitRoot: () =>
+            _dataOperation == null && _files.currentState?._busy != true,
         documentStorage: widget.documentStorage,
         initialMathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
@@ -632,6 +636,10 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       ),
       _SettingsDestination(
         key: _settings,
+        onDataOperation: (operation) =>
+            setState(() => _dataOperation = operation),
+        onDrawingDeleted: (name) =>
+            _editor.currentState?.fileChanged(name, null),
         documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
@@ -647,7 +655,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     ];
     final content = IndexedStack(index: _selectedIndex, children: pages);
 
-    return Scaffold(
+    final scaffold = Scaffold(
       appBar: _selectedIndex != 2
           ? null
           : AppBar(title: Text(titles[_selectedIndex])),
@@ -742,6 +750,34 @@ class _VisualMathShellState extends State<_VisualMathShell> {
               ],
             ),
     );
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeFocus(excluding: _dataOperation != null, child: scaffold),
+        if (_dataOperation case final operation?) ...[
+          const ModalBarrier(dismissible: false, color: Colors.black54),
+          Center(
+            child: AlertDialog(
+              content: Row(
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(switch (operation) {
+                      _DataOperation.restore =>
+                        widget.isEnglish ? 'Restoring backup…' : '正在恢复备份…',
+                      _DataOperation.clear =>
+                        widget.isEnglish ? 'Clearing app data…' : '正在清除应用数据…',
+                    }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 }
 
@@ -759,6 +795,7 @@ class HostOwnedCompositionPage extends StatefulWidget {
 
 class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   final _formulaController = TextEditingController(text: 'a*x + b');
+  bool _keyboardVisible = true;
   String _committedFormula = 'a*x + b';
   final _formulaKey = GlobalKey<MathFormulaFieldState>();
   final _canvasKey = GlobalKey<MathCanvasState>();
@@ -839,6 +876,14 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(widget.isEnglish ? 'Host-owned controls' : '宿主控件组合'),
+      actions: [
+        if (!_keyboardVisible)
+          IconButton(
+            tooltip: widget.isEnglish ? 'Expand math keyboard' : '展开数学键盘',
+            icon: const Icon(Icons.keyboard),
+            onPressed: () => setState(() => _keyboardVisible = true),
+          ),
+      ],
     ),
     body: Column(
       children: [
@@ -852,6 +897,7 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
                     key: _formulaKey,
                     controller: _formulaController,
                     mathematical: false,
+                    allowModeSwitch: false,
                     showWebView: false,
                     label: widget.isEnglish ? 'Formula' : '公式',
                     onModeChanged: (_) {},
@@ -886,19 +932,21 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
             labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
           ),
         ),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 280),
-          child: MathKeyboard(
-            activeLabel: widget.isEnglish ? 'Formula' : '公式',
-            labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
-            supportsStructuredEditing: false,
-            onCommand: _command,
-            onDismiss: () {},
-            onCancel: _cancelFormulaEdit,
-            onPlot: _plot,
-            persistenceEnabled: false,
+        if (_keyboardVisible)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: MathKeyboard(
+              activeLabel: widget.isEnglish ? 'Formula' : '公式',
+              labelResolver: (source) =>
+                  _exampleLabel(widget.isEnglish, source),
+              supportsStructuredEditing: false,
+              onCommand: _command,
+              onDismiss: () => setState(() => _keyboardVisible = false),
+              onCancel: _cancelFormulaEdit,
+              onPlot: _plot,
+              persistenceEnabled: false,
+            ),
           ),
-        ),
       ],
     ),
   );
