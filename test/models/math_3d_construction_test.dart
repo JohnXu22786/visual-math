@@ -324,9 +324,11 @@ void main() {
   );
 
   test('surface of revolution joins crossing rings at one apex', () {
-    for (final (start, end) in [
-      (const Point3D(1, 0, 0), const Point3D(-2, 0, 3)),
-      (const Point3D(1e20, 0, 1e20), const Point3D(-1, 0, 0)),
+    for (final (start, end, vertexCount) in [
+      (const Point3D(1, 0, 0), const Point3D(-1, 0, 2), 513),
+      (const Point3D(1, 0, 0), const Point3D(-2, 0, 3), 545),
+      (const Point3D(1e20, 0, 1e20), const Point3D(-1, 0, 0), 545),
+      (const Point3D(-1, 0, 0), const Point3D(1e20, 0, 1e20), 545),
     ]) {
       final state = ConstructionState(
         tool: ConstructionTool.surfaceOfRevolution,
@@ -342,14 +344,32 @@ void main() {
         mesh.vertices.where((p) => p.distanceTo(apex) < 1e-12),
         hasLength(1),
       );
-      final neighbors = <int>{};
+      final apexIndex = mesh.vertices.indexWhere(
+        (point) => point.distanceTo(apex) < 1e-12,
+      );
+      expect(apexIndex, greaterThanOrEqualTo(0));
+      final apexZ = mesh.vertices[apexIndex].z;
+      expect(mesh.vertices, hasLength(vertexCount));
+      final fanSizes = <int, int>{};
       for (var i = 0; i < mesh.indices.length; i += 3) {
-        final face = mesh.indices.skip(i).take(3).map((j) => mesh.vertices[j]);
-        final sides = face.map((p) => (p.z - 1).sign.toInt()).toSet();
+        final face = mesh.indices.skip(i).take(3).toList();
+        expect(face.toSet(), hasLength(3));
+        final sides = face
+            .map((j) => (mesh.vertices[j].z - apexZ).sign.toInt())
+            .toSet();
         expect(sides.containsAll([-1, 1]), isFalse);
-        if (sides.contains(0)) neighbors.addAll(sides);
+        if (face.contains(apexIndex)) {
+          sides.remove(0);
+          expect(sides, hasLength(1));
+          fanSizes.update(
+            sides.single,
+            (count) => count + 1,
+            ifAbsent: () => 1,
+          );
+        }
       }
-      expect(neighbors, containsAll([-1, 1]));
+      expect(fanSizes, {-1: 32, 1: 32});
+      expect(mesh.vertices, contains(start));
       expect(mesh.vertices, contains(end));
     }
   });
@@ -368,7 +388,8 @@ void main() {
       expect(state.addPoint(end), ConstructionAction.complete);
 
       final waist = state.result!.vertices.where((p) => p.z == 1.5);
-      expect(waist, isNotEmpty);
+      expect(state.result!.vertices, hasLength(544));
+      expect(waist, hasLength(32));
       for (final p in waist) {
         expect(p.x * p.x + p.y * p.y, closeTo(1, 1e-12));
       }
