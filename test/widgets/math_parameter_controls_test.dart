@@ -594,6 +594,104 @@ void main() {
     },
   );
 
+  testWidgets(
+    'numeric sheet keeps separate Value and Min drafts on dismissal',
+    (tester) async {
+      final changes = <MathParameter>[];
+      await tester.pumpWidget(
+        controls({
+          'A': MathParameter(),
+        }, (_, parameter) => changes.add(parameter)),
+      );
+      await tester.tap(find.byTooltip('设置参数 A'));
+      await tester.pumpAndSettle();
+
+      final value = tester.widget<TextFormField>(field('数值')).controller!;
+      final min = tester.widget<TextFormField>(field('最小值')).controller!;
+      await tester.enterText(field('数值'), '12');
+      await tester.enterText(field('最小值'), '-5');
+
+      final sheet = find.byType(MathNumericKeyboard);
+      final editor = find.descendant(
+        of: sheet,
+        matching: find.byType(EditableText),
+      );
+      final dismiss = find.byTooltip('收起数学键盘');
+
+      Future<void> openKeyboard(String label) async {
+        final input = field(label);
+        await tester.ensureVisible(input);
+        await tester.tap(
+          find.descendant(of: input, matching: find.byTooltip('使用数学键盘')),
+        );
+        await tester.pumpAndSettle();
+        expect(editor, findsOneWidget);
+      }
+
+      value.selection = const TextSelection(baseOffset: 1, extentOffset: 2);
+      await openKeyboard('数值');
+      expect(tester.widget<EditableText>(editor).controller, same(value));
+      expect(
+        value.selection,
+        const TextSelection(baseOffset: 1, extentOffset: 2),
+      );
+      await tester.tap(find.byTooltip('7'));
+      await tester.pumpAndSettle();
+      expect(value.text, '17');
+      await tester.tap(find.byTooltip('←'));
+      await tester.pumpAndSettle();
+      const retainedCaret = TextSelection.collapsed(offset: 1);
+      expect(value.selection, retainedCaret);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(value.text, '17');
+      expect(min.text, '-5');
+      expect(changes, isEmpty);
+
+      await openKeyboard('数值');
+      final reopened = tester.widget<EditableText>(editor);
+      expect(reopened.controller, same(value));
+      expect(reopened.controller.text, '17');
+      expect(reopened.controller.selection, retainedCaret);
+      await tester.tap(dismiss);
+      await tester.pumpAndSettle();
+
+      min.selection = const TextSelection(baseOffset: 1, extentOffset: 2);
+      await openKeyboard('最小值');
+      expect(tester.widget<EditableText>(editor).controller, same(min));
+      expect(
+        min.selection,
+        const TextSelection(baseOffset: 1, extentOffset: 2),
+      );
+      await tester.tap(find.byTooltip('8'));
+      await tester.pumpAndSettle();
+      expect(min.text, '-8');
+      expect(value.text, '17');
+
+      await tester.flingFrom(
+        tester.getCenter(dismiss),
+        const Offset(0, 160),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(min.text, '-8');
+      expect(value.text, '17');
+      expect(changes, isEmpty);
+
+      await openKeyboard('最小值');
+      expect(tester.widget<EditableText>(editor).controller.text, '-8');
+      expect(min.selection, const TextSelection.collapsed(offset: 2));
+      await tester.tap(dismiss);
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+    },
+  );
+
   testWidgets('numeric sheet keeps the selection visible while editing', (
     tester,
   ) async {
@@ -601,6 +699,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
     await tester.pumpWidget(controls({'A': MathParameter()}, (_, _) {}));
     await tester.tap(find.byTooltip('设置参数 A'));
     await tester.pumpAndSettle();
@@ -625,7 +724,17 @@ void main() {
     expect(display.controller.text, '17');
     tester.view.physicalSize = const Size(320, 200);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('←'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 48);
+    await tester.pumpAndSettle();
+    final dismiss = find.byTooltip('收起数学键盘');
+    expect(editor.hitTestable(), findsOneWidget);
+    expect(dismiss.hitTestable(), findsOneWidget);
+    expect(tester.getRect(editor).bottom, lessThanOrEqualTo(152));
+    expect(tester.getRect(dismiss).bottom, lessThanOrEqualTo(152));
+    final lastKey = find.byTooltip('←');
+    expect(lastKey.hitTestable(), findsNothing);
+    await tester.ensureVisible(lastKey);
+    expect(lastKey.hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('←'));
     await tester.pumpAndSettle();
     expect(editor.hitTestable(), findsOneWidget);
@@ -635,8 +744,10 @@ void main() {
       const TextSelection.collapsed(offset: 1),
     );
     await tester.enterText(editor, '3+4');
-    await tester.tap(find.byTooltip('收起数学键盘'));
+    await tester.tap(dismiss);
     await tester.pumpAndSettle();
     expect(source.text, '3+4');
+    expect(find.byType(MathNumericKeyboard), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
