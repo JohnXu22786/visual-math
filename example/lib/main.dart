@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -50,6 +52,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   bool _isEnglish = false;
   bool _preferencesLoaded = false;
   bool _mathematicalMode = true;
+  Future<void> _preferenceWrites = Future<void>.value();
   late final StartupSequenceController _startup;
 
   @override
@@ -79,7 +82,9 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   Future<void> _loadPreferences() async {
     SharedPreferences? preferences;
     try {
-      preferences = await SharedPreferences.getInstance();
+      final loaded = await SharedPreferences.getInstance();
+      await loaded.reload();
+      preferences = loaded;
     } on Object {}
     if (!mounted) return;
     setState(() {
@@ -118,36 +123,88 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
     }
   }
 
-  Future<void> _setThemeMode(ThemeMode value) async {
-    final saved = await (await SharedPreferences.getInstance()).setString(
-      _themeKey,
-      switch (value) {
-        ThemeMode.light => 'light',
-        ThemeMode.dark => 'dark',
-        ThemeMode.system => 'system',
-      },
+  Future<T> _queueAppPreference<T>(Future<T> Function() action) {
+    final pending = _preferenceWrites.then((_) => action());
+    // The caller receives the original error; only the queue tail recovers.
+    _preferenceWrites = pending.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
-    if (!saved) throw StateError('Could not save the theme preference.');
-    if (mounted) setState(() => _themeMode = value);
+    return pending;
   }
 
-  Future<void> _setLanguage(bool english) async {
-    final saved = await (await SharedPreferences.getInstance()).setString(
-      _languageKey,
-      english ? 'en' : 'zh',
-    );
-    if (!saved) throw StateError('Could not save the language preference.');
-    if (mounted) setState(() => _isEnglish = english);
-  }
+  Future<void> _saveAppPreference(
+    Future<bool> Function(SharedPreferences) save,
+    VoidCallback apply,
+    String failure,
+  ) => _queueAppPreference(() async {
+    final preferences = await SharedPreferences.getInstance();
+    try {
+      if (!await save(preferences)) throw StateError(failure);
+    } on Object {
+      // The legacy setter caches the value before the store replies.
+      // Reload instead of issuing a second write for the failed setting.
+      try {
+        await preferences.reload();
+      } on Object {
+        // The app state still reflects the last successful write.
+      }
+      rethrow;
+    }
+    if (mounted) setState(apply);
+  });
 
-  Future<void> _setMathematicalMode(bool value) async {
-    final saved = await (await SharedPreferences.getInstance()).setBool(
-      _mathModeKey,
-      value,
-    );
-    if (!saved) throw StateError('Could not save the math input preference.');
-    if (mounted) setState(() => _mathematicalMode = value);
-  }
+  // Other example routes may use the SDK's legacy math preference directly.
+  // Read the real store in the same queue without replaying cached values.
+  Future<VisualMathAppSettings> _readSavedSettings() =>
+      _queueAppPreference(() async {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.reload();
+        final theme = _readThemeMode(preferences);
+        final english = _readLanguage(preferences);
+        final math = _readMathematicalMode(preferences);
+        if (mounted &&
+            (theme != _themeMode ||
+                english != _isEnglish ||
+                math != _mathematicalMode)) {
+          setState(() {
+            _themeMode = theme;
+            _isEnglish = english;
+            _mathematicalMode = math;
+          });
+        }
+        return VisualMathAppSettings(
+          language: english ? 'en' : 'zh',
+          theme: switch (theme) {
+            ThemeMode.light => 'light',
+            ThemeMode.dark => 'dark',
+            ThemeMode.system => 'system',
+          },
+          mathematicalInput: math,
+        );
+      });
+
+  Future<void> _setThemeMode(ThemeMode value) => _saveAppPreference(
+    (preferences) => preferences.setString(_themeKey, switch (value) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    }),
+    () => _themeMode = value,
+    'Could not save the theme preference.',
+  );
+
+  Future<void> _setLanguage(bool english) => _saveAppPreference(
+    (preferences) => preferences.setString(_languageKey, english ? 'en' : 'zh'),
+    () => _isEnglish = english,
+    'Could not save the language preference.',
+  );
+
+  Future<void> _setMathematicalMode(bool value) => _saveAppPreference(
+    (preferences) => preferences.setBool(_mathModeKey, value),
+    () => _mathematicalMode = value,
+    'Could not save the math input preference.',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -182,6 +239,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
                 onThemeModeChanged: _setThemeMode,
                 onLanguageChanged: _setLanguage,
                 onMathematicalModeChanged: _setMathematicalMode,
+                readSavedSettings: _readSavedSettings,
                 warningSummary: _warningSummary(
                   _startup.state.audit,
                   _isEnglish,
@@ -286,6 +344,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    required this.readSavedSettings,
     this.releaseFetcher,
     this.warningSummary,
     this.linuxInstallGuideDetector,
@@ -298,6 +357,7 @@ class _VisualMathShell extends StatefulWidget {
   final Future<void> Function(ThemeMode) onThemeModeChanged;
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
+  final Future<VisualMathAppSettings> Function() readSavedSettings;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final String? warningSummary;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
@@ -318,6 +378,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   bool _runtimeNoticePreferencesLoaded = false;
   bool _runtimeNoticeDismissedForSession = false;
   bool _opening = false;
+  _DataOperation? _dataOperation;
   bool _keyboardOpen = false;
 
   bool get _isLinuxHost =>
@@ -405,8 +466,18 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     _settings.currentState?._syncNoticeSuppressed(suppressed);
   }
 
+  void _editorMathModeChanged(bool value) {
+    unawaited(
+      widget.onMathematicalModeChanged(value).catchError((Object error) {
+        debugPrint('Visual Math input preference unavailable: $error');
+      }),
+    );
+  }
+
   void _select(int index) {
     if (_opening ||
+        _dataOperation != null ||
+        _editor.currentState?.renaming == true ||
         _editor.currentState?.saving == true ||
         _files.currentState?._busy == true) {
       return;
@@ -418,7 +489,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
 
   Future<void> _open(String? name) async {
     FocusScope.of(context).unfocus();
-    if (_opening) return;
+    if (_opening || _dataOperation != null) return;
     setState(() {
       _selectedIndex = 0;
       _opening = true;
@@ -581,10 +652,11 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       MathDrawingPage(
         key: _editor,
         controller: _controller,
-        canExitRoot: () => _files.currentState?._busy != true,
+        canExitRoot: () =>
+            _dataOperation == null && _files.currentState?._busy != true,
         documentStorage: widget.documentStorage,
         initialMathematicalMode: widget.mathematicalMode,
-        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        onMathematicalModeChanged: _editorMathModeChanged,
         options: MathWorkspaceOptions(
           persistence: const MathWorkspacePersistence(enabled: false),
           resizeToAvoidBottomInset: false,
@@ -628,10 +700,14 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         isActive: _selectedIndex == 1,
         isEnglish: widget.isEnglish,
         mathematicalMode: widget.mathematicalMode,
-        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        onMathematicalModeChanged: _editorMathModeChanged,
       ),
       _SettingsDestination(
         key: _settings,
+        onDataOperation: (operation) =>
+            setState(() => _dataOperation = operation),
+        onDrawingDeleted: (name) =>
+            _editor.currentState?.fileChanged(name, null),
         documentStorage: widget.documentStorage,
         isEnglish: widget.isEnglish,
         isActive: _selectedIndex == 2,
@@ -640,6 +716,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onThemeModeChanged: widget.onThemeModeChanged,
         onLanguageChanged: widget.onLanguageChanged,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        readSavedSettings: widget.readSavedSettings,
         onNoticeSuppressionChanged: _syncRuntimeNoticeSuppression,
         releaseFetcher: widget.releaseFetcher,
         linuxInstallGuideDetector: widget.linuxInstallGuideDetector,
@@ -647,7 +724,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     ];
     final content = IndexedStack(index: _selectedIndex, children: pages);
 
-    return Scaffold(
+    final scaffold = Scaffold(
       appBar: _selectedIndex != 2
           ? null
           : AppBar(title: Text(titles[_selectedIndex])),
@@ -742,6 +819,34 @@ class _VisualMathShellState extends State<_VisualMathShell> {
               ],
             ),
     );
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeFocus(excluding: _dataOperation != null, child: scaffold),
+        if (_dataOperation case final operation?) ...[
+          const ModalBarrier(dismissible: false, color: Colors.black54),
+          Center(
+            child: AlertDialog(
+              content: Row(
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(switch (operation) {
+                      _DataOperation.restore =>
+                        widget.isEnglish ? 'Restoring backup…' : '正在恢复备份…',
+                      _DataOperation.clear =>
+                        widget.isEnglish ? 'Clearing app data…' : '正在清除应用数据…',
+                    }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 }
 
@@ -759,6 +864,7 @@ class HostOwnedCompositionPage extends StatefulWidget {
 
 class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
   final _formulaController = TextEditingController(text: 'a*x + b');
+  bool _keyboardVisible = true;
   String _committedFormula = 'a*x + b';
   final _formulaKey = GlobalKey<MathFormulaFieldState>();
   final _canvasKey = GlobalKey<MathCanvasState>();
@@ -766,11 +872,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     'a': MathParameter(value: 1, min: -3, max: 3, step: .1),
     'b': MathParameter(value: 0, min: -5, max: 5, step: .1),
   };
+  late Map<String, MathParameter> _committedParameters;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _committedParameters = _parameters;
     WidgetsBinding.instance.addPostFrameCallback((_) => _plot());
   }
 
@@ -780,12 +888,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     super.dispose();
   }
 
-  Future<void> _plot() async {
+  Future<void> _plot({bool commit = false}) async {
+    final available = {..._committedParameters, ..._parameters};
     final source = _formulaController.text.trim();
     final parsed = MathExpression.fromInput(
       source,
       parameterValues: {
-        for (final entry in _parameters.entries) entry.key: entry.value.value,
+        for (final entry in available.entries) entry.key: entry.value.value,
       },
     );
     if (!parsed.isValid) {
@@ -803,11 +912,14 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
     }
     final names = parsed.parameters.where((name) => name != 'x' && name != 'y');
     setState(() {
-      _committedFormula = source;
       _error = null;
       _parameters = {
-        for (final name in names) name: _parameters[name] ?? MathParameter(),
+        for (final name in names) name: available[name] ?? MathParameter(),
       };
+      if (commit) {
+        _committedFormula = source;
+        _committedParameters = _parameters;
+      }
     });
     await _canvasKey.currentState?.setFormulas([
       FormulaEntry(
@@ -828,17 +940,27 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
 
   void _changeParameter(String name, MathParameter parameter) {
     setState(() => _parameters = {..._parameters, name: parameter});
-    _plot();
+    _plot(commit: _formulaController.text.trim() == _committedFormula);
   }
 
   void _cancelFormulaEdit() {
     _formulaController.text = _committedFormula;
+    _parameters = _committedParameters;
+    _plot();
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(widget.isEnglish ? 'Host-owned controls' : '宿主控件组合'),
+      actions: [
+        if (!_keyboardVisible)
+          IconButton(
+            tooltip: widget.isEnglish ? 'Expand math keyboard' : '展开数学键盘',
+            icon: const Icon(Icons.keyboard),
+            onPressed: () => setState(() => _keyboardVisible = true),
+          ),
+      ],
     ),
     body: Column(
       children: [
@@ -852,12 +974,13 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
                     key: _formulaKey,
                     controller: _formulaController,
                     mathematical: false,
+                    allowModeSwitch: false,
                     showWebView: false,
                     label: widget.isEnglish ? 'Formula' : '公式',
                     onModeChanged: (_) {},
                     onActivate: () {},
                     onChanged: _plot,
-                    onSubmitted: _plot,
+                    onSubmitted: () => _plot(commit: true),
                   ),
                 ),
                 if (_error case final error?)
@@ -886,19 +1009,21 @@ class _HostOwnedCompositionPageState extends State<HostOwnedCompositionPage> {
             labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
           ),
         ),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 280),
-          child: MathKeyboard(
-            activeLabel: widget.isEnglish ? 'Formula' : '公式',
-            labelResolver: (source) => _exampleLabel(widget.isEnglish, source),
-            supportsStructuredEditing: false,
-            onCommand: _command,
-            onDismiss: () {},
-            onCancel: _cancelFormulaEdit,
-            onPlot: _plot,
-            persistenceEnabled: false,
+        if (_keyboardVisible)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: MathKeyboard(
+              activeLabel: widget.isEnglish ? 'Formula' : '公式',
+              labelResolver: (source) =>
+                  _exampleLabel(widget.isEnglish, source),
+              supportsStructuredEditing: false,
+              onCommand: _command,
+              onDismiss: () => setState(() => _keyboardVisible = false),
+              onCancel: _cancelFormulaEdit,
+              onPlot: () => _plot(commit: true),
+              persistenceEnabled: false,
+            ),
           ),
-        ),
       ],
     ),
   );

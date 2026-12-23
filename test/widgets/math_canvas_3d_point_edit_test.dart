@@ -147,6 +147,188 @@ void main() {
     return Offset(projected.x, projected.y);
   }
 
+  Future<Iterable<Point3D>> intersectCircle(
+    WidgetTester tester,
+    Object3D line,
+    double radiusSquared, {
+    Vector3D axisU = Vector3D.unitX,
+    Vector3D axisV = Vector3D.unitY,
+  }) async {
+    String? instruction;
+    final state = await setup(
+      tester,
+      onToolInstruction: (value) => instruction = value,
+    );
+    final camera = state.camera;
+    state.setCamera(Camera3D(target: line.pointA));
+    state.setObjects([line]);
+    state.setTool(ConstructionTool.intersectionPoint);
+    await tester.pump();
+    await tester.tapAt(screen(state, line.pointA));
+    await tester.pump();
+    expect(instruction, '再点击第二个相交对象');
+    final radius = math.sqrt(radiusSquared);
+    final circle = Object3D.curve(
+      points: [
+        for (var i = 0; i <= 32; i++)
+          Point3D(
+            radius * math.cos(2 * math.pi * i / 32),
+            radius * math.sin(2 * math.pi * i / 32),
+            0,
+          ),
+      ],
+      conic: Conic3D(
+        origin: Point3D.origin,
+        axisU: axisU,
+        axisV: axisV,
+        quadraticX: 1,
+        quadraticXY: 0,
+        quadraticY: 1,
+        linearX: 0,
+        linearY: 0,
+        constant: -radiusSquared,
+      ),
+    );
+    state.setCamera(camera);
+    state.setObjects([line, circle]);
+    await tester.pump();
+    await tester.tapAt(screen(state, circle.vertices[24]));
+    await tester.pump();
+    final points = state.objects.where((o) => o.type == Object3DType.point);
+    return points.map((o) => o.point);
+  }
+
+  testWidgets('distant line anchors preserve both circle crossings', (
+    tester,
+  ) async {
+    for (final (a, b) in [(1e6, 1e6 + 1), (1e6 + 1, 1e6)]) {
+      final points = await intersectCircle(
+        tester,
+        Object3D.line(
+          Point3D(a, 0, 0),
+          Point3D(b, 0, 0),
+          lineKind: Line3DKind.line,
+        ),
+        1,
+      );
+      expect(
+        points,
+        unorderedEquals([const Point3D(-1, 0, 0), const Point3D(1, 0, 0)]),
+        reason: '$a → $b',
+      );
+    }
+  });
+
+  testWidgets('a distant line just outside the circle does not intersect', (
+    tester,
+  ) async {
+    const y = 1 + 2e-13;
+    final points = await intersectCircle(
+      tester,
+      const Object3D.line(
+        Point3D(1e6, y, 0),
+        Point3D(1e6 + 1, y, 0),
+        lineKind: Line3DKind.line,
+      ),
+      1,
+    );
+    expect(points, isEmpty);
+  });
+
+  testWidgets('diagonal tangent produces one circle intersection', (
+    tester,
+  ) async {
+    final points = await intersectCircle(
+      tester,
+      const Object3D.line(
+        Point3D(0, 2, 0),
+        Point3D(2, 0, 0),
+        lineKind: Line3DKind.line,
+      ),
+      2,
+    );
+    expect(points.single.distanceTo(const Point3D(1, 1, 0)), lessThan(1e-10));
+  });
+
+  testWidgets('rotated tangent produces one circle intersection', (
+    tester,
+  ) async {
+    const a = 0.7071067811865475;
+    final points = await intersectCircle(
+      tester,
+      const Object3D.line(
+        Point3D(2 * a, 0, 0),
+        Point3D(0, 2 * a, 0),
+        lineKind: Line3DKind.line,
+      ),
+      1,
+      axisU: const Vector3D(a, a, 0),
+      axisV: const Vector3D(-a, a, 0),
+    );
+    expect(points.single.distanceTo(const Point3D(a, a, 0)), lessThan(1e-10));
+  });
+
+  testWidgets('near-secant preserves a short chord', (tester) async {
+    const y = 1 - 2e-13;
+    for (final anchor in [0.0, 1e6]) {
+      final points = await intersectCircle(
+        tester,
+        Object3D.line(
+          Point3D(anchor, y, 0),
+          Point3D(anchor + 1, y, 0),
+          lineKind: Line3DKind.line,
+        ),
+        1,
+      );
+      final x = math.sqrt(1 - y * y);
+      expect(
+        points.map((p) => p.x),
+        unorderedEquals([closeTo(-x, 1e-12), closeTo(x, 1e-12)]),
+      );
+    }
+  });
+
+  testWidgets('decimal radius preserves axis and diagonal tangents', (
+    tester,
+  ) async {
+    const radius = 1.6;
+    final points = await intersectCircle(
+      tester,
+      const Object3D.line(
+        Point3D(0, radius, 0),
+        Point3D(1, radius, 0),
+        lineKind: Line3DKind.line,
+      ),
+      radius * radius,
+    );
+    expect(
+      points.single.distanceTo(const Point3D(0, radius, 0)),
+      lessThan(1e-10),
+    );
+    final endpoint = await intersectCircle(
+      tester,
+      const Object3D.line(Point3D(0, radius, 0), Point3D(1e-9, radius, 0)),
+      radius * radius,
+    );
+    expect(
+      endpoint.single.distanceTo(const Point3D(0, radius, 0)),
+      lessThan(1e-10),
+    );
+    final diagonal = await intersectCircle(
+      tester,
+      const Object3D.line(
+        Point3D(0, 2, 0),
+        Point3D(8, -4, 0),
+        lineKind: Line3DKind.line,
+      ),
+      radius * radius,
+    );
+    expect(
+      diagonal.single.distanceTo(const Point3D(0.96, 1.28, 0)),
+      lessThan(1e-10),
+    );
+  });
+
   testWidgets('circle intersections include points between sampled vertices', (
     tester,
   ) async {
@@ -1028,16 +1210,46 @@ void main() {
     expect(state.documentPointAttachments, isEmpty);
   });
 
+  testWidgets('a constructed midpoint moves only with its sources', (
+    tester,
+  ) async {
+    final state = await setup(tester);
+    const a = Point3D(-2, 0, 0);
+    const b = Point3D(2, 0, 0);
+    state.setObjects([const Object3D.point(a), const Object3D.point(b)]);
+    state.setTool(ConstructionTool.midpoint);
+    await tester.pump();
+    for (final point in [a, b]) {
+      await tester.tapAt(screen(state, point));
+      await tester.pump();
+    }
+    final midpoint = state.objects[2].point;
+    expect(midpoint, a.midpoint(b));
+
+    state.setTool(ConstructionTool.move);
+    await tester.pump();
+    await tester.dragFrom(screen(state, midpoint), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[2].point, midpoint);
+
+    await tester.dragFrom(screen(state, a), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[0].point, isNot(a));
+    expect(state.objects[2].point, state.objects[0].point.midpoint(b));
+  });
+
   testWidgets('cyclic construction relationships terminate on drag', (
     tester,
   ) async {
     final state = await setup(tester);
     const a = Point3D(-2, 0, 0);
     const b = Point3D(2, 0, 0);
+    const downstream = Point3D(1, 0, 0);
     state.setObjects([
       Object3D.point(a).copyWith(documentId: 'a'),
       Object3D.point(b).copyWith(documentId: 'b'),
       Object3D.point(Point3D.origin).copyWith(documentId: 'm'),
+      Object3D.point(downstream).copyWith(documentId: 'n'),
     ]);
     ConstructionDependency midpoint(
       String id,
@@ -1055,11 +1267,16 @@ void main() {
       pointAttachments: const [],
       constructionDependencies: [
         midpoint('m', [a, b], ['a', 'b']),
+        midpoint('n', [Point3D.origin, b], ['m', 'b']),
         midpoint('a', [Point3D.origin, b], ['m', 'b']),
       ],
     );
     state.setTool(ConstructionTool.move);
     await tester.pump();
+    await tester.dragFrom(screen(state, downstream), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[3].point, downstream);
+
     await tester.dragFrom(screen(state, a), const Offset(-45, 24));
     await tester.pump();
     expect(state.objects[0].point.distanceTo(a), greaterThan(0.1));
