@@ -194,20 +194,18 @@ class MathLocalAnalysis {
     final finerRightSlope = halfRight == null
         ? double.nan
         : (halfRight - y) / (step / 2);
-    final coarseSideMismatch = (leftSlope - rightSlope).abs();
-    final finerSideMismatch = (finerLeftSlope - finerRightSlope).abs();
-    if (finerSideMismatch.isFinite &&
-        finerSideMismatch > coarseSideMismatch * 1.5) {
-      return LocalDerivativeResult(
-        x: x,
-        y: y,
-        derivative: null,
-        secondDerivative: null,
-        status: LocalDerivativeStatus.unstable,
-        step: step,
-      );
-    }
-    if (leftSlope * rightSlope > 0 &&
+    final coarseGap = leftSlope - rightSlope;
+    final fineGap = finerLeftSlope - finerRightSlope;
+    // Differencing nearby values amplifies floating-point error by 1 / step.
+    final slopeScale = math.max(leftSlope.abs(), rightSlope.abs());
+    final noise =
+        7e-16 * math.max(y.abs(), slopeScale * math.max(x.abs(), step)) / step;
+    final diverging =
+        fineGap.isFinite &&
+        fineGap.abs() > 2 * noise &&
+        fineGap.abs() > coarseGap.abs() * 1.5;
+    if (!diverging &&
+        leftSlope * rightSlope > 0 &&
         finerLeftSlope.isFinite &&
         finerRightSlope.isFinite &&
         finerLeftSlope.abs() > math.max(10, leftSlope.abs() * 1.2) &&
@@ -221,11 +219,63 @@ class MathLocalAnalysis {
         step: step,
       );
     }
-    if (leftSlope * rightSlope < 0 &&
-        finerLeftSlope.isFinite &&
-        finerRightSlope.isFinite &&
-        finerLeftSlope.abs() >= leftSlope.abs() * 0.8 &&
-        finerRightSlope.abs() >= rightSlope.abs() * 0.8) {
+    // A corner leaves a nonzero gap even if the slopes share a sign.
+    // Estimate the limiting gap from three scales (Aitken's delta-squared)
+    // so a slowly decaying curvature term alone does not imply a corner.
+    // This is a sampling heuristic, not a differentiability proof: several
+    // slowly decaying terms can mask a genuine gap within the refinement cap.
+    var previous = coarseGap;
+    var current = fineGap;
+    var persistent = false;
+    double? lastLimit;
+    for (var scale = 4; !persistent && scale <= 4096; scale *= 2) {
+      final change = current - previous;
+      final tolerance = noise * scale;
+      if (!change.isFinite ||
+          (current.abs() <= noise && previous.abs() <= noise)) {
+        break;
+      }
+      final h = step / scale;
+      final a = at(x - h);
+      final b = at(x + h);
+      if (a == null || b == null) break;
+      final next = ((y - a) - (b - y)) / h;
+      if (change.abs() <= tolerance && (next - current).abs() <= tolerance) {
+        // Require a consistent signal across the whole window, including
+        // the coarser samples that are less sensitive to roundoff.
+        persistent =
+            current.abs() > tolerance / 4 &&
+            change.abs() < current.abs() / 2 &&
+            (next - current).abs() < current.abs() / 2;
+        break;
+      }
+      final ratio = (next - current) / change;
+      previous = current;
+      current = next;
+      if (ratio.abs() >= 1 || !ratio.isFinite) {
+        lastLimit = null;
+        continue;
+      }
+      final limit = previous + (next - previous) / (1 - ratio);
+      // Near a ratio of one the extrapolation also amplifies roundoff.
+      final uncertainty = tolerance / ((1 - ratio) * (1 - ratio));
+      if (limit.abs() <= uncertainty) {
+        if (lastLimit == 0) break;
+        lastLimit = 0;
+        continue;
+      }
+      if (lastLimit != null) {
+        persistent =
+            (limit - lastLimit).abs() <=
+            math.max(uncertainty, limit.abs() * (1 - ratio) * 1e-3);
+      }
+      lastLimit = limit;
+    }
+    if (persistent ||
+        diverging ||
+        (leftSlope * rightSlope < 0 &&
+            finerLeftSlope.abs() >= leftSlope.abs() * 0.8 &&
+            finerRightSlope.abs() >= rightSlope.abs() * 0.8)) {
       return LocalDerivativeResult(
         x: x,
         y: y,
@@ -315,7 +365,72 @@ class MathLocalAnalysis {
       final rightInterpolation = (at + after) / 2;
       if ((leftMidpoint - leftInterpolation).abs() > localVariation * 0.3 ||
           (rightMidpoint - rightInterpolation).abs() > localVariation * 0.3) {
-        continue;
+        // Flat extrema such as x^4 can deviate from linear interpolation.
+        // Require both sides to move smoothly away from the center.
+        bool consistentMidpoint(double midpoint, double outer, double outerX) {
+          final monotone = isMinimum
+              ? at <= midpoint && midpoint < outer
+              : at >= midpoint && midpoint > outer;
+          if (!monotone) return false;
+          // A single representable step cannot distinguish a jump from
+          // rounded samples of a translated curve.
+          const epsilon = 2.220446049250313e-16;
+          if ((outer - at).abs() <= math.max(at.abs(), outer.abs()) * epsilon)
+            return false;
+
+          // Check both halves. A jump retains its height on refinement,
+          // while the variation of a smooth curve shrinks.
+          bool smooth(
+            double x0,
+            double y0,
+            double x1,
+            double y1,
+            double tolerance,
+            int depth,
+          ) {
+            // A steep outer curve can hide a small jump at the center.
+            // Translation can make one representable step exceed the tolerance.
+            final resolution = math.max(y0.abs(), y1.abs()) * epsilon;
+            final small = (y1 - y0).abs() <= math.max(resolution, tolerance);
+            if (small && (x0 != xs[i] || depth == 0)) return true;
+            if (depth == 0) return false;
+            final x = (x0 + x1) / 2;
+            final y = value(x);
+            if (y == null || y < math.min(y0, y1) || y > math.max(y0, y1)) {
+              return false;
+            }
+            // The center interval must keep shrinking even when the
+            // original tolerance was large compared with a jump.
+            if (x0 == xs[i] &&
+                (y - y0).abs() > (y1 - y0).abs() / 2 + resolution)
+              return false;
+            return smooth(x0, y0, x, y, tolerance, depth - 1) &&
+                smooth(x, y, x1, y1, tolerance, depth - 1);
+          }
+
+          final midX = (xs[i] + outerX) / 2;
+          return smooth(
+                xs[i],
+                at,
+                midX,
+                midpoint,
+                (midpoint - at).abs() / 8,
+                12,
+              ) &&
+              smooth(
+                midX,
+                midpoint,
+                outerX,
+                outer,
+                (outer - midpoint).abs() / 8,
+                12,
+              );
+        }
+
+        if (!consistentMidpoint(leftMidpoint, before, xs[i - 1]) ||
+            !consistentMidpoint(rightMidpoint, after, xs[i + 1])) {
+          continue;
+        }
       }
       final leftSlope = (at - before) / step;
       final rightSlope = (after - at) / step;
@@ -339,12 +454,14 @@ class MathLocalAnalysis {
     // curvature sign change. This deliberately favors false negatives over
     // claiming a stationary inflection from a noisy/discontinuous sample.
     for (var i = 2; i < samples - 2; i++) {
-      final x = xMin + i * step;
-      final before = value(x - step);
-      final at = value(x);
-      final after = value(x + step);
-      final before2 = value(x - 2 * step);
-      final after2 = value(x + 2 * step);
+      // Reuse the grid values so rounding cannot turn an undefined sample
+      // into a large finite value by evaluating an almost identical x.
+      final x = xs[i];
+      final before = ys[i - 1];
+      final at = ys[i];
+      final after = ys[i + 1];
+      final before2 = ys[i - 2];
+      final after2 = ys[i + 2];
       if (before == null ||
           at == null ||
           after == null ||
