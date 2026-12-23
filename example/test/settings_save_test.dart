@@ -74,19 +74,15 @@ void _bindStore(WidgetTester tester, _ControlledStore store) {
   addTearDown(tester.view.resetPhysicalSize);
 }
 
-Finder _navigation(String label) => find.descendant(
-  of: find.byType(NavigationBar),
-  matching: find.text(label),
-);
+Finder _navigation(String label) =>
+    find.descendant(of: find.byType(NavigationBar), matching: find.text(label));
 
 Future<void> _enterSettings(
   WidgetTester tester, {
   required bool english,
   MathDrawingStorage storage = const MathDrawingStorage(),
 }) async {
-  await tester.pumpWidget(
-    await buildTestExampleApp(storage),
-  );
+  await tester.pumpWidget(await buildTestExampleApp(storage));
   await pumpStartupToWorkspace(tester);
   await tester.tap(_navigation(english ? 'Settings' : '设置'));
   await tester.pumpAndSettle();
@@ -99,46 +95,65 @@ Future<void> _reopen(WidgetTester tester, {required bool english}) async {
   await _enterSettings(tester, english: english);
 }
 
-Finder _selector<T>(String label) => find.widgetWithText(
-  SegmentedButton<T>,
-  label,
-);
+Finder _selector<T>(String label) =>
+    find.widgetWithText(SegmentedButton<T>, label);
 
-Set<T> _selection<T>(WidgetTester tester, String label) =>
-    tester.widget<SegmentedButton<T>>(_selector<T>(label)).selected;
+Finder _selectorLabel<T>(String label) =>
+    find.descendant(of: _selector<T>(label), matching: find.text(label));
+
+Future<void> _revealSetting(WidgetTester tester, Finder target) async {
+  final list = find.byType(ListView).hitTestable();
+  expect(list, findsOneWidget);
+  final scroll = find.byType(Scrollable);
+  final scrollable = find.descendant(of: list, matching: scroll);
+  expect(scrollable, findsOneWidget);
+
+  // The Settings cards are lazy list children. Start from the top so every
+  // lookup has a bounded search regardless of the previous selector.
+  final position = tester.state<ScrollableState>(scrollable).position;
+  position.jumpTo(position.minScrollExtent);
+  await tester.pumpAndSettle();
+  await tester.scrollUntilVisible(
+    target,
+    200,
+    scrollable: scrollable,
+    maxScrolls: 40,
+  );
+  expect(target, findsOneWidget);
+  expect(target.hitTestable(), findsOneWidget);
+}
+
+Future<Set<T>> _selection<T>(WidgetTester tester, String label) async {
+  await _revealSetting(tester, _selectorLabel<T>(label));
+  final selector = _selector<T>(label);
+  expect(selector, findsOneWidget);
+  return tester.widget<SegmentedButton<T>>(selector).selected;
+}
 
 Future<void> _choose<T>(WidgetTester tester, String label) async {
-  final target = find.descendant(
-    of: _selector<T>(label),
-    matching: find.text(label),
-  );
-  await tester.ensureVisible(target);
+  final target = _selectorLabel<T>(label);
+  await _revealSetting(tester, target);
   await tester.tap(target);
   await tester.pumpAndSettle();
 }
 
-void _expectSettings(
+Future<void> _expectSettings(
   WidgetTester tester, {
   required bool english,
   required ThemeMode theme,
   required bool math,
-}) {
-  expect(_selection<bool>(tester, 'English'), {english});
-  expect(
-    _selection<ThemeMode>(tester, english ? 'Dark' : '深色'),
-    {theme},
-  );
-  expect(
-    _selection<bool>(tester, english ? 'Text input' : '文本输入'),
-    {math},
-  );
+}) async {
+  expect(await _selection<bool>(tester, 'English'), {english});
+  final themeLabel = english ? 'Dark' : '深色';
+  final mathLabel = english ? 'Text input' : '文本输入';
+  expect(await _selection<ThemeMode>(tester, themeLabel), {theme});
+  expect(await _selection<bool>(tester, mathLabel), {math});
 }
 
 Future<void> _expectMessage(WidgetTester tester, String message) async {
   expect(find.text(message), findsOneWidget);
-  ScaffoldMessenger.of(
-    tester.element(find.byType(NavigationBar)),
-  ).removeCurrentSnackBar();
+  ScaffoldMessenger.of(tester.element(find.byType(NavigationBar)))
+      .removeCurrentSnackBar();
   await tester.pumpAndSettle();
   expect(find.text(message), findsNothing);
 }
@@ -183,12 +198,9 @@ class _ExportPicker extends FileSelectorPlatform {
   }
 }
 
-Future<VisualMathSettingsBackup> _export(
-  WidgetTester tester,
-  File file,
-) async {
+Future<VisualMathSettingsBackup> _export(WidgetTester tester, File file) async {
   final button = find.text('Export backup');
-  await tester.ensureVisible(button);
+  await _revealSetting(tester, button);
   await tester.tap(button);
   final exported = find.text('Backup exported.');
   for (var i = 0; i < 250 && exported.evaluate().isEmpty; i++) {
@@ -221,7 +233,7 @@ void main() {
         await _expectMessage(tester, englishError);
         expect(store.calls, attempts);
         expect(await store.settings(), _initial);
-        _expectSettings(
+        await _expectSettings(
           tester,
           english: true,
           theme: ThemeMode.system,
@@ -247,7 +259,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.calls, attempts);
       expect(await store.settings(), _initial);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: true,
         theme: ThemeMode.system,
@@ -255,7 +267,7 @@ void main() {
       );
 
       await _reopen(tester, english: true);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: true,
         theme: ThemeMode.system,
@@ -269,7 +281,7 @@ void main() {
       attempts.add(('String', _language, 'zh'));
       expect(store.calls, attempts);
       expect(await store.settings(), {..._initial, _language: 'zh'});
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: false,
         theme: ThemeMode.system,
@@ -295,7 +307,7 @@ void main() {
       };
       expect(store.calls, attempts);
       expect(await store.settings(), saved);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: false,
         theme: ThemeMode.dark,
@@ -308,14 +320,14 @@ void main() {
       await _expectMessage(tester, '无法保存此设置，请重试。');
       expect(store.calls, attempts);
       expect(await store.settings(), saved);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: false,
         theme: ThemeMode.dark,
         math: false,
       );
       await _reopen(tester, english: false);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: false,
         theme: ThemeMode.dark,
@@ -383,7 +395,7 @@ void main() {
       await _expectMessage(tester, englishError);
       expect(store.calls, [('Bool', _math, false)]);
       expect(await store.settings(), _initial);
-      _expectSettings(
+      await _expectSettings(
         tester,
         english: true,
         theme: ThemeMode.system,
@@ -397,15 +409,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.calls, [('Bool', _math, false)]);
       final exportButton = find.text('Export backup');
-      await tester.ensureVisible(exportButton);
+      await _revealSetting(tester, exportButton);
       await tester.tap(exportButton);
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not export backup:'), findsOneWidget);
       expect(picker.calls, 0);
       expect(file.existsSync(), isFalse);
-      ScaffoldMessenger.of(
-        tester.element(find.byType(NavigationBar)),
-      ).removeCurrentSnackBar();
+      ScaffoldMessenger.of(tester.element(find.byType(NavigationBar)))
+          .removeCurrentSnackBar();
       await tester.pumpAndSettle();
 
       expect(await store.settings(), _initial);
@@ -427,15 +438,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Switch to LaTeX input'));
       await tester.pumpAndSettle();
-      expect(store.calls, [
-        ('Bool', _math, false),
-        ('Bool', _math, false),
-      ]);
+      expect(store.calls, [('Bool', _math, false), ('Bool', _math, false)]);
       expect(await store.settings(), {..._initial, _math: false});
 
       await tester.tap(_navigation('Settings'));
       await tester.pumpAndSettle();
-      expect(_selection<bool>(tester, 'Text input'), {false});
+      expect(await _selection<bool>(tester, 'Text input'), {false});
       final after = await _export(tester, file);
       expect(after.settings.toJson(), {
         'language': 'en',
