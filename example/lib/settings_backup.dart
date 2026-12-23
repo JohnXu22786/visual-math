@@ -259,14 +259,15 @@ Future<List<String>> restoreBackupData({
   return names;
 }
 
-Future<void> clearBackupData({
+Future<List<String>> clearBackupData({
   required MathDrawingStorage storage,
   required Future<void> Function() resetSettings,
   required Future<void> Function() restoreSettings,
 }) async {
   final drawings = <MathDrawingDocument>[];
   final unreadableNames = <String>[];
-  for (final name in await storage.listNames()) {
+  final names = await storage.listNames();
+  for (final name in names) {
     try {
       final drawing = await storage.load(name);
       if (drawing == null) {
@@ -341,4 +342,5 @@ Future<void> clearBackupData({
     }
     Error.throwWithStackTrace(error, stackTrace);
   }
+  return names;
 }

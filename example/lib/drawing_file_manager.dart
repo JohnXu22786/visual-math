@@ -16,6 +16,7 @@ class FilesPage extends StatelessWidget {
       top: true,
       bottom: false,
       child: _DrawingFileManager(
+        showBackButton: ModalRoute.canPopOf(context) ?? false,
         documentStorage: documentStorage,
         isEnglish: isEnglish,
       ),
@@ -26,6 +27,7 @@ class FilesPage extends StatelessWidget {
 class _DrawingFileManager extends StatefulWidget {
   const _DrawingFileManager({
     super.key,
+    this.showBackButton = false,
     this.openDrawing,
     this.fileChanged,
     this.editingName,
@@ -37,6 +39,7 @@ class _DrawingFileManager extends StatefulWidget {
   });
 
   final MathDrawingStorage documentStorage;
+  final bool showBackButton;
   final Future<void> Function(String?)? openDrawing;
   final void Function(String, String?)? fileChanged;
   final String? Function()? editingName;
@@ -558,6 +561,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 icon: const Icon(Icons.select_all),
               ),
             ] else ...[
+              if (widget.showBackButton)
+                IconButton(
+                  onPressed: _busy ? null : () => Navigator.maybePop(context),
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  icon: const BackButtonIcon(),
+                ),
               Expanded(
                 child: Text(
                   _text('文件', 'Files'),
@@ -565,7 +574,10 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 ),
               ),
               _newDrawing(
-                MediaQuery.sizeOf(context).width >=
+                MediaQuery.sizeOf(context).width -
+                        (widget.showBackButton
+                            ? kMinInteractiveDimension
+                            : 0) >=
                     360 * MediaQuery.textScalerOf(context).scale(14) / 14,
               ),
               _more(visible.isNotEmpty),

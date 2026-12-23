@@ -1756,6 +1756,73 @@ void main() {
     expect(find.text('选择颜色'), findsOneWidget);
   });
 
+  testWidgets('numbered color targets follow a retained row after deletion', (
+    tester,
+  ) async {
+    const translated = {
+      '公式颜色 {index}': 'Formula color {index}',
+      '选择颜色': 'Select color',
+    };
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        options: MathWorkspaceOptions(
+          presentation: MathWorkspacePresentation(
+            labels: MathWorkspaceLabels(
+              translate: (source) => translated[source] ?? source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byIcon(Icons.add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+
+    final editors = find.byType(MathFormulaField);
+    final second = tester.state<MathFormulaFieldState>(editors.at(1));
+    final source = find.descendant(
+      of: editors.at(1),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(source, 'cos(x)');
+    await tester.pumpAndSettle();
+    await _chooseFormulaAction(tester, 1, '隐藏公式');
+
+    Finder colorButton(int index) => find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'Formula color $index',
+    );
+    BoxDecoration dot(int index) {
+      final icon = tester.widget<IconButton>(colorButton(index)).icon;
+      return (icon as Container).decoration! as BoxDecoration;
+    }
+    expect(tester.getSize(colorButton(1)).shortestSide, 48);
+    expect(tester.getSize(colorButton(2)).shortestSide, 48);
+    final draft = dot(2);
+    expect(draft.border, isNotNull);
+
+    await _chooseFormulaAction(tester, 0, '删除公式');
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+
+    expect(colorButton(2), findsNothing);
+    expect(editors, findsOneWidget);
+    expect(tester.state<MathFormulaFieldState>(editors), same(second));
+    expect(tester.widget<MathFormulaField>(editors).controller.text, 'cos(x)');
+    expect(dot(1).color, draft.color);
+    expect(dot(1).border, draft.border);
+    // The remaining row is still hidden, so its menu offers Show.
+    await _chooseFormulaAction(tester, 0, '显示公式');
+
+    final target = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(target.left + 6, target.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'formula color picker updates existing 3D plot from either view',
     (tester) async {
@@ -2327,6 +2394,43 @@ void main() {
       );
     },
   );
+
+  testWidgets('3D drawing sends a disconnected pole mesh to the canvas', (
+    tester,
+  ) async {
+    const pole = 0.1;
+    const expression = '1/(x-0.1)';
+    await tester.pumpWidget(_buildTestApp(initialExpression: expression));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await _plotWithKeyboard(tester, 0);
+
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final surface = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
+    expect(surface.type, Object3DType.surface);
+    expect(surface.vertices, hasLength(31 * 31));
+    expect(surface.indices, hasLength(29 * 30 * 6));
+    var leftTriangles = 0;
+    var rightTriangles = 0;
+    for (var i = 0; i < surface.indices.length; i += 3) {
+      final a = surface.vertices[surface.indices[i]].x < pole;
+      final b = surface.vertices[surface.indices[i + 1]].x < pole;
+      final c = surface.vertices[surface.indices[i + 2]].x < pole;
+      expect(b, a);
+      expect(c, a);
+      if (a) {
+        leftTriangles++;
+      } else {
+        rightTriangles++;
+      }
+    }
+    expect(leftTriangles, 15 * 30 * 2);
+    expect(rightTriangles, 14 * 30 * 2);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('legacy unmarked objects and attachments survive plotting', (
     tester,
