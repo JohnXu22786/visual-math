@@ -4048,6 +4048,24 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       ? Border.all(color: cs.primary, width: 2)
                       : null,
                 ),
+                child: f.visible
+                    ? null
+                    : Semantics(
+                        value: widget.options.presentation.labels.resolve(
+                          '公式已隐藏',
+                        ),
+                        child: ExcludeSemantics(
+                          child: Center(
+                            child: Icon(
+                              Icons.visibility_off,
+                              size: 16,
+                              color: f.color.computeLuminance() > 0.18
+                                  ? Colors.black
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
