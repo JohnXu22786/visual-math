@@ -1737,6 +1737,108 @@ void main() {
     );
   });
 
+  testWidgets('formula color button opens the picker with Enter', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_buildTestApp());
+    await tester.pumpAndSettle();
+
+    final button = find.byTooltip('公式颜色 1');
+    expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+    final swatch = find.descendant(
+      of: button,
+      matching: find.byType(Container),
+    );
+    Focus.of(tester.element(swatch.last)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+  });
+
+  testWidgets('numbered color targets follow a retained row after deletion', (
+    tester,
+  ) async {
+    const translated = {
+      '公式颜色 {index}': 'Formula color {index}',
+      '选择颜色': 'Select color',
+    };
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        options: MathWorkspaceOptions(
+          presentation: MathWorkspacePresentation(
+            labels: MathWorkspaceLabels(
+              translate: (source) => translated[source] ?? source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byIcon(Icons.add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+
+    final editors = find.byType(MathFormulaField);
+    final second = tester.state<MathFormulaFieldState>(editors.at(1));
+    final source = find.descendant(
+      of: editors.at(1),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(source, 'cos(x)');
+    await tester.pumpAndSettle();
+
+    Finder colorButton(int index) => find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'Formula color $index',
+    );
+    BoxDecoration dot(int index) {
+      final icon = tester.widget<IconButton>(colorButton(index)).icon;
+      return (icon as Container).decoration! as BoxDecoration;
+    }
+
+    expect(tester.getSize(colorButton(1)).shortestSide, 48);
+    expect(tester.getSize(colorButton(2)).shortestSide, 48);
+    final draft = dot(2);
+    expect(draft.border, isNotNull);
+
+    // Visibility changes replot and commit the existing formula.
+    await _chooseFormulaAction(tester, 1, '隐藏公式');
+    final committed = dot(2);
+    expect(committed.color, draft.color);
+    expect(committed.border, isNull);
+
+    await _chooseFormulaAction(tester, 0, '删除公式');
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+
+    expect(colorButton(2), findsNothing);
+    expect(editors, findsOneWidget);
+    expect(tester.state<MathFormulaFieldState>(editors), same(second));
+    expect(tester.widget<MathFormulaField>(editors).controller.text, 'cos(x)');
+    expect(dot(1).color, draft.color);
+    expect(dot(1).border, committed.border);
+
+    // Editing the retained row must still draw the same draft outline.
+    final retainedSource = find.descendant(
+      of: editors,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(retainedSource, 'cos(x)+1');
+    await tester.pumpAndSettle();
+    expect(dot(1).border, draft.border);
+    expect(dot(1).color, draft.color);
+    // The remaining row is still hidden, so its menu offers Show.
+    await _chooseFormulaAction(tester, 0, '显示公式');
+
+    final target = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(target.left + 6, target.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'formula color picker updates existing 3D plot from either view',
     (tester) async {
