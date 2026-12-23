@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:visual_math/src/widgets/linux_webkit_runtime_stub.dart'
     if (dart.library.io) 'package:visual_math/src/widgets/linux_webkit_runtime.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -340,22 +341,33 @@ void main() {
       final errors = <String>[];
       final key = GlobalKey<MathCanvasWebViewState>();
       var ready = false;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MathCanvasWebView(
-            key: key,
-            onError: errors.add,
-            onReady: () => ready = true,
-          ),
+      Widget app(String language) => MaterialApp(
+        locale: Locale(language),
+        supportedLocales: const [Locale('en'), Locale('zh')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: MathCanvasWebView(
+          key: key,
+          onError: errors.add,
+          onReady: () => ready = true,
         ),
       );
+      await tester.pumpWidget(app('en'));
       await tester.pump();
       await event('loaded');
       await tester.pump();
       expect(ready, isTrue);
       await event('failed');
+      await event('failed'); // The host reports this generation only once.
       await tester.pump();
-      expect(find.text(errors.single), findsOneWidget);
+      final error = errors.single;
+      expect(error, contains('WebKitGTK is unavailable'));
+      expect(find.text(error), findsOneWidget);
+      await tester.pumpWidget(app('zh'));
+      expect(find.text('独立画布不可用：WebKitGTK 不可用'), findsOneWidget);
+      expect(find.text('Linux 运行环境帮助'), findsOneWidget);
+      await tester.pumpWidget(app('en'));
+      expect(find.text(error), findsOneWidget);
+      expect(errors, [error]);
       calls.clear();
       await key.currentState!.resetView();
       expect(calls, isEmpty);

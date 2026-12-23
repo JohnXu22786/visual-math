@@ -125,15 +125,37 @@ test('clearing an invalid expression hides its error', () => {
     console,
   };
   vm.runInNewContext(script, context);
+  const zh = {syntax: '语法错误: ', plot: '绘图错误: ', unknown: '未知错误: '};
+  const check = (kind) => {
+    assert.equal(error.style.display, 'block');
+    assert.equal(error.dataset.kind, kind);
+    const {detail} = error.dataset;
+    assert.ok(detail);
+    assert.equal(error.textContent, errorLabels[kind] + detail);
+    context.window.setErrorLabels(zh);
+    assert.equal(error.textContent, zh[kind] + detail);
+    context.window.setErrorLabels(errorLabels);
+    assert.equal(error.textContent, errorLabels[kind] + detail);
+  };
+
   context.window.setExpression('x +', null);
-  assert.equal(error.style.display, 'block');
-  assert.match(error.textContent, /^Syntax: /);
-  const detail = error.textContent.slice(errorLabels.syntax.length);
-  context.window.setErrorLabels({...errorLabels, syntax: '语法错误: '});
-  assert.equal(error.textContent, '语法错误: ' + detail);
+  check('syntax');
+  board.create = () => { throw Error('plot detail'); };
+  context.window.setExpression('x', null);
+  check('plot');
+
+  board.create = () => ({});
+  context.window.setExpression('x', null);
+  board.removeObject = () => { throw Error('unknown detail'); };
+  context.window.setExpression('x', null);
+  check('unknown');
+  board.removeObject = () => {};
+
   context.window.setExpression('', null);
+  context.window.setErrorLabels(zh);
   context.window.setErrorLabels(errorLabels);
   assert.equal(error.style.display, 'none');
+  assert.deepEqual(error.dataset, {});
 });
 
 test('coordinate sampling terminates for narrow and normal bounds', () => {
