@@ -1576,6 +1576,58 @@ class MathFormulaFieldState extends State<MathFormulaField>
       widget.onSubmitted();
   }
 
+  ScrollBehavior _previewScrollBehavior(BuildContext context) =>
+      ScrollConfiguration.of(context).copyWith(
+        dragDevices: {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.trackpad,
+        },
+      );
+
+  Widget _failedPreview(BuildContext context, ColorScheme cs) {
+    final source = widget.controller.text;
+    final message = _label(_failure!);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Flexible(
+            child: ScrollConfiguration(
+              behavior: _previewScrollBehavior(context),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                reverse: true,
+                child: Text(
+                  source.isEmpty
+                      ? widget.label
+                      : source.replaceAll(
+                          RegExp(r'\r\n|[\r\n\u2028\u2029]'),
+                          ' ↵ ',
+                        ),
+                  maxLines: 1,
+                  style: TextStyle(fontSize: 16, color: cs.onSurface),
+                ),
+              ),
+            ),
+          ),
+          Flexible(
+            child:
+                widget.errorBuilder?.call(context, message) ??
+                Text(
+                  message,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: cs.error),
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -1631,16 +1683,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                 ? LayoutBuilder(
                                     builder: (context, constraints) =>
                                         ScrollConfiguration(
-                                          behavior:
-                                              ScrollConfiguration.of(
-                                                context,
-                                              ).copyWith(
-                                                dragDevices: {
-                                                  PointerDeviceKind.touch,
-                                                  PointerDeviceKind.mouse,
-                                                  PointerDeviceKind.trackpad,
-                                                },
-                                              ),
+                                          behavior: _previewScrollBehavior(
+                                            context,
+                                          ),
                                           child: SingleChildScrollView(
                                             scrollDirection: Axis.horizontal,
                                             child: ConstrainedBox(
@@ -1675,22 +1720,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                           ),
                                         ),
                                   )
-                                : Center(
-                                    child:
-                                        widget.errorBuilder?.call(
-                                          context,
-                                          _label(_failure!),
-                                        ) ??
-                                        Text(
-                                          _label(_failure!),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: cs.error,
-                                          ),
-                                        ),
-                                  ),
+                                : _failedPreview(context, cs),
                           )
                         : Stack(
                             children: [
