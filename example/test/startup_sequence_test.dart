@@ -1,12 +1,29 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visual_math/visual_math.dart';
 
 import '../lib/main.dart';
+import '../lib/startup_sequence_controller.dart';
+import '../lib/update_checker.dart';
+
+GithubReleaseInfo _currentRelease() => GithubReleaseInfo.parse({
+  'tag_name': 'v$visualMathVersion',
+  'html_url': 'https://github.com/JohnXu22786/visual-math/releases',
+  'body': '',
+});
+
+void _prepareWorkspace() {
+  final previous = InAppWebViewPlatform.instance;
+  InAppWebViewPlatform.instance = _StartupNoopWebViewPlatform();
+  addTearDown(() {
+    InAppWebViewPlatform.instance = previous ?? _StartupNoopWebViewPlatform();
+  });
+}
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -57,39 +74,202 @@ void main() {
     testWidgets('startup stays at 100% after checking $total drawings', (
       tester,
     ) async {
+      _prepareWorkspace();
+      final isEnglish = total > 0;
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': isEnglish ? 'en' : 'zh',
+      });
+      final result = Completer<MathDrawingStoreAudit>();
+      var auditCalls = 0;
       await tester.pumpWidget(
         VisualMathExampleApp(
-          startupAudit: (onProgress) async {
+          releaseFetcher: () async => _currentRelease(),
+          startupAudit: (onProgress) {
+            auditCalls++;
             onProgress(
               MathDrawingStoreAuditProgress(
-                completedDocuments: total,
+                completedDocuments: total == 0 ? 0 : 1,
                 totalDocuments: total,
               ),
             );
-            return const MathDrawingStoreAudit(documents: [], findings: []);
+            return result.future;
           },
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('准备完成'), findsOneWidget);
-      expect(find.text('100%'), findsOneWidget);
+      await tester.pump();
+      double? progress() => tester
+          .widget<LinearProgressIndicator>(
+            find.byType(LinearProgressIndicator),
+          )
+          .value;
+      expect(progress(), total == 0 ? isNull : 0.5);
+      expect(find.text('100%'), findsNothing);
+      expect(find.text('1/2'), total == 0 ? findsNothing : findsOneWidget);
+      expect(find.byKey(const ValueKey('workspace-shell')), findsNothing);
+      expect(auditCalls, 1);
+
+      result.complete(
+        MathDrawingStoreAudit(
+          documents: total == 0
+              ? const []
+              : const [
+                  DrawingDocumentAudit(name: 'valid', isValid: true),
+                  DrawingDocumentAudit(name: 'warning', isValid: false),
+                ],
+          findings: const [],
+        ),
+      );
+      await tester.pump();
+      for (var frame = 0; frame < 2; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text(isEnglish ? 'Ready' : '准备完成'), findsOneWidget);
+        expect(find.text('100%'), findsOneWidget);
+        expect(progress(), 1.0);
+        expect(
+          find.text('$total/$total'),
+          total == 0 ? findsNothing : findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('workspace-shell')), findsNothing);
+      }
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(VisualMathStartupPage), findsNothing);
+      expect(find.byKey(const ValueKey('workspace-shell')), findsOneWidget);
+      if (isEnglish) {
+        expect(
+          find.text(
+            '1 saved drawing(s) could not be verified. Other drawings remain available.',
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(auditCalls, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('failed and thrown audits never show completed progress', (
+    tester,
+  ) async {
+    _prepareWorkspace();
+    var calls = 0;
+    await tester.pumpWidget(
+      VisualMathExampleApp(
+        releaseFetcher: () async => _currentRelease(),
+        startupAudit: (onProgress) async {
+          calls++;
+          onProgress(
+            const MathDrawingStoreAuditProgress(
+              completedDocuments: 1,
+              totalDocuments: 2,
+            ),
+          );
+          if (calls == 2) throw StateError('audit failed');
+          return calls == 1
+              ? const MathDrawingStoreAudit(
+                  documents: [],
+                  findings: [
+                    DrawingAuditFinding(
+                      'store_unavailable',
+                      'unavailable',
+                      DrawingAuditSeverity.blocking,
+                    ),
+                  ],
+                )
+              : const MathDrawingStoreAudit(
+                  documents: [
+                    DrawingDocumentAudit(name: 'first', isValid: true),
+                    DrawingDocumentAudit(name: 'second', isValid: true),
+                  ],
+                  findings: [],
+                );
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      expect(calls, attempt);
+      expect(find.text('100%'), findsNothing);
+      expect(find.byKey(const ValueKey('workspace-shell')), findsNothing);
       expect(
         tester
             .widget<LinearProgressIndicator>(
               find.byType(LinearProgressIndicator),
             )
             .value,
-        1.0,
+        isNull,
       );
-      expect(
-        find.text('$total/$total'),
-        total == 0 ? findsNothing : findsOneWidget,
-      );
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(milliseconds: 1500));
-    });
-  }
+      await tester.tap(find.text('重试检查'));
+      await tester.pump();
+      await tester.pump();
+    }
+    expect(calls, 3);
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(VisualMathStartupPage), findsNothing);
+    expect(find.byKey(const ValueKey('workspace-shell')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('completed audit does not introduce another presentation delay', () async {
+    final waits = <Duration>[];
+    final controller = StartupSequenceController(
+      loadPreferences: () async {},
+      audit: (_) async =>
+          const MathDrawingStoreAudit(documents: [], findings: []),
+      minimumPresentationDuration: Duration.zero,
+      wait: (duration) async {
+        waits.add(duration);
+      },
+    );
+    await controller.run();
+    expect(waits, isEmpty);
+    expect(controller.state.canEnterShell, isTrue);
+    controller.dispose();
+  });
+
+  test('successful audit only waits once for remaining presentation', () async {
+    final waitGate = Completer<void>();
+    final waitStarted = Completer<Duration>();
+    final controller = StartupSequenceController(
+      loadPreferences: () async {},
+      audit: (onProgress) async {
+        onProgress(
+          const MathDrawingStoreAuditProgress(
+            completedDocuments: 1,
+            totalDocuments: 2,
+          ),
+        );
+        return const MathDrawingStoreAudit(
+          documents: [
+            DrawingDocumentAudit(name: 'first', isValid: true),
+            DrawingDocumentAudit(name: 'second', isValid: true),
+          ],
+          findings: [],
+        );
+      },
+      wait: (duration) {
+        waitStarted.complete(duration);
+        return waitGate.future;
+      },
+    );
+    final startup = controller.run();
+    final requested = await waitStarted.future;
+    expect(requested, greaterThan(Duration.zero));
+    expect(requested, lessThanOrEqualTo(const Duration(milliseconds: 1500)));
+    expect(controller.state.phase, StartupSequencePhase.completionPending);
+    expect(controller.state.progress, 1.0);
+    expect(controller.state.completedDocuments, 2);
+    expect(controller.state.totalDocuments, 2);
+    expect(controller.state.canEnterShell, isFalse);
+    await controller.run();
+    waitGate.complete();
+    await startup;
+    expect(controller.state.canEnterShell, isTrue);
+    controller.dispose();
+  });
 
   testWidgets('saved English preference changes startup labels', (
     tester,
@@ -234,4 +414,25 @@ void main() {
     expect(calls, 2);
     expect(find.byType(VisualMathStartupPage), findsOneWidget);
   });
+}
+
+class _StartupNoopWebViewPlatform extends InAppWebViewPlatform {
+  @override
+  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
+    PlatformInAppWebViewWidgetCreationParams params,
+  ) => _StartupNoopWebView(params);
+}
+
+class _StartupNoopWebView extends PlatformInAppWebViewWidget {
+  _StartupNoopWebView(super.params) : super.implementation();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+
+  @override
+  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
+      params.controllerFromPlatform!(controller) as T;
+
+  @override
+  void dispose() {}
 }
