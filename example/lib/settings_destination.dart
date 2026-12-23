@@ -14,6 +14,7 @@ class _SettingsDestination extends StatefulWidget {
     super.key,
     required this.documentStorage,
     required this.onDataOperation,
+    required this.onDrawingDeleted,
     required this.isEnglish,
     required this.isActive,
     required this.themeMode,
@@ -28,6 +29,7 @@ class _SettingsDestination extends StatefulWidget {
 
   final MathDrawingStorage documentStorage;
   final ValueChanged<_DataOperation?> onDataOperation;
+  final ValueChanged<String> onDrawingDeleted;
   final bool isEnglish;
   final bool isActive;
   final ThemeMode themeMode;
@@ -1320,7 +1322,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     try {
       widget.onDataOperation(_DataOperation.clear);
       final previousSettings = await _currentSettings();
-      await clearBackupData(
+      final deletedNames = await clearBackupData(
         storage: widget.documentStorage,
         resetSettings: () => _applySettings(
           const VisualMathAppSettings(
@@ -1331,8 +1333,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         ),
         restoreSettings: () => _applySettings(previousSettings),
       );
-      if (mounted)
-        _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
+      if (!mounted) return;
+      for (final name in deletedNames) {
+        widget.onDrawingDeleted(name);
+      }
+      _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
     } catch (error) {
       if (mounted) {
         _showMessage(

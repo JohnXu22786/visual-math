@@ -378,6 +378,24 @@ void _diskOperationCases() {
       FileSelectorPlatform.instance = picker;
       addTearDown(() => FileSelectorPlatform.instance = originalPicker);
       await _mountWithDisk(tester, storage);
+      final editor = tester.state<MathDrawingPageState>(
+        find.byType(MathDrawingPage, skipOffstage: false),
+      );
+      final controller = editor.widget.controller!;
+      void expectOriginalDraft() {
+        expect(editor.documentName, 'Saved');
+        expect(editor.hasChanges, isTrue);
+        expect(controller.formulas.single.rawExpression, 'x+7');
+      }
+
+      Future<void> confirmClear() async {
+        await _tapSetting(tester, 'settings-clear-data');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        expect(find.text('Confirm deletion'), findsOneWidget);
+      }
+
       await _tapSetting(tester, 'settings-restore-backup');
       await tester.pump();
       await _tryLeaveWhileBusy(tester);
@@ -447,12 +465,20 @@ void _diskOperationCases() {
       );
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
+      await confirmClear();
+      await tester.tap(find.text('Keep data'));
+      await tester.pumpAndSettle();
+      expectOriginalDraft();
+      expect(storage.deleteStarts, 0);
+      expect(
+        storage.readDisk().map((name, value) => MapEntry(name, value.encode())),
+        documents.map((name, value) => MapEntry(name, value.encode())),
+      );
+
       storage.deleteGate = Completer<void>();
-      storage.failedDelete = 'Saved';
-      await _tapSetting(tester, 'settings-clear-data');
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
+      // Control and the active Saved are deleted before this one fails.
+      storage.failedDelete = 'Saved (restored 1)';
+      await confirmClear();
       await tester.tap(find.text('Delete everything'));
       await _until(tester, () => storage.deleteStarts == 1);
       await tester.pump(const Duration(milliseconds: 350));
@@ -460,7 +486,9 @@ void _diskOperationCases() {
       storage.deleteGate!.complete();
       await _until(tester, () => _operationBarrier().evaluate().isEmpty);
       expect(find.textContaining('Could not clear app data'), findsOneWidget);
-      expect(storage.deleteStarts, 2);
+      expect(find.text('App data cleared.'), findsNothing);
+      expect(storage.deleteStarts, 3);
+      expectOriginalDraft();
       expect(
         storage.readDisk().map((name, value) => MapEntry(name, value.encode())),
         documents.map((name, value) => MapEntry(name, value.encode())),
@@ -471,6 +499,93 @@ void _diskOperationCases() {
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         1,
       );
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      storage.failedDelete = null;
+      await confirmClear();
+      await tester.tap(find.text('Delete everything'));
+      await _until(
+        tester,
+        () =>
+            _operationBarrier().evaluate().isEmpty &&
+            find.text('应用数据已清除。').evaluate().isNotEmpty,
+      );
+      expect(storage.readDisk(), isEmpty);
+      expect(editor.documentName, isNull);
+      expect(editor.hasChanges, isTrue);
+      expect(controller.formulas.single.rawExpression, 'x+7');
+
+      // Restore a document with the deleted file's exact original name.
+      final replacement = MathDrawingDocument(
+        name: 'Saved',
+        drawing: MathDrawingSnapshot(
+          formulas: [FormulaEntry(rawExpression: 'x+99')],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+        ),
+      );
+      final control = documents['Control']!;
+      picker.selection = Completer<XFile?>();
+      await _tapSetting(tester, 'settings-restore-backup');
+      picker.selection.complete(
+        XFile.fromData(
+          Uint8List.fromList(
+            VisualMathSettingsBackup.encode(
+              settings: const VisualMathAppSettings(
+                language: 'en',
+                theme: 'dark',
+                mathematicalInput: false,
+              ),
+              drawings: [replacement, control],
+            ),
+          ),
+        ),
+      );
+      await _until(tester, () => find.text('恢复备份？').evaluate().isNotEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, '恢复'));
+      await _until(
+        tester,
+        () =>
+            _operationBarrier().evaluate().isEmpty &&
+            find.text('Files').evaluate().isNotEmpty &&
+            (find.text('Backup restored.').evaluate().isNotEmpty ||
+                find.text('备份已恢复。').evaluate().isNotEmpty),
+      );
+      final restored = storage.readDisk();
+      expect(restored.keys, unorderedEquals(['Saved', 'Control']));
+      expect(restored['Saved']?.encode(), replacement.encode());
+      expect(restored['Control']?.encode(), control.encode());
+
+      Future<void> openSaved() async {
+        await tester.tap(find.text('Files'));
+        await _until(tester, () => find.text('Saved').evaluate().isNotEmpty);
+        await tester.tap(find.text('Saved'));
+        await _until(tester, () => find.text('Discard').evaluate().isNotEmpty);
+      }
+
+      await openSaved();
+      await tester.tap(find.text('Cancel'));
+      await _until(tester, () => find.text('Discard').evaluate().isEmpty);
+      expect(editor.documentName, isNull);
+      expect(editor.hasChanges, isTrue);
+      expect(controller.formulas.single.rawExpression, 'x+7');
+
+      await openSaved();
+      await tester.tap(find.text('Discard'));
+      await _until(
+        tester,
+        () =>
+            editor.documentName == 'Saved' &&
+            controller.formulas.singleOrNull?.rawExpression == 'x+99',
+      );
+      expect(editor.hasChanges, isFalse);
+      expect(storage.readDisk()['Control']?.encode(), control.encode());
     },
   );
 }
