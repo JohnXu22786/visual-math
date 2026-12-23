@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -50,6 +52,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   bool _isEnglish = false;
   bool _preferencesLoaded = false;
   bool _mathematicalMode = true;
+  Future<void> _preferenceWrites = Future<void>.value();
   late final StartupSequenceController _startup;
 
   @override
@@ -79,7 +82,9 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
   Future<void> _loadPreferences() async {
     SharedPreferences? preferences;
     try {
-      preferences = await SharedPreferences.getInstance();
+      final loaded = await SharedPreferences.getInstance();
+      await loaded.reload();
+      preferences = loaded;
     } on Object {}
     if (!mounted) return;
     setState(() {
@@ -118,36 +123,88 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
     }
   }
 
-  Future<void> _setThemeMode(ThemeMode value) async {
-    final saved = await (await SharedPreferences.getInstance()).setString(
-      _themeKey,
-      switch (value) {
-        ThemeMode.light => 'light',
-        ThemeMode.dark => 'dark',
-        ThemeMode.system => 'system',
-      },
+  Future<T> _queueAppPreference<T>(Future<T> Function() action) {
+    final pending = _preferenceWrites.then((_) => action());
+    // The caller receives the original error; only the queue tail recovers.
+    _preferenceWrites = pending.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
-    if (!saved) throw StateError('Could not save the theme preference.');
-    if (mounted) setState(() => _themeMode = value);
+    return pending;
   }
 
-  Future<void> _setLanguage(bool english) async {
-    final saved = await (await SharedPreferences.getInstance()).setString(
-      _languageKey,
-      english ? 'en' : 'zh',
-    );
-    if (!saved) throw StateError('Could not save the language preference.');
-    if (mounted) setState(() => _isEnglish = english);
-  }
+  Future<void> _saveAppPreference(
+    Future<bool> Function(SharedPreferences) save,
+    VoidCallback apply,
+    String failure,
+  ) => _queueAppPreference(() async {
+    final preferences = await SharedPreferences.getInstance();
+    try {
+      if (!await save(preferences)) throw StateError(failure);
+    } on Object {
+      // The legacy setter caches the value before the store replies.
+      // Reload instead of issuing a second write for the failed setting.
+      try {
+        await preferences.reload();
+      } on Object {
+        // The app state still reflects the last successful write.
+      }
+      rethrow;
+    }
+    if (mounted) setState(apply);
+  });
 
-  Future<void> _setMathematicalMode(bool value) async {
-    final saved = await (await SharedPreferences.getInstance()).setBool(
-      _mathModeKey,
-      value,
-    );
-    if (!saved) throw StateError('Could not save the math input preference.');
-    if (mounted) setState(() => _mathematicalMode = value);
-  }
+  // Other example routes may use the SDK's legacy math preference directly.
+  // Read the real store in the same queue without replaying cached values.
+  Future<VisualMathAppSettings> _readSavedSettings() =>
+      _queueAppPreference(() async {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.reload();
+        final theme = _readThemeMode(preferences);
+        final english = _readLanguage(preferences);
+        final math = _readMathematicalMode(preferences);
+        if (mounted &&
+            (theme != _themeMode ||
+                english != _isEnglish ||
+                math != _mathematicalMode)) {
+          setState(() {
+            _themeMode = theme;
+            _isEnglish = english;
+            _mathematicalMode = math;
+          });
+        }
+        return VisualMathAppSettings(
+          language: english ? 'en' : 'zh',
+          theme: switch (theme) {
+            ThemeMode.light => 'light',
+            ThemeMode.dark => 'dark',
+            ThemeMode.system => 'system',
+          },
+          mathematicalInput: math,
+        );
+      });
+
+  Future<void> _setThemeMode(ThemeMode value) => _saveAppPreference(
+    (preferences) => preferences.setString(_themeKey, switch (value) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    }),
+    () => _themeMode = value,
+    'Could not save the theme preference.',
+  );
+
+  Future<void> _setLanguage(bool english) => _saveAppPreference(
+    (preferences) => preferences.setString(_languageKey, english ? 'en' : 'zh'),
+    () => _isEnglish = english,
+    'Could not save the language preference.',
+  );
+
+  Future<void> _setMathematicalMode(bool value) => _saveAppPreference(
+    (preferences) => preferences.setBool(_mathModeKey, value),
+    () => _mathematicalMode = value,
+    'Could not save the math input preference.',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -182,6 +239,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
                 onThemeModeChanged: _setThemeMode,
                 onLanguageChanged: _setLanguage,
                 onMathematicalModeChanged: _setMathematicalMode,
+                readSavedSettings: _readSavedSettings,
                 warningSummary: _warningSummary(
                   _startup.state.audit,
                   _isEnglish,
@@ -286,6 +344,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    required this.readSavedSettings,
     this.releaseFetcher,
     this.warningSummary,
     this.linuxInstallGuideDetector,
@@ -298,6 +357,7 @@ class _VisualMathShell extends StatefulWidget {
   final Future<void> Function(ThemeMode) onThemeModeChanged;
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
+  final Future<VisualMathAppSettings> Function() readSavedSettings;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final String? warningSummary;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
@@ -404,6 +464,14 @@ class _VisualMathShellState extends State<_VisualMathShell> {
   void _syncRuntimeNoticeSuppression(bool suppressed) {
     if (mounted) setState(() => _runtimeNoticeSuppressed = suppressed);
     _settings.currentState?._syncNoticeSuppressed(suppressed);
+  }
+
+  void _editorMathModeChanged(bool value) {
+    unawaited(
+      widget.onMathematicalModeChanged(value).catchError((Object error) {
+        debugPrint('Visual Math input preference unavailable: $error');
+      }),
+    );
   }
 
   void _select(int index) {
@@ -588,7 +656,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
             _dataOperation == null && _files.currentState?._busy != true,
         documentStorage: widget.documentStorage,
         initialMathematicalMode: widget.mathematicalMode,
-        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        onMathematicalModeChanged: _editorMathModeChanged,
         options: MathWorkspaceOptions(
           persistence: const MathWorkspacePersistence(enabled: false),
           resizeToAvoidBottomInset: false,
@@ -632,7 +700,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         isActive: _selectedIndex == 1,
         isEnglish: widget.isEnglish,
         mathematicalMode: widget.mathematicalMode,
-        onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        onMathematicalModeChanged: _editorMathModeChanged,
       ),
       _SettingsDestination(
         key: _settings,
@@ -648,6 +716,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onThemeModeChanged: widget.onThemeModeChanged,
         onLanguageChanged: widget.onLanguageChanged,
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
+        readSavedSettings: widget.readSavedSettings,
         onNoticeSuppressionChanged: _syncRuntimeNoticeSuppression,
         releaseFetcher: widget.releaseFetcher,
         linuxInstallGuideDetector: widget.linuxInstallGuideDetector,

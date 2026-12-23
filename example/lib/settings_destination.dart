@@ -22,6 +22,7 @@ class _SettingsDestination extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    required this.readSavedSettings,
     required this.onNoticeSuppressionChanged,
     this.releaseFetcher,
     this.linuxInstallGuideDetector,
@@ -37,6 +38,7 @@ class _SettingsDestination extends StatefulWidget {
   final Future<void> Function(ThemeMode) onThemeModeChanged;
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
+  final Future<VisualMathAppSettings> Function() readSavedSettings;
   final ValueChanged<bool> onNoticeSuppressionChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
@@ -63,7 +65,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   @override
   void initState() {
     super.initState();
-    _refreshMathematicalMode();
+    _refreshSavedSettings();
     _loadPreviewUpdatePreference();
     if (_isLinuxHost) {
       _linuxRuntime = LinuxWebKitRuntime.instance
@@ -105,7 +107,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   @override
   void didUpdateWidget(_SettingsDestination oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isActive && widget.isActive) _refreshMathematicalMode();
+    if (!oldWidget.isActive && widget.isActive) _refreshSavedSettings();
+  }
+
+  Future<void> _refreshSavedSettings() async {
+    try {
+      await widget.readSavedSettings();
+    } on Object {
+      // A backend read failure must not replace the last accepted settings.
+    }
   }
 
   @override
@@ -141,6 +151,21 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       }
       _installGuide = guide;
     });
+  }
+
+  Future<void> _savePreference(Future<void> Function() save) async {
+    try {
+      await save();
+    } on Object {
+      // Earlier queued writes may have changed the app locale.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !widget.isActive) return;
+      _showMessage(
+        widget.isEnglish
+            ? 'Could not save this setting. Please try again.'
+            : '无法保存此设置，请重试。',
+      );
+    }
   }
 
   Future<void> _setLinuxPreference(LinuxWebKitPreference preference) async {
@@ -581,16 +606,6 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     ),
   );
 
-  Future<void> _refreshMathematicalMode() async {
-    final preferences = await SharedPreferences.getInstance();
-    final value =
-        preferences.getBool(visualMathInputPreference) ??
-        widget.mathematicalMode;
-    if (mounted && value != widget.mathematicalMode) {
-      widget.onMathematicalModeChanged(value);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final isEnglish = widget.isEnglish;
@@ -617,8 +632,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ButtonSegment(value: true, label: Text('English')),
                   ],
                   selected: {isEnglish},
-                  onSelectionChanged: (selection) =>
-                      widget.onLanguageChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onLanguageChanged(selection.first),
+                  ),
                 ),
               ),
               const Divider(height: 1),
@@ -646,8 +662,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.themeMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onThemeModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onThemeModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
@@ -679,8 +696,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.mathematicalMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onMathematicalModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onMathematicalModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
@@ -1145,19 +1163,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         }
         drawings.add(drawing);
       }
-      final preferences = await SharedPreferences.getInstance();
       final bytes = VisualMathSettingsBackup.encode(
-        settings: VisualMathAppSettings(
-          language: widget.isEnglish ? 'en' : 'zh',
-          theme: switch (widget.themeMode) {
-            ThemeMode.light => 'light',
-            ThemeMode.dark => 'dark',
-            ThemeMode.system => 'system',
-          },
-          mathematicalInput:
-              preferences.getBool(visualMathInputPreference) ??
-              widget.mathematicalMode,
-        ),
+        settings: await _currentSettings(),
         drawings: drawings,
       );
       final file = XFile.fromData(
@@ -1354,20 +1361,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     }
   }
 
-  Future<VisualMathAppSettings> _currentSettings() async {
-    final preferences = await SharedPreferences.getInstance();
-    return VisualMathAppSettings(
-      language: widget.isEnglish ? 'en' : 'zh',
-      theme: switch (widget.themeMode) {
-        ThemeMode.light => 'light',
-        ThemeMode.dark => 'dark',
-        ThemeMode.system => 'system',
-      },
-      mathematicalInput:
-          preferences.getBool(visualMathInputPreference) ??
-          widget.mathematicalMode,
-    );
-  }
+  Future<VisualMathAppSettings> _currentSettings() =>
+      widget.readSavedSettings();
 
   Future<void> _applySettings(VisualMathAppSettings settings) async {
     await widget.onLanguageChanged(settings.language == 'en');
