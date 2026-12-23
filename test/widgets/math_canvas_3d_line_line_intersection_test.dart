@@ -71,6 +71,13 @@ void main() {
       final points = await intersect(0);
       expect(points, hasLength(1));
       expect(points.single.point.distanceTo(Point3D.origin), lessThan(1e-15));
+      const reversed = Object3D.line(
+        Point3D(48, 0, 0),
+        Point3D(-1, 0, 0),
+        lineKind: Line3DKind.line,
+      );
+      final reversedPoints = await intersect(0, line: reversed);
+      expect(reversedPoints.single.point, Point3D.origin);
       expect(await intersect(1e-16), isEmpty);
       expect(await intersect(1, line: tilted, tapZ: 2), isEmpty);
       // The endpoint cross product rounds to zero even though z = x - 1.
@@ -81,6 +88,30 @@ void main() {
         lineKind: Line3DKind.line,
       );
       expect(await intersect(0, line: offset, tapZ: 1), isEmpty);
+
+      const parallel = Object3D.line(
+        Point3D(2, -1, 0),
+        Point3D(2, 1, 0),
+        lineKind: Line3DKind.line,
+      );
+      expect(await intersect(0, line: parallel), isEmpty);
+
+      for (final kind in [Line3DKind.segment, Line3DKind.ray]) {
+        final outside = Object3D.line(
+          const Point3D(2, 0, 0),
+          const Point3D(3, 0, 0),
+          lineKind: kind,
+        );
+        expect(await intersect(0, line: outside), isEmpty, reason: '$kind');
+
+        final includesOrigin = Object3D.line(
+          const Point3D(-1, 0, 0),
+          const Point3D(3, 0, 0),
+          lineKind: kind,
+        );
+        final inside = await intersect(0, line: includesOrigin);
+        expect(inside.single.point, Point3D.origin, reason: '$kind');
+      }
     },
   );
 }
