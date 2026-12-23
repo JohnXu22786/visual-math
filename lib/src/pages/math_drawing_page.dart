@@ -3966,6 +3966,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       itemCount:
           (widget.options.showFormulaEditor ? _formulas.length : 0) +
           (showParameters ? 1 : 0),
+      findChildIndexCallback: (key) {
+        if (!widget.options.showFormulaEditor) return null;
+        final index = _formulas.indexWhere((formula) => formula.rowKey == key);
+        return index < 0 ? null : index;
+      },
       itemBuilder: (_, index) =>
           widget.options.showFormulaEditor && index < _formulas.length
           ? _buildFormulaRow(cs, index)
@@ -4024,22 +4029,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          // ---- Left spacing before color indicator ----
-          const SizedBox(width: 4),
-
-          // ---- Color indicator (tappable) ----
-          Semantics(
-            button: true,
-            label: widget.options.presentation.labels.withIndex(
-              widget.options.presentation.labels.formulaColorLabel,
-              index + 1,
-            ),
-            value: f.visible
-                ? null
-                : widget.options.presentation.labels.resolve('公式已隐藏'),
-            child: GestureDetector(
-              onTap: () => _showColorPicker(index),
-              child: Container(
+          SizedBox.square(
+            dimension: MathUiTokens.swatchTapTarget,
+            child: IconButton(
+              tooltip: widget.options.presentation.labels.withIndex(
+                widget.options.presentation.labels.formulaColorLabel,
+                index + 1,
+              ),
+              onPressed: () => _showColorPicker(index),
+              iconSize: 22,
+              icon: Container(
                 width: 22,
                 height: 22,
                 decoration: BoxDecoration(
@@ -4051,19 +4050,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 ),
                 child: f.visible
                     ? null
-                    : Center(
-                        child: Icon(
-                          Icons.visibility_off,
-                          size: 16,
-                          color: f.color.computeLuminance() > 0.18
-                              ? Colors.black
-                              : Colors.white,
+                    : Semantics(
+                        value: widget.options.presentation.labels.resolve(
+                          '公式已隐藏',
+                        ),
+                        child: ExcludeSemantics(
+                          child: Center(
+                            child: Icon(
+                              Icons.visibility_off,
+                              size: 16,
+                              color: f.color.computeLuminance() > 0.18
+                                  ? Colors.black
+                                  : Colors.white,
+                            ),
+                          ),
                         ),
                       ),
               ),
             ),
           ),
-          const SizedBox(width: 12),
 
           // A retained editor per row keeps its structural cursor and undo.
           Expanded(
