@@ -454,12 +454,14 @@ class MathLocalAnalysis {
     // curvature sign change. This deliberately favors false negatives over
     // claiming a stationary inflection from a noisy/discontinuous sample.
     for (var i = 2; i < samples - 2; i++) {
-      final x = xMin + i * step;
-      final before = value(x - step);
-      final at = value(x);
-      final after = value(x + step);
-      final before2 = value(x - 2 * step);
-      final after2 = value(x + 2 * step);
+      // Reuse the grid values so rounding cannot turn an undefined sample
+      // into a large finite value by evaluating an almost identical x.
+      final x = xs[i];
+      final before = ys[i - 1];
+      final at = ys[i];
+      final after = ys[i + 1];
+      final before2 = ys[i - 2];
+      final after2 = ys[i + 2];
       if (before == null ||
           at == null ||
           after == null ||
