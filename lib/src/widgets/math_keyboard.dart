@@ -1081,6 +1081,9 @@ typedef NumericMathInsert = void Function(String text, {int? cursorFromEnd});
 /// square-root and absolute-value templates.
 class MathNumericKeyboard extends StatelessWidget {
   final String activeLabel;
+
+  /// When supplied, keeps the active expression editable above the keys.
+  final TextEditingController? controller;
   final String Function(String sourceText)? labelResolver;
   final NumericMathInsert onInsert;
   final VoidCallback onBackspace;
@@ -1090,6 +1093,7 @@ class MathNumericKeyboard extends StatelessWidget {
   const MathNumericKeyboard({
     super.key,
     required this.activeLabel,
+    this.controller,
     this.labelResolver,
     required this.onInsert,
     required this.onBackspace,
@@ -1136,31 +1140,46 @@ class MathNumericKeyboard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     String label(String source) => labelResolver?.call(source) ?? source;
+    final title = '$activeLabel · ${label('数学键盘（仅数值）')}';
     return Material(
       color: colors.surfaceContainer,
       child: SafeArea(
         top: false,
-        child: SingleChildScrollView(
+        child: TextFieldTapRegion(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(
-                  height: 44,
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     children: [
-                      const SizedBox(width: 8),
+                      if (controller == null) const SizedBox(width: 8),
                       Expanded(
-                        child: Text(
-                          '$activeLabel · ${label('数学键盘（仅数值）')}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
+                        child: controller != null
+                            ? TextField(
+                                controller: controller,
+                                autofocus: true,
+                                selectAllOnFocus: false,
+                                keyboardType: TextInputType.none,
+                                decoration: InputDecoration(
+                                  filled: true,
+                                  fillColor: colors.surface,
+                                  labelText: title,
+                                  isDense: true,
+                                  border: const OutlineInputBorder(),
+                                ),
+                              )
+                            : Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
                       ),
                       IconButton(
                         onPressed: onDismiss,
@@ -1170,45 +1189,60 @@ class MathNumericKeyboard extends StatelessWidget {
                     ],
                   ),
                 ),
-                for (final row in _rows)
-                  Row(
-                    children: [
-                      for (final key in row)
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: SizedBox(
-                              height: 44,
-                              child: Tooltip(
-                                message: label(key.description ?? key.label),
-                                child: FilledButton.tonal(
-                                  style: FilledButton.styleFrom(
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final row in _rows)
+                          Row(
+                            children: [
+                              for (final key in row)
+                                Expanded(
+                                  child: Padding(
                                     padding: const EdgeInsets.all(2),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(
-                                        MathUiTokens.cornerRadius,
+                                    child: SizedBox(
+                                      height: 44,
+                                      child: Tooltip(
+                                        message: label(
+                                          key.description ?? key.label,
+                                        ),
+                                        child: FilledButton.tonal(
+                                          style: FilledButton.styleFrom(
+                                            padding: const EdgeInsets.all(2),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    MathUiTokens.cornerRadius,
+                                                  ),
+                                            ),
+                                          ),
+                                          onPressed: () => _press(key),
+                                          child:
+                                              key.action ==
+                                                  _NumericMathAction.backspace
+                                              ? const Icon(
+                                                  Icons.backspace_outlined,
+                                                  size: 20,
+                                                )
+                                              : Text(
+                                                  key.label,
+                                                  maxLines: 1,
+                                                  style: const TextStyle(
+                                                    fontSize: 18,
+                                                  ),
+                                                ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                  onPressed: () => _press(key),
-                                  child:
-                                      key.action == _NumericMathAction.backspace
-                                      ? const Icon(
-                                          Icons.backspace_outlined,
-                                          size: 20,
-                                        )
-                                      : Text(
-                                          key.label,
-                                          maxLines: 1,
-                                          style: const TextStyle(fontSize: 18),
-                                        ),
                                 ),
-                              ),
-                            ),
+                            ],
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
+                ),
               ],
             ),
           ),
