@@ -561,7 +561,12 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 icon: const Icon(Icons.select_all),
               ),
             ] else ...[
-              if (widget.showBackButton) const BackButton(),
+              if (widget.showBackButton)
+                IconButton(
+                  onPressed: _busy ? null : () => Navigator.maybePop(context),
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  icon: const BackButtonIcon(),
+                ),
               Expanded(
                 child: Text(
                   _text('文件', 'Files'),

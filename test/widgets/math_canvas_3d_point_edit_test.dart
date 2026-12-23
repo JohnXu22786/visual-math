@@ -1028,16 +1028,46 @@ void main() {
     expect(state.documentPointAttachments, isEmpty);
   });
 
+  testWidgets('a constructed midpoint moves only with its sources', (
+    tester,
+  ) async {
+    final state = await setup(tester);
+    const a = Point3D(-2, 0, 0);
+    const b = Point3D(2, 0, 0);
+    state.setObjects([const Object3D.point(a), const Object3D.point(b)]);
+    state.setTool(ConstructionTool.midpoint);
+    await tester.pump();
+    for (final point in [a, b]) {
+      await tester.tapAt(screen(state, point));
+      await tester.pump();
+    }
+    final midpoint = state.objects[2].point;
+    expect(midpoint, a.midpoint(b));
+
+    state.setTool(ConstructionTool.move);
+    await tester.pump();
+    await tester.dragFrom(screen(state, midpoint), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[2].point, midpoint);
+
+    await tester.dragFrom(screen(state, a), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[0].point, isNot(a));
+    expect(state.objects[2].point, state.objects[0].point.midpoint(b));
+  });
+
   testWidgets('cyclic construction relationships terminate on drag', (
     tester,
   ) async {
     final state = await setup(tester);
     const a = Point3D(-2, 0, 0);
     const b = Point3D(2, 0, 0);
+    const downstream = Point3D(1, 0, 0);
     state.setObjects([
       Object3D.point(a).copyWith(documentId: 'a'),
       Object3D.point(b).copyWith(documentId: 'b'),
       Object3D.point(Point3D.origin).copyWith(documentId: 'm'),
+      Object3D.point(downstream).copyWith(documentId: 'n'),
     ]);
     ConstructionDependency midpoint(
       String id,
@@ -1055,11 +1085,16 @@ void main() {
       pointAttachments: const [],
       constructionDependencies: [
         midpoint('m', [a, b], ['a', 'b']),
+        midpoint('n', [Point3D.origin, b], ['m', 'b']),
         midpoint('a', [Point3D.origin, b], ['m', 'b']),
       ],
     );
     state.setTool(ConstructionTool.move);
     await tester.pump();
+    await tester.dragFrom(screen(state, downstream), const Offset(-45, 24));
+    await tester.pump();
+    expect(state.objects[3].point, downstream);
+
     await tester.dragFrom(screen(state, a), const Offset(-45, 24));
     await tester.pump();
     expect(state.objects[0].point.distanceTo(a), greaterThan(0.1));

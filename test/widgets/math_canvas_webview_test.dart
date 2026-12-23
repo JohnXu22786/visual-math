@@ -3,11 +3,171 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final language in ['en', 'zh']) {
+    testWidgets(
+      'canvas retries load and engine failures without an error callback ($language)',
+      (tester) async {
+        final previous = InAppWebViewPlatform.instance;
+        final platform = _CanvasPlatform();
+        InAppWebViewPlatform.instance = platform;
+        addTearDown(
+          () => InAppWebViewPlatform.instance = previous ?? _CanvasPlatform(),
+        );
+        final key = GlobalKey<MathCanvasWebViewState>();
+        var ready = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            supportedLocales: const [Locale('en'), Locale('zh')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            locale: Locale(language),
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 220,
+                height: 140,
+                child: MathCanvasWebView(key: key, onReady: () => ready++),
+              ),
+            ),
+          ),
+        );
+
+        InAppWebViewController start(_CanvasView view) {
+          final controller = view
+              .controllerFromPlatform<InAppWebViewController>(view.controller);
+          view.params.onWebViewCreated!(controller);
+          return controller;
+        }
+
+        final first = platform.view!;
+        final controller = start(first);
+        await key.currentState!.resetView();
+        await key.currentState!.setViewport(-2, -1, 2, 1);
+        first.params.onReceivedError!(
+          controller,
+          WebResourceRequest(url: WebUri('about:blank'), isForMainFrame: true),
+          WebResourceError(
+            description: 'offline',
+            type: WebResourceErrorType.UNKNOWN,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.text(language == 'en' ? 'Couldn’t load the canvas.' : '画布加载失败'),
+          findsOneWidget,
+        );
+        expect(find.text('offline'), findsOneWidget);
+        await tester.tap(find.text(language == 'en' ? 'Retry' : '重试'));
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        final second = platform.view!;
+        final next = start(second);
+        start(first); // A delayed creation must not reclaim the fresh host.
+        first.params.onLoadStop!(controller, null);
+        second.params.onLoadStop!(next, null);
+        await tester.pump();
+        expect(
+          find.text(
+            language == 'en'
+                ? 'Couldn’t start the graphing engine.'
+                : '绘图引擎初始化失败',
+          ),
+          findsOneWidget,
+        );
+        expect(first.controller.sources, isEmpty);
+        expect(ready, 0);
+
+        platform.initialized = true;
+        await tester.tap(find.text(language == 'en' ? 'Retry' : '重试'));
+        await tester.pump();
+        final third = platform.view!;
+        third.params.onLoadStop!(start(third), null);
+        await tester.pump();
+        expect(ready, 1);
+        expect(
+          third.controller.sources.where(
+            (source) =>
+                source.startsWith('window.resetView(') ||
+                source.startsWith('window.setViewport('),
+          ),
+          ['window.resetView();', 'window.setViewport(-2.0, -1.0, 2.0, 1.0);'],
+        );
+        expect(find.text(language == 'en' ? 'Retry' : '重试'), findsNothing);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      },
+    );
+  }
+
+  testWidgets('loaded canvas receives locale changes without replacement', (
+    tester,
+  ) async {
+    final previous = InAppWebViewPlatform.instance;
+    final platform = _CanvasPlatform(mountSurface: true)..initialized = true;
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () => InAppWebViewPlatform.instance = previous ?? _CanvasPlatform(),
+    );
+    var ready = 0;
+    Widget app(String language) => MaterialApp(
+      locale: Locale(language),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: MathCanvasWebView(onReady: () => ready++),
+    );
+    final surface = find.byType(_CanvasSurface);
+    await tester.pumpWidget(app('en'));
+    expect(find.text('Loading graph engine…'), findsOneWidget);
+    final element = tester.element(surface);
+    final host = tester.state<_CanvasSurfaceState>(surface);
+    final controller = host.controller;
+    final html = controller.html;
+    expect(html, contains('Expression syntax error: '));
+    host.completeLoad();
+    await tester.pump();
+
+    await tester.pumpWidget(app('zh'));
+    expect(tester.element(surface), same(element));
+    expect(tester.state<_CanvasSurfaceState>(surface), same(host));
+    await tester.pumpWidget(app('en'));
+    expect(tester.element(surface), same(element));
+    expect(tester.state<_CanvasSurfaceState>(surface), same(host));
+    expect(host.controller, same(controller));
+    expect(platform.surfaceMounts, 1);
+    expect(platform.surfaceDisposals, 0);
+    expect(controller.loads, 1);
+    expect(controller.html, html);
+    expect(ready, 1);
+    expect(controller.sources, [
+      'window.mathCanvasInitialized === true',
+      allOf(startsWith('window.setErrorLabels('), contains('表达式语法错误: ')),
+      allOf(
+        startsWith('window.setErrorLabels('),
+        contains('Expression syntax error: '),
+      ),
+    ]);
+
+    // A genuine removal and remount must be observable by this fixture.
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(surface, findsNothing);
+    expect(host.mounted, isFalse);
+    expect(platform.surfaceDisposals, 1);
+    await tester.pumpWidget(app('en'));
+    final replacement = tester.state<_CanvasSurfaceState>(surface);
+    expect(replacement, isNot(same(host)));
+    expect(replacement.controller, isNot(same(controller)));
+    expect(replacement.controller.loads, 1);
+    expect(platform.surfaceMounts, 2);
+    expect(platform.surfaceDisposals, 1);
+    replacement.completeLoad();
+    await tester.pump();
+    expect(ready, 2);
+  });
 
   testWidgets('failed graph initialization reports an error instead of ready', (
     tester,
@@ -36,7 +196,7 @@ void main() {
     );
     await tester.pump();
     expect(ready, 0);
-    expect(errors, hasLength(1));
+    expect(errors, ['Graph engine initialization failed']);
 
     await tester.pumpWidget(const SizedBox.shrink());
     platform.initialized = true;
@@ -137,6 +297,7 @@ void main() {
     final currentController = currentView
         .controllerFromPlatform<InAppWebViewController>(currentView.controller);
     currentView.params.onWebViewCreated!(currentController);
+    oldView.params.onWebViewCreated!(oldController);
 
     oldConsoleCallback(
       oldController,
@@ -510,21 +671,29 @@ void main() {
 }
 
 class _CanvasPlatform extends InAppWebViewPlatform {
+  _CanvasPlatform({this.mountSurface = false});
+
+  final bool mountSurface;
+  int surfaceMounts = 0;
+  int surfaceDisposals = 0;
   _CanvasView? view;
   bool initialized = false;
   @override
   PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
     PlatformInAppWebViewWidgetCreationParams params,
-  ) => view = _CanvasView(params, initialized);
+  ) => view = _CanvasView(params, this);
 }
 
 class _CanvasView extends PlatformInAppWebViewWidget {
-  final _CanvasController controller;
-  _CanvasView(super.params, bool initialized)
-    : controller = _CanvasController(initialized),
+  final _CanvasPlatform owner;
+  final bool _initialized;
+  late final _CanvasController controller = _CanvasController(_initialized);
+  _CanvasView(super.params, this.owner)
+    : _initialized = owner.initialized,
       super.implementation();
   @override
-  Widget build(BuildContext context) => const SizedBox();
+  Widget build(BuildContext context) =>
+      owner.mountSurface ? _CanvasSurface(this) : const SizedBox();
   @override
   T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
       params.controllerFromPlatform!(controller) as T;
@@ -532,8 +701,52 @@ class _CanvasView extends PlatformInAppWebViewWidget {
   void dispose() {}
 }
 
+// Unlike creation-parameter wrappers, this is the mounted platform surface.
+class _CanvasSurface extends StatefulWidget {
+  const _CanvasSurface(this.view);
+
+  final _CanvasView view;
+
+  @override
+  State<_CanvasSurface> createState() => _CanvasSurfaceState();
+}
+
+class _CanvasSurfaceState extends State<_CanvasSurface> {
+  late final _CanvasController controller;
+  late final _CanvasPlatform _platform;
+
+  InAppWebViewController get _wrappedController =>
+      widget.view.controllerFromPlatform<InAppWebViewController>(controller);
+
+  @override
+  void initState() {
+    super.initState();
+    _platform = widget.view.owner;
+    controller = _CanvasController(_platform.initialized);
+    _platform.surfaceMounts++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.view.params.onWebViewCreated!(_wrappedController);
+    });
+  }
+
+  void completeLoad() =>
+      widget.view.params.onLoadStop!(_wrappedController, null);
+
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+
+  @override
+  void dispose() {
+    _platform.surfaceDisposals++;
+    controller.dispose();
+    super.dispose();
+  }
+}
+
 class _CanvasController extends PlatformInAppWebViewController {
   final bool initialized;
+  late String html;
+  int loads = 0;
   final sources = <String>[];
   Completer<void>? gate;
   _CanvasController(this.initialized)
@@ -565,7 +778,11 @@ class _CanvasController extends PlatformInAppWebViewController {
     WebUri? historyUrl,
     Uri? iosAllowingReadAccessTo,
     WebUri? allowingReadAccessTo,
-  }) async {}
+  }) async {
+    loads++;
+    html = data;
+  }
+
   @override
   void dispose({bool isKeepAlive = false}) {}
 }

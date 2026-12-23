@@ -24,6 +24,8 @@ dependencies:
   web: ^1.1.1
 
 dev_dependencies:
+  flutter_localizations:
+    sdk: flutter
   flutter_test:
     sdk: flutter
   path_provider_linux: ^2.2.2
