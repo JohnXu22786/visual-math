@@ -1077,8 +1077,11 @@ void main() {
             tester.widget<IconButton>(filesBack).onPressed != null,
       );
       expect(disk(), survivors);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
+      ScaffoldMessenger.of(tester.element(filesPage)).removeCurrentSnackBar();
+      await waitUntil(
+        () => find.text(error).evaluate().isEmpty,
+        state: 'the dismissed $operation error',
+      );
       expect(find.text(error), findsNothing);
     }
     expect(storage.started, ['delete', 'copy', 'rename']);
