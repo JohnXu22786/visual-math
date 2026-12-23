@@ -1484,8 +1484,6 @@ void main() {
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
 
-      final handle = tester.ensureSemantics();
-      addTearDown(handle.dispose);
       await tester.pump();
       final color = _rowColorButton('公式颜色 1');
       expect(_hiddenEye(color), findsNothing);
@@ -1812,8 +1810,6 @@ void main() {
   testWidgets('numbered color targets follow a retained row after deletion', (
     tester,
   ) async {
-    final handle = tester.ensureSemantics();
-    addTearDown(handle.dispose);
     const translated = {
       '公式颜色 {index}': 'Formula color {index}',
       '选择颜色': 'Select color',
@@ -1970,8 +1966,6 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(_buildTestApp(initialExpression: 'x'));
     await tester.pumpAndSettle();
-    final handle = tester.ensureSemantics();
-    addTearDown(handle.dispose);
     final button = _rowColorButton('公式颜色 1');
     await _chooseFormulaAction(tester, 0, '隐藏公式');
 
