@@ -33,10 +33,8 @@ Finder _rowColorButton(String label) => find.byWidgetPredicate(
   (widget) => widget is IconButton && widget.tooltip == label,
 );
 
-Finder _hiddenEye(Finder button) => find.descendant(
-  of: button,
-  matching: find.byIcon(Icons.visibility_off),
-);
+Finder _hiddenEye(Finder button) =>
+    find.descendant(of: button, matching: find.byIcon(Icons.visibility_off));
 
 void _expectColorSemantics(
   WidgetTester tester,

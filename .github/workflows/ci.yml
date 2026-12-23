@@ -33,46 +33,6 @@ jobs:
       - name: Resolve SDK consumer dependencies
         working-directory: examples/sdk_consumer
         run: flutter pub get
-      - name: Capture exact one-file formatter diagnostic
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 473
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^1)" = 'c5a8afd1e69609ed5546dd12eb0c99a2330c5036'
-          test "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA"
-          parent="$(git rev-parse HEAD^2^)"
-          test "$(git rev-parse "$parent^")" = 'e757a229e6570ff2b528d6c734b8d8e17da82606'
-          test "$(git rev-parse "$parent^{tree}")" = 'af001c4af94f611ed2313aa0a16d423f5d54d9d8'
-          test "$(git diff --name-only "$parent" HEAD)" = '.github/workflows/ci.yml'
-          path='test/pages/content/math_drawing_page_test.dart'
-          old='6f0c78ecec5ff25b37c422b7fe66de32f98beb85'
-          test "$(git hash-object "$path")" = "$old"
-          trap 'git show "HEAD:$path" > "$path"' EXIT
-          dart='/opt/hostedtoolcache/flutter/stable-3.47.8-x64/flutter/bin/dart'
-          version="$("$dart" --version 2>&1)"
-          echo "$version"
-          case "$version" in
-            'Dart SDK version: 3.13.7 '*) ;;
-            *) exit 1 ;;
-          esac
-          "$dart" format "$path"
-          "$dart" format --output=none --set-exit-if-changed "$path"
-          echo "Formatter postimage: $(git hash-object "$path")"
-          git diff --no-ext-diff --no-textconv HEAD -- "$path" > "$RUNNER_TEMP/formatter-only.patch"
-          size="$(wc -c < "$RUNNER_TEMP/formatter-only.patch")"
-          test "$size" -gt 0
-          test "$size" -le 65536
-          sha256sum "$RUNNER_TEMP/formatter-only.patch"
-          echo 'FORMAT_PATCH_BEGIN'
-          base64 -w0 "$RUNNER_TEMP/formatter-only.patch"
-          echo
-          echo 'FORMAT_PATCH_END'
-          git show "HEAD:$path" > "$path"
-          test "$(git hash-object "$path")" = "$old"
-          trap - EXIT
       - name: Check changed Dart formatting
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
