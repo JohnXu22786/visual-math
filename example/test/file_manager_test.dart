@@ -941,14 +941,28 @@ void main() {
       }
     });
 
-    Future<void> waitUntil(bool Function() ready) async {
+    Future<void> waitUntil(
+      bool Function() ready, {
+      String state = 'its expected state',
+    }) async {
       for (var i = 0; i < 250 && !ready(); i++) {
         await tester.pump(const Duration(milliseconds: 25));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 4)),
         );
       }
-      expect(ready(), isTrue, reason: 'Files did not reach its expected state');
+      if (ready()) return;
+      final listError = find
+          .text('Could not load drawings. Please try again.')
+          .evaluate()
+          .isNotEmpty;
+      final loading = find
+          .byType(CircularProgressIndicator)
+          .evaluate()
+          .isNotEmpty;
+      fail(
+        'Files did not reach $state (loading: $loading, list error: $listError)',
+      );
     }
 
     Map<String, String> disk() {
@@ -964,23 +978,59 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ExampleMenu(documentStorage: storage, isEnglish: true)),
     );
+    final filesPage = find.byType(FilesPage);
+    final filesBack = find.descendant(
+      of: filesPage,
+      matching: find.ancestor(
+        of: find.byType(BackButtonIcon),
+        matching: find.byType(IconButton),
+      ),
+    );
+    Finder fileRow(String name) => find.descendant(
+      of: filesPage,
+      matching: find.widgetWithText(ListTile, name),
+    );
+    Finder fileActionsFor(String name) => find.descendant(
+      of: fileRow(name),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is PopupMenuButton<dynamic> &&
+            widget.tooltip == 'File actions',
+      ),
+    );
+    bool filesReady() {
+      final pages = filesPage.evaluate().toList();
+      return pages.length == 1 &&
+          pages.single.mounted &&
+          ModalRoute.of(pages.single)?.isCurrent == true &&
+          filesBack.hitTestable().evaluate().length == 1 &&
+          tester.widget<IconButton>(filesBack).onPressed != null;
+    }
+
+    bool fileActionReady(String name) {
+      final action = fileActionsFor(name).hitTestable();
+      return action.evaluate().length == 1 &&
+          tester.widget<PopupMenuButton<dynamic>>(action).enabled;
+    }
+
     await tester.tap(find.text('Files'));
-    await waitUntil(() => find.text('Delete me').evaluate().isNotEmpty);
-    await tester.pump(const Duration(milliseconds: 350));
-    final filesBack = find.ancestor(
-      of: find.byType(BackButtonIcon),
-      matching: find.byType(IconButton),
+    await waitUntil(
+      () => filesReady() && fileActionReady('Delete me'),
+      state: 'the active Files page with Delete me ready',
     );
     expect(filesBack, findsOneWidget);
     expect(find.byTooltip('Back'), findsOneWidget);
 
     Future<void> openAction(String name, String action) async {
-      final row = find.widgetWithText(ListTile, name);
-      await tester.tap(
-        find.descendant(of: row, matching: find.byTooltip('File actions')),
+      await waitUntil(
+        () => filesReady() && fileActionReady(name),
+        state: 'the active Files page with actions ready for $name',
       );
+      await tester.tap(fileActionsFor(name).hitTestable());
       await tester.pumpAndSettle();
-      await tester.tap(find.text(action));
+      final item = find.text(action).hitTestable();
+      expect(item, findsOneWidget);
+      await tester.tap(item);
       await tester.pumpAndSettle();
     }
 
@@ -1002,8 +1052,11 @@ void main() {
     storage.gates['delete']!.complete();
     await waitUntil(
       () =>
-          find.text('Delete me').evaluate().isEmpty &&
-          tester.widget<IconButton>(filesBack).onPressed != null,
+          filesReady() &&
+          fileRow('Delete me').evaluate().isEmpty &&
+          fileActionReady('Alpha') &&
+          fileActionReady('Control'),
+      state: 'refreshed survivors with Alpha and Control actions ready',
     );
     final survivors = {'Alpha': alpha.encode(), 'Control': control.encode()};
     expect(disk(), survivors);
