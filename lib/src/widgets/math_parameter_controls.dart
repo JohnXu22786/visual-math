@@ -335,6 +335,7 @@ class _ParameterDialogState extends State<_ParameterDialog> {
       useSafeArea: true,
       builder: (sheetContext) => MathNumericKeyboard(
         activeLabel: _label(_labels[key]!),
+        controller: _controllers[key],
         labelResolver: widget.labelResolver,
         onDismiss: () => Navigator.of(sheetContext).pop(),
         onInsert: (text, {cursorFromEnd}) =>

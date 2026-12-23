@@ -723,7 +723,8 @@ class SurfaceMesh {
   ///
   /// Samples [f] on a [gridX] × [gridY] grid spanning
   /// [xMin]..[xMax] × [yMin]..[yMax].
-  /// Returns a triangulated mesh with vertex normals.
+  /// Returns a triangulated mesh with vertex normals. Additional edge samples
+  /// screen for undefined values and likely poles between grid points.
   /// Bounds must be finite and increasing, with finite spans.
   static SurfaceMesh fromFunction({
     required double xMin,
@@ -758,21 +759,13 @@ class SurfaceMesh {
     double xAt(int ix) => ix == gridX ? xMax : xMin + ix * stepX;
     double yAt(int iy) => iy == gridY ? yMax : yMin + iy * stepY;
 
-    // Evaluate f at each grid point
-    final zValues = <List<double?>>[];
-    for (int ix = 0; ix < cols; ix++) {
-      final row = <double?>[];
-      for (int iy = 0; iy < rows; iy++) {
-        final x = xAt(ix);
-        final y = yAt(iy);
-        try {
-          final z = f(x, y);
-          row.add(z.isFinite ? z : null);
-        } catch (_) {
-          row.add(null);
-        }
+    double? sample(double x, double y) {
+      try {
+        final z = f(x, y);
+        return z.isFinite ? z : null;
+      } catch (_) {
+        return null;
       }
-      zValues.add(row);
     }
 
     // Keep a grid-to-vertex map so invalid samples can be omitted while
@@ -783,10 +776,10 @@ class SurfaceMesh {
     );
     for (int iy = 0; iy < rows; iy++) {
       for (int ix = 0; ix < cols; ix++) {
-        final z = zValues[ix][iy];
-        if (z == null) continue;
         final x = xAt(ix);
         final y = yAt(iy);
+        final z = sample(x, y);
+        if (z == null) continue;
         gridVertexIndices[ix][iy] = vertices.length;
         vertices.add(Point3D(x, y, z));
       }
@@ -794,7 +787,46 @@ class SurfaceMesh {
 
     int? vertexAt(int x, int y) => gridVertexIndices[x][y];
 
-    // Build triangle indices only when every referenced sample is finite.
+    // Follow the steeper half while the height jump grows. A steep plane
+    // halves its jump at each subdivision, whereas a reciprocal pole keeps
+    // amplifying it. Require repeated growth to allow smooth folds.
+    bool crossesPole(Point3D a, Point3D b) {
+      var jump = (a.z - b.z).abs();
+      var grew = false;
+      while (true) {
+        final mid = a.midpoint(b);
+        // Give narrow peaks every representable midpoint to resolve.
+        if ((mid.x == a.x && mid.y == a.y) || (mid.x == b.x && mid.y == b.y)) {
+          return grew;
+        }
+        final z = sample(mid.x, mid.y);
+        if (z == null) return true;
+        final left = (z - a.z).abs();
+        final right = (z - b.z).abs();
+        final larger = dart_math.max(left, right);
+        if (larger <= jump) return false;
+        grew = true;
+        jump = larger;
+        final point = Point3D(mid.x, mid.y, z);
+        if (left > right) {
+          b = point;
+        } else {
+          a = point;
+        }
+      }
+    }
+
+    final blocked = <(int, int), bool>{};
+    bool connected(int a, int b) => !(blocked[a < b ? (a, b) : (b, a)] ??=
+        crossesPole(vertices[a], vertices[b]));
+
+    void addTriangle(int? a, int? b, int? c) {
+      if (a == null || b == null || c == null) return;
+      if (connected(a, b) && connected(a, c) && connected(b, c)) {
+        indices.addAll([a, b, c]);
+      }
+    }
+
     for (int iy = 0; iy < gridY; iy++) {
       for (int ix = 0; ix < gridX; ix++) {
         final i0 = vertexAt(ix, iy);
@@ -802,12 +834,8 @@ class SurfaceMesh {
         final i2 = vertexAt(ix + 1, iy);
         final i3 = vertexAt(ix + 1, iy + 1);
 
-        if (i0 != null && i1 != null && i2 != null) {
-          indices.addAll([i0, i2, i1]);
-        }
-        if (i1 != null && i2 != null && i3 != null) {
-          indices.addAll([i2, i3, i1]);
-        }
+        addTriangle(i0, i2, i1);
+        addTriangle(i2, i3, i1);
       }
     }
 

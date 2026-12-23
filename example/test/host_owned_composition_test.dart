@@ -23,16 +23,43 @@ void main() {
     expect(find.byType(MathCanvas), findsOneWidget);
     expect(find.byType(MathKeyboard), findsOneWidget);
     expect(find.text('a = 1'), findsOneWidget);
+    final field = find.byType(MathFormulaField);
+    final source = find.descendant(of: field, matching: find.byType(TextField));
+    final canvas = find.byType(MathCanvas);
+    final expand = find.byTooltip('展开数学键盘');
+    expect(tester.widget<MathFormulaField>(field).allowModeSwitch, isFalse);
     expect(find.byIcon(Icons.calculate_outlined), findsNothing);
+    expect(expand, findsNothing);
+
+    const expression = 'a*x + b + 1';
+    await tester.enterText(source, expression);
+    await tester.pumpAndSettle();
+    final canvasState = tester.state<MathCanvasState>(canvas);
+    final plotted = List<String>.of(canvasState.formulaIdentitiesForTesting);
+    expect(plotted.single, contains(':$expression:'));
+    final openHeight = tester.getSize(canvas).height;
 
     await tester.tap(find.byIcon(Icons.keyboard_hide));
     await tester.pumpAndSettle();
     expect(find.byType(MathKeyboard), findsNothing);
+    expect(expand.hitTestable(), findsOneWidget);
+    expect(tester.getSize(canvas).height, greaterThan(openHeight));
+    expect(tester.state<MathCanvasState>(canvas), same(canvasState));
+    expect(canvasState.formulaIdentitiesForTesting, plotted);
+    expect(tester.widget<TextField>(source).controller!.text, expression);
+    expect(find.text('a = 1').hitTestable(), findsOneWidget);
+    expect(find.text('b = 0').hitTestable(), findsOneWidget);
 
-    await tester.tap(find.byTooltip('展开数学键盘'));
+    await tester.tap(expand);
     await tester.pumpAndSettle();
     expect(find.byType(MathKeyboard), findsOneWidget);
+    expect(expand, findsNothing);
+    expect(tester.getSize(canvas).height, openHeight);
+    expect(tester.state<MathCanvasState>(canvas), same(canvasState));
+    expect(canvasState.formulaIdentitiesForTesting, plotted);
+    expect(tester.widget<TextField>(source).controller!.text, expression);
     expect(find.text('a = 1'), findsOneWidget);
+    expect(find.text('b = 0'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -46,5 +73,15 @@ void main() {
 
     expect(find.text('Host-owned controls'), findsOneWidget);
     expect(find.text('Formula'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.keyboard_hide));
+    await tester.pumpAndSettle();
+    final expand = find.byTooltip('Expand math keyboard');
+    expect(expand.hitTestable(), findsOneWidget);
+    expect(find.byTooltip('展开数学键盘'), findsNothing);
+    await tester.tap(expand);
+    await tester.pumpAndSettle();
+    expect(find.byType(MathKeyboard), findsOneWidget);
+    expect(expand, findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
