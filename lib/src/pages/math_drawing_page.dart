@@ -5373,7 +5373,6 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
   }
 
   void _openEndpointKeyboard() => setState(() {
-    _editingLower = true;
     _keyboardVisible = _mathematical;
   });
 
@@ -5384,6 +5383,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final activeEndpoint = _label(_editingLower ? '左端点' : '右端点');
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final keyboardHeight = mathKeyboardHeightForViewport(viewportHeight);
     return Dialog(
@@ -5562,10 +5562,20 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   if (_mathematical)
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: _openEndpointKeyboard,
-                        icon: const Icon(Icons.keyboard),
-                        label: Text(_label('打开端点数学键盘')),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _openEndpointKeyboard,
+                            icon: const Icon(Icons.keyboard),
+                            label: Text(_label('打开端点数学键盘')),
+                          ),
+                          Text(
+                            activeEndpoint,
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        ],
                       ),
                     ),
                   if (_mathematical && _keyboardVisible)
@@ -5584,7 +5594,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                     : _upperEditorKey.currentState)
                                 ?.supportsStructuredEditing ??
                             false,
-                        activeLabel: _label(_editingLower ? '左端点' : '右端点'),
+                        activeLabel: activeEndpoint,
                         location:
                             (_editingLower
                                     ? _lowerEditorKey.currentState

@@ -1000,9 +1000,11 @@ void main() {
     tester.view.physicalSize = const Size(1440, 900);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+    final controller = MathDrawingController();
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
         home: MathDrawingPage(
+          controller: controller,
           initialExpression: 'x',
           initialMathematicalMode: false,
           initialShowWebView: false,
@@ -1040,6 +1042,48 @@ void main() {
     expect(find.byTooltip('绘图'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    final endpoints = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(MathFormulaField),
+    );
+    Future<void> tap(Finder target) async {
+      expect(target, findsOneWidget);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    String endpoint(Finder field) =>
+        tester.widget<MathFormulaField>(field).controller.text;
+    void expectActive(String label) {
+      final toolbar = find.ancestor(
+        of: find.text('打开端点数学键盘'),
+        matching: find.byType(Wrap),
+      );
+      expect(toolbar, findsOneWidget);
+      expect(
+        find.descendant(of: toolbar, matching: find.text(label)),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<MathKeyboard>(find.byType(MathKeyboard)).activeLabel,
+        label,
+      );
+    }
+
+    expectActive('左端点');
+    await tap(endpoints.last);
+    expectActive('右端点');
+    await tap(find.byTooltip('收起数学键盘'));
+    expect(find.byType(MathKeyboard), findsNothing);
+    await tap(find.text('打开端点数学键盘'));
+    expectActive('右端点');
+    await tap(find.byTooltip('2'));
+    expect(endpoint(endpoints.first), '');
+    expect(endpoint(endpoints.last), '2');
+
     tester.view.physicalSize = const Size(480, 640);
     await tester.pumpAndSettle();
     expect(find.byType(MathKeyboard), findsOneWidget);
@@ -1047,6 +1091,15 @@ void main() {
     expect(find.byTooltip('收起数学键盘'), findsOneWidget);
     expect(find.byTooltip('光标左移'), findsOneWidget);
     expect(find.byTooltip('绘图'), findsOneWidget);
+    expectActive('右端点');
+    await tap(endpoints.first);
+    expectActive('左端点');
+    await tap(find.byTooltip('收起数学键盘'));
+    await tap(find.text('打开端点数学键盘'));
+    expectActive('左端点');
+    await tap(find.byTooltip('1'));
+    expect(endpoint(endpoints.first), '1');
+    expect(endpoint(endpoints.last), '2');
     final lastRowKey = find.byTooltip('⌫');
     await tester.ensureVisible(lastRowKey);
     await tester.pumpAndSettle();
@@ -1056,9 +1109,146 @@ void main() {
     expect(keyRect.bottom, lessThanOrEqualTo(keyboardRect.bottom));
     await tester.tap(lastRowKey);
     await tester.pumpAndSettle();
+    expect(endpoint(endpoints.first), '');
+    expect(endpoint(endpoints.last), '2');
+    await tap(find.byTooltip('1'));
+    await tap(find.byTooltip('丢弃未提交更改'));
+    expect(endpoint(endpoints.first), '');
+    expect(endpoint(endpoints.last), '2');
+    await tap(find.byTooltip('1'));
+    expect(endpoint(endpoints.first), '1');
     await tester.ensureVisible(find.text('应用'));
     await tester.pumpAndSettle();
     expect(tester.getRect(find.text('应用')).bottom, lessThanOrEqualTo(640));
+    await tap(find.text('应用'));
+    expect(find.byType(Dialog), findsNothing);
+    final formula = controller.formulas.single;
+    expect(formula.domainMinExpression, '1');
+    expect(formula.domainMaxExpression, '2');
+    expect(formula.includeDomainMin, isFalse);
+    expect(formula.includeDomainMax, isFalse);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'endpoint keyboard keeps the localized target on a narrow dialog',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(480, 640);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const lowerLabel = 'Active lower interval endpoint';
+      const upperLabel = 'Active upper interval endpoint';
+      const openLabel = 'Open endpoint math keyboard';
+      const translated = {
+        '公式操作': 'Formula actions',
+        '设置定义域': 'Set domain',
+        '数学键盘输入': 'Math keyboard input',
+        '打开端点数学键盘': openLabel,
+        '左端点': lowerLabel,
+        '右端点': upperLabel,
+        '收起数学键盘': 'Collapse math keyboard',
+        '应用': 'Apply',
+      };
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(1.25)),
+            child: child!,
+          ),
+          home: MathDrawingPage(
+            controller: controller,
+            initialExpression: 'x',
+            initialMathematicalMode: false,
+            initialShowWebView: false,
+            options: MathWorkspaceOptions(
+              presentation: MathWorkspacePresentation(
+                labels: MathWorkspaceLabels(
+                  translate: (source) => translated[source] ?? source,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder target) async {
+        expect(target, findsOneWidget);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('Formula actions').first);
+      await tap(find.text('Set domain'));
+      await tap(find.text('Math keyboard input'));
+      final dialog = find.byType(Dialog);
+      final endpoints = find.descendant(
+        of: dialog,
+        matching: find.byType(MathFormulaField),
+      );
+      final toolbar = find.ancestor(
+        of: find.text(openLabel),
+        matching: find.byType(Wrap),
+      );
+      Future<void> expectActive(String label) async {
+        expect(toolbar, findsOneWidget);
+        final active = find.descendant(of: toolbar, matching: find.text(label));
+        expect(active, findsOneWidget);
+        await tester.ensureVisible(active);
+        await tester.pumpAndSettle();
+        expect(active.hitTestable(), findsOneWidget);
+        final rect = tester.getRect(active);
+        final bounds = tester.getRect(toolbar);
+        expect(rect.left, greaterThanOrEqualTo(bounds.left));
+        expect(rect.right, lessThanOrEqualTo(bounds.right));
+        expect(
+          rect.top,
+          greaterThanOrEqualTo(tester.getRect(find.text(openLabel)).bottom),
+        );
+        expect(rect.bottom, lessThanOrEqualTo(bounds.bottom));
+        expect(
+          tester.widget<MathKeyboard>(find.byType(MathKeyboard)).activeLabel,
+          label,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      await tap(endpoints.last);
+      await expectActive(upperLabel);
+      await tap(find.byTooltip('Collapse math keyboard'));
+      await tap(find.text(openLabel));
+      await expectActive(upperLabel);
+      await tap(find.byTooltip('2'));
+      expect(
+        tester.widget<MathFormulaField>(endpoints.first).controller.text,
+        '',
+      );
+      expect(
+        tester.widget<MathFormulaField>(endpoints.last).controller.text,
+        '2',
+      );
+      await tap(endpoints.first);
+      await expectActive(lowerLabel);
+      await tap(find.byTooltip('Collapse math keyboard'));
+      await tap(find.text(openLabel));
+      await expectActive(lowerLabel);
+      await tap(find.byTooltip('1'));
+      expect(
+        tester.widget<MathFormulaField>(endpoints.last).controller.text,
+        '2',
+      );
+      await tap(find.text('Apply'));
+      expect(dialog, findsNothing);
+      expect(controller.formulas.single.domainMinExpression, '1');
+      expect(controller.formulas.single.domainMaxExpression, '2');
+      expect(controller.formulas.single.includeDomainMin, isTrue);
+      expect(controller.formulas.single.includeDomainMax, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
