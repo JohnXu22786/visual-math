@@ -4616,7 +4616,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         builder: (dialogContext, refreshDialog) {
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
-          return AlertDialog(
+          final keyboard = MediaQuery.viewInsetsOf(dialogContext).bottom;
+          final dialog = AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 40,
+              vertical: 8,
+            ),
             title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
@@ -4679,6 +4685,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Text(resolve('完成')),
               ),
             ],
+          );
+          // Resize in the same frame that EditableText reveals the caret.
+          return Padding(
+            padding: EdgeInsets.only(bottom: keyboard),
+            child: MediaQuery.removeViewInsets(
+              context: dialogContext,
+              removeBottom: true,
+              child: dialog,
+            ),
           );
         },
       ),
