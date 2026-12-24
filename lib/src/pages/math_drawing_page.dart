@@ -4778,8 +4778,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
 
-    final lowerController = TextEditingController(text: '0');
-    final upperController = TextEditingController(text: '1');
     var kind = DefiniteIntegralKind.signedIntegral;
     var firstIndex = 0;
     var secondIndex = functions.length > 1 ? 1 : 0;
@@ -4788,201 +4786,212 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final labels = widget.options.presentation.labels;
-          final expressions = {
-            for (var i = 0; i < functions.length; i++)
-              i: functions[i].rawExpression,
-          };
+      builder: (dialogContext) => _IntegralBoundsOwner(
+        builder: (lowerController, upperController) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final labels = widget.options.presentation.labels;
+            final expressions = {
+              for (var i = 0; i < functions.length; i++)
+                i: functions[i].rawExpression,
+            };
 
-          Widget picker<T>(
-            String title,
-            T selected,
-            Map<T, String> choices,
-            ValueChanged<T> onChanged,
-          ) => DropdownButtonFormField<T>(
-            initialValue: selected,
-            isExpanded: true,
-            itemHeight: null,
-            decoration: InputDecoration(labelText: title),
-            selectedItemBuilder: (_) => [
-              for (final label in choices.values)
-                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ],
-            items: [
-              for (final choice in choices.entries)
-                DropdownMenuItem(value: choice.key, child: Text(choice.value)),
-            ],
-            onChanged: (value) {
-              if (value != null) onChanged(value);
-            },
-          );
+            Widget picker<T>(
+              String title,
+              T selected,
+              Map<T, String> choices,
+              ValueChanged<T> onChanged,
+            ) => DropdownButtonFormField<T>(
+              initialValue: selected,
+              isExpanded: true,
+              itemHeight: null,
+              decoration: InputDecoration(labelText: title),
+              selectedItemBuilder: (_) => [
+                for (final label in choices.values)
+                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ],
+              items: [
+                for (final choice in choices.entries)
+                  DropdownMenuItem(
+                    value: choice.key,
+                    child: Text(choice.value),
+                  ),
+              ],
+              onChanged: (value) {
+                if (value != null) onChanged(value);
+              },
+            );
 
-          return widget.options.presentation.buildDialog(
-            dialogContext,
-            AlertDialog(
-              title: Text(resolve('定积分与面积')),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    picker(
-                      resolve('计算类型'),
-                      kind,
-                      {
-                        DefiniteIntegralKind.signedIntegral: resolve(
-                          '定积分（带符号）',
-                        ),
-                        DefiniteIntegralKind.areaUnderCurve: resolve(
-                          '曲线与 x 轴围成的面积',
-                        ),
-                        DefiniteIntegralKind.areaBetweenCurves: resolve(
-                          '两曲线之间的面积',
-                        ),
-                      },
-                      (value) {
+            return widget.options.presentation.buildDialog(
+              dialogContext,
+              AlertDialog(
+                title: Text(resolve('定积分与面积')),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      picker(
+                        resolve('计算类型'),
+                        kind,
+                        {
+                          DefiniteIntegralKind.signedIntegral: resolve(
+                            '定积分（带符号）',
+                          ),
+                          DefiniteIntegralKind.areaUnderCurve: resolve(
+                            '曲线与 x 轴围成的面积',
+                          ),
+                          DefiniteIntegralKind.areaBetweenCurves: resolve(
+                            '两曲线之间的面积',
+                          ),
+                        },
+                        (value) {
+                          setDialogState(() {
+                            kind = value;
+                            result = null;
+                            inputError = null;
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      picker(resolve('函数'), firstIndex, expressions, (value) {
                         setDialogState(() {
-                          kind = value;
+                          firstIndex = value;
                           result = null;
                           inputError = null;
                         });
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    picker(resolve('函数'), firstIndex, expressions, (value) {
-                      setDialogState(() {
-                        firstIndex = value;
-                        result = null;
-                      });
-                    }),
-                    if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
-                      const SizedBox(height: 8),
-                      picker(resolve('第二个函数'), secondIndex, expressions, (
-                        value,
-                      ) {
-                        setDialogState(() {
-                          secondIndex = value;
-                          result = null;
-                        });
                       }),
-                    ],
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: lowerController,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                              signed: true,
+                      if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
+                        const SizedBox(height: 8),
+                        picker(resolve('第二个函数'), secondIndex, expressions, (
+                          value,
+                        ) {
+                          setDialogState(() {
+                            secondIndex = value;
+                            result = null;
+                            inputError = null;
+                          });
+                        }),
+                      ],
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: lowerController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
+                              decoration: InputDecoration(
+                                labelText: resolve('下限'),
+                              ),
+                              onChanged: (_) => setDialogState(() {
+                                result = null;
+                                inputError = null;
+                              }),
                             ),
-                            decoration: InputDecoration(
-                              labelText: resolve('下限'),
-                            ),
-                            onChanged: (_) => setDialogState(() {
-                              result = null;
-                              inputError = null;
-                            }),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: upperController,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                              signed: true,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: upperController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
+                              decoration: InputDecoration(
+                                labelText: resolve('上限'),
+                              ),
+                              onChanged: (_) => setDialogState(() {
+                                result = null;
+                                inputError = null;
+                              }),
                             ),
-                            decoration: InputDecoration(
-                              labelText: resolve('上限'),
-                            ),
-                            onChanged: (_) => setDialogState(() {
-                              result = null;
-                              inputError = null;
-                            }),
+                          ),
+                        ],
+                      ),
+                      if (inputError != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          inputError!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
                           ),
                         ),
                       ],
-                    ),
-                    if (inputError != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        inputError!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
+                      if (result != null) ...[
+                        const SizedBox(height: 12),
+                        _buildIntegralResult(result!),
+                      ],
                     ],
-                    if (result != null) ...[
-                      const SizedBox(height: 12),
-                      _buildIntegralResult(result!),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: Text(labels.resolve(labels.cancel)),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final lower = double.tryParse(lowerController.text.trim());
-                    final upper = double.tryParse(upperController.text.trim());
-                    if (lower == null ||
-                        upper == null ||
-                        !lower.isFinite ||
-                        !upper.isFinite ||
-                        upper <= lower) {
-                      setDialogState(() {
-                        inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
-                        result = null;
-                      });
-                      return;
-                    }
-                    final first = functions[firstIndex];
-                    final second =
-                        kind == DefiniteIntegralKind.areaBetweenCurves
-                        ? functions[secondIndex]
-                        : null;
-                    final domainMessage =
-                        _integralDomainError(first, lower, upper) ??
-                        (second == null
-                            ? null
-                            : _integralDomainError(second, lower, upper));
-                    if (domainMessage != null) {
-                      setDialogState(() {
-                        inputError = domainMessage;
-                        result = null;
-                      });
-                      return;
-                    }
-                    setDialogState(() {
-                      inputError = null;
-                      result = calculateDefiniteIntegral(
-                        function: first.parsed!,
-                        secondFunction: second?.parsed,
-                        parameterValues: first.parameterValues,
-                        secondParameterValues:
-                            second?.parameterValues ?? const {},
-                        kind: kind,
-                        lowerBound: lower,
-                        upperBound: upper,
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(labels.resolve(labels.cancel)),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      final lower = double.tryParse(
+                        lowerController.text.trim(),
                       );
-                    });
-                  },
-                  child: Text(resolve('计算')),
-                ),
-              ],
-            ),
-          );
-        },
+                      final upper = double.tryParse(
+                        upperController.text.trim(),
+                      );
+                      if (lower == null ||
+                          upper == null ||
+                          !lower.isFinite ||
+                          !upper.isFinite ||
+                          upper <= lower) {
+                        setDialogState(() {
+                          inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
+                          result = null;
+                        });
+                        return;
+                      }
+                      final first = functions[firstIndex];
+                      final second =
+                          kind == DefiniteIntegralKind.areaBetweenCurves
+                          ? functions[secondIndex]
+                          : null;
+                      final domainMessage =
+                          _integralDomainError(first, lower, upper) ??
+                          (second == null
+                              ? null
+                              : _integralDomainError(second, lower, upper));
+                      if (domainMessage != null) {
+                        setDialogState(() {
+                          inputError = domainMessage;
+                          result = null;
+                        });
+                        return;
+                      }
+                      setDialogState(() {
+                        inputError = null;
+                        result = calculateDefiniteIntegral(
+                          function: first.parsed!,
+                          secondFunction: second?.parsed,
+                          parameterValues: first.parameterValues,
+                          secondParameterValues:
+                              second?.parameterValues ?? const {},
+                          kind: kind,
+                          lowerBound: lower,
+                          upperBound: upper,
+                        );
+                      });
+                    },
+                    child: Text(resolve('计算')),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
-    lowerController.dispose();
-    upperController.dispose();
   }
 
   String? _integralDomainError(
@@ -5260,6 +5269,37 @@ typedef _DiscardedFormulaDraft = ({
 });
 
 /// State for a single formula row.
+// The dialog route can still build editable fields during its reverse
+// transition after Navigator.pop has completed the showDialog future.
+// Keep these controllers with the actual mounted dialog subtree.
+class _IntegralBoundsOwner extends StatefulWidget {
+  const _IntegralBoundsOwner({required this.builder});
+
+  final Widget Function(
+    TextEditingController lower,
+    TextEditingController upper,
+  )
+  builder;
+
+  @override
+  State<_IntegralBoundsOwner> createState() => _IntegralBoundsOwnerState();
+}
+
+class _IntegralBoundsOwnerState extends State<_IntegralBoundsOwner> {
+  final _lower = TextEditingController(text: '0');
+  final _upper = TextEditingController(text: '1');
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_lower, _upper);
+
+  @override
+  void dispose() {
+    _lower.dispose();
+    _upper.dispose();
+    super.dispose();
+  }
+}
+
 class _DomainEditorDialog extends StatefulWidget {
   final String title;
   final String lowerExpression;

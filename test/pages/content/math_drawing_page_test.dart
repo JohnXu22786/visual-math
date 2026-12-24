@@ -1062,6 +1062,262 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    for (final english in [false, true]) {
+      testWidgets(
+        'changing either integral function clears stale validation in ${english ? 'English' : 'Chinese'}',
+        (tester) async {
+          const translated = {
+            '绘图工具': 'Drawing tools',
+            '定积分与面积': 'Definite integral and area',
+            '计算类型': 'Calculation type',
+            '定积分（带符号）': 'Signed definite integral',
+            '两曲线之间的面积': 'Area between curves',
+            '函数': 'Function',
+            '第二个函数': 'Second function',
+            '下限': 'Lower bound',
+            '上限': 'Upper bound',
+            '计算': 'Calculate',
+            '取消': 'Cancel',
+            '积分区间超出函数 {formula} 的定义域。':
+                'Integral interval is outside the domain of {formula}.',
+            '请输入有限数值，且下限必须小于上限。': 'Enter finite bounds with the lower bound below the upper bound.',
+            '结果：{value}\n估计绝对误差：{error}':
+                'Result: {value}\nEstimated absolute error: {error}',
+          };
+          String label(String source) =>
+              english ? translated[source] ?? source : source;
+          final controller = MathDrawingController();
+          await tester.pumpWidget(
+            _buildTestApp(
+              controller: controller,
+              options: MathWorkspaceOptions(
+                show3D: false,
+                showFormulaEditor: false,
+                showKeyboard: false,
+                presentation: MathWorkspacePresentation(
+                  labels: MathWorkspaceLabels(translate: label),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          controller.setFormulas(const [
+            FormulaEntry(
+              rawExpression: 'x',
+              domainMin: 2,
+              domainMinExpression: '2',
+            ),
+            FormulaEntry(rawExpression: 'x^2'),
+            FormulaEntry(rawExpression: '2*x^2'),
+          ]);
+          await controller.plot();
+          await tester.pumpAndSettle();
+          expect(controller.formulas.map((f) => f.rawExpression), [
+            'x',
+            'x^2',
+            '2*x^2',
+          ]);
+          expect(controller.formulas.first.domainMinExpression, '2');
+
+          Future<void> tap(Finder target) async {
+            expect(target, findsOneWidget);
+            await tester.ensureVisible(target);
+            await tester.pumpAndSettle();
+            expect(target.hitTestable(), findsOneWidget);
+            await tester.tap(target);
+            await tester.pumpAndSettle();
+          }
+
+          await tap(find.byTooltip(label('绘图工具')));
+          await tap(find.text(label('定积分与面积')));
+          final dialog = find.byType(AlertDialog);
+          expect(dialog, findsOneWidget);
+          Finder picker<T>(String source) => find.descendant(
+            of: find.ancestor(
+              of: find.descendant(
+                of: dialog,
+                matching: find.text(label(source)),
+              ),
+              matching: find.byType(DropdownButtonFormField<T>),
+            ),
+            matching: find.byType(DropdownButton<T>),
+          );
+          Future<void> choose<T>(String source, T value, String text) async {
+            await tap(picker<T>(source));
+            final popup = find.byType(ListView).hitTestable();
+            expect(popup, findsOneWidget);
+            final choice = find.descendant(
+              of: popup,
+              matching: find.byWidgetPredicate(
+                (w) => w is Text && w.data == text && w.maxLines == null,
+              ),
+            );
+            await tap(choice);
+            expect(
+              tester.widget<DropdownButton<T>>(picker<T>(source)).value,
+              value,
+            );
+          }
+
+          await choose<DefiniteIntegralKind>(
+            '计算类型',
+            DefiniteIntegralKind.areaBetweenCurves,
+            label('两曲线之间的面积'),
+          );
+
+          final domainError = find.descendant(
+            of: dialog,
+            matching: find.text(
+              label('积分区间超出函数 {formula} 的定义域。').replaceAll('{formula}', 'x'),
+            ),
+          );
+          final boundsError = find.descendant(
+            of: dialog,
+            matching: find.text(label('请输入有限数值，且下限必须小于上限。')),
+          );
+          final prefix = english ? 'Result: ' : '结果：';
+          final result = find.descendant(
+            of: dialog,
+            matching: find.byWidgetPredicate(
+              (w) => w is Text && (w.data?.startsWith(prefix) ?? false),
+            ),
+          );
+          Future<void> calculate() => tap(
+            find.descendant(of: dialog, matching: find.text(label('计算'))),
+          );
+          Future<void> expectResult(double expected) async {
+            expect(result, findsOneWidget);
+            await tester.ensureVisible(result);
+            await tester.pumpAndSettle();
+            expect(result.hitTestable(), findsOneWidget);
+            final text = tester.widget<Text>(result).data!;
+            final value = double.parse(
+              text.split('\n').first.substring(prefix.length),
+            );
+            expect(value, closeTo(expected, 1e-8));
+            expect(domainError, findsNothing);
+            expect(boundsError, findsNothing);
+          }
+
+          await calculate();
+          expect(domainError, findsOneWidget);
+          expect(result, findsNothing);
+          await choose<int>('函数', 1, 'x^2');
+          expect(domainError, findsNothing);
+          expect(result, findsNothing);
+          await calculate();
+          await expectResult(0);
+
+          await choose<int>('第二个函数', 0, 'x');
+          expect(result, findsNothing);
+          expect(domainError, findsNothing);
+          await calculate();
+          expect(domainError, findsOneWidget);
+          expect(result, findsNothing);
+          await choose<int>('第二个函数', 1, 'x^2');
+          expect(domainError, findsNothing);
+          expect(result, findsNothing);
+          await calculate();
+          await expectResult(0);
+
+          await choose<int>('第二个函数', 2, '2*x^2');
+          expect(result, findsNothing);
+          await calculate();
+          await expectResult(1 / 3);
+
+          final lower = find.descendant(
+            of: dialog,
+            matching: find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.labelText == label('下限'),
+            ),
+          );
+          expect(lower, findsOneWidget);
+          await tester.ensureVisible(lower);
+          await tester.enterText(lower, '2');
+          await tester.pumpAndSettle();
+          expect(result, findsNothing);
+          await calculate();
+          expect(boundsError, findsOneWidget);
+          await choose<int>('第二个函数', 1, 'x^2');
+          expect(boundsError, findsNothing);
+          expect(result, findsNothing);
+          await calculate();
+          expect(boundsError, findsOneWidget);
+          expect(result, findsNothing);
+          await tester.ensureVisible(lower);
+          await tester.enterText(lower, '0');
+          await tester.pumpAndSettle();
+          await calculate();
+          await expectResult(0);
+          final lowerEditor = find.descendant(
+            of: lower,
+            matching: find.byType(EditableText),
+          );
+          await tap(lower);
+          expect(
+            tester.widget<EditableText>(lowerEditor).focusNode.hasFocus,
+            isTrue,
+          );
+          final oldLowerController = tester
+              .widget<TextField>(lower)
+              .controller!;
+          await tap(
+            find.descendant(of: dialog, matching: find.text(label('取消'))),
+          );
+          expect(dialog, findsNothing);
+          expect(tester.takeException(), isNull);
+
+          // Reopen through the same toolbar after the focused route has
+          // closed. Each dialog owns its own bounds and selection state.
+          await tap(find.byTooltip(label('绘图工具')));
+          await tap(find.text(label('定积分与面积')));
+          expect(dialog, findsOneWidget);
+          expect(
+            tester.widget<TextField>(lower).controller,
+            isNot(same(oldLowerController)),
+          );
+          expect(tester.widget<TextField>(lower).controller!.text, '0');
+          final upper = find.descendant(
+            of: dialog,
+            matching: find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.labelText == label('上限'),
+            ),
+          );
+          expect(tester.widget<TextField>(upper).controller!.text, '1');
+          expect(
+            tester
+                .widget<DropdownButton<DefiniteIntegralKind>>(
+                  picker<DefiniteIntegralKind>('计算类型'),
+                )
+                .value,
+            DefiniteIntegralKind.signedIntegral,
+          );
+          expect(result, findsNothing);
+          expect(domainError, findsNothing);
+          await calculate();
+          expect(domainError, findsOneWidget);
+          await choose<int>('函数', 1, 'x^2');
+          expect(domainError, findsNothing);
+          await calculate();
+          await expectResult(1 / 3);
+          final upperEditor = find.descendant(
+            of: upper,
+            matching: find.byType(EditableText),
+          );
+          await tap(upper);
+          expect(
+            tester.widget<EditableText>(upperEditor).focusNode.hasFocus,
+            isTrue,
+          );
+          await tap(
+            find.descendant(of: dialog, matching: find.text(label('取消'))),
+          );
+          expect(dialog, findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
     testWidgets('formula action menu resolves labels in English', (
       tester,
     ) async {
