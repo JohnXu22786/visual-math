@@ -146,6 +146,301 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  for (final english in [false, true]) {
+    testWidgets(
+      'integral pickers keep long expressions reachable in ${english ? 'English' : 'Chinese'}',
+      (tester) async {
+        const translated = {
+          '绘图工具': 'Drawing tools',
+          '定积分与面积': 'Definite integral and area',
+          '计算类型': 'Calculation type',
+          '定积分（带符号）': 'Signed definite integral',
+          '曲线与 x 轴围成的面积': 'Area enclosed by the curve and the horizontal axis',
+          '两曲线之间的面积': 'Area enclosed between the two selected curves',
+          '函数': 'Function',
+          '第二个函数': 'Second function',
+          '下限': 'Lower bound',
+          '上限': 'Upper bound',
+          '计算': 'Calculate',
+          '取消': 'Cancel',
+          '结果：{value}\n估计绝对误差：{error}':
+              'Result: {value}\nEstimated absolute error: {error}',
+        };
+        String label(String source) =>
+            english ? translated[source] ?? source : source;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 800);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final controller = MathDrawingController();
+        final first = List.filled(18, '1*x').join('+');
+        final second = List.filled(18, '2*x').join('+');
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(english ? 2 : 1)),
+              child: child!,
+            ),
+            home: MathDrawingPage(
+              controller: controller,
+              initialMathematicalMode: false,
+              initialShowWebView: false,
+              options: MathWorkspaceOptions(
+                show3D: false,
+                showFormulaEditor: false,
+                showKeyboard: false,
+                presentation: MathWorkspacePresentation(
+                  labels: MathWorkspaceLabels(translate: label),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        controller.setFormulas([
+          FormulaEntry(rawExpression: first),
+          FormulaEntry(rawExpression: second),
+        ]);
+        await controller.plot();
+        await tester.pumpAndSettle();
+        expect(controller.formulas.map((entry) => entry.rawExpression), [
+          first,
+          second,
+        ]);
+
+        final tools = find.byTooltip(label('绘图工具'));
+        expect(tools.hitTestable(), findsOneWidget);
+        await tester.tap(tools);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label('定积分与面积')));
+        await tester.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        Finder field<T>(String source) => find.ancestor(
+          of: find.descendant(of: dialog, matching: find.text(label(source))),
+          matching: find.byType(DropdownButtonFormField<T>),
+        );
+        Finder button<T>(String source) => find.descendant(
+          of: field<T>(source),
+          matching: find.byType(DropdownButton<T>),
+        );
+        Future<void> selected<T>(String source, T value, String text) async {
+          // The dialog content scrolls at large text scales. Reveal the real
+          // field before requiring its selected label and arrow to be usable.
+          expect(field<T>(source), findsOneWidget);
+          await tester.ensureVisible(field<T>(source));
+          await tester.pumpAndSettle();
+          final dropdown = tester.widget<DropdownButton<T>>(button<T>(source));
+          expect(dropdown.value, value);
+          expect(dropdown.isExpanded, isTrue);
+          expect(dropdown.itemHeight, isNull);
+          final visible = find
+              .descendant(
+                of: button<T>(source),
+                matching: find.byWidgetPredicate(
+                  (w) =>
+                      w is Text &&
+                      w.data == text &&
+                      w.maxLines == 1 &&
+                      w.overflow == TextOverflow.ellipsis,
+                ),
+              )
+              .hitTestable();
+          expect(visible, findsOneWidget);
+          expect(button<T>(source).hitTestable(), findsOneWidget);
+        }
+
+        Future<void> choose<T>(
+          String source,
+          String text, {
+          required bool multiline,
+        }) async {
+          await tester.ensureVisible(field<T>(source));
+          await tester.pumpAndSettle();
+          expect(button<T>(source).hitTestable(), findsOneWidget);
+          await tester.tap(button<T>(source));
+          await tester.pumpAndSettle();
+          final choice = find.byWidgetPredicate(
+            (w) =>
+                w is Text &&
+                w.data == text &&
+                w.maxLines == null &&
+                w.overflow != TextOverflow.ellipsis,
+          );
+          // The popup is its own scrollable list. With variable-height
+          // options, an item can initially be unmounted or clipped.
+          final popup = find.byType(ListView).hitTestable();
+          expect(popup, findsOneWidget);
+          final scrollable = find.descendant(
+            of: popup,
+            matching: find.byType(Scrollable),
+          );
+          expect(scrollable, findsOneWidget);
+          if (choice.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              choice,
+              160,
+              scrollable: scrollable,
+              maxScrolls: 20,
+            );
+          }
+          expect(choice, findsOneWidget);
+          expect(find.descendant(of: popup, matching: choice), findsOneWidget);
+          final position = tester.state<ScrollableState>(scrollable).position;
+          final initialOffset = position.pixels;
+          final initialBounds = tester.getRect(choice);
+          final viewport = tester.getRect(popup);
+          expect(initialBounds.height, lessThanOrEqualTo(viewport.height));
+          final clipped =
+              initialBounds.top < viewport.top ||
+              initialBounds.bottom > viewport.bottom;
+          await tester.ensureVisible(choice);
+          await tester.pumpAndSettle();
+          if (clipped) expect(position.pixels, isNot(initialOffset));
+          expect(choice.hitTestable(), findsOneWidget);
+          final bounds = tester.getRect(choice);
+          final visible = tester.getRect(popup);
+          expect(bounds.left, greaterThanOrEqualTo(visible.left));
+          expect(bounds.right, lessThanOrEqualTo(visible.right));
+          expect(bounds.top, greaterThanOrEqualTo(visible.top));
+          expect(bounds.bottom, lessThanOrEqualTo(visible.bottom));
+          if (multiline) {
+            expect(bounds.height, greaterThan(kMinInteractiveDimension));
+          }
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.right, lessThanOrEqualTo(360));
+          expect(bounds.top, greaterThanOrEqualTo(0));
+          expect(bounds.bottom, lessThanOrEqualTo(800));
+          await tester.tap(choice.hitTestable());
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        await selected<int>('函数', 0, first);
+        await selected<DefiniteIntegralKind>(
+          '计算类型',
+          DefiniteIntegralKind.signedIntegral,
+          label('定积分（带符号）'),
+        );
+        await choose<int>('函数', second, multiline: true);
+        await selected<int>('函数', 1, second);
+        await tester.tap(find.text(label('计算')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            english ? 'Result: 18.00000000' : '结果：18.00000000',
+          ),
+          findsOneWidget,
+        );
+
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('两曲线之间的面积'),
+          multiline: english,
+        );
+        await selected<DefiniteIntegralKind>(
+          '计算类型',
+          DefiniteIntegralKind.areaBetweenCurves,
+          label('两曲线之间的面积'),
+        );
+        await tester.ensureVisible(field<int>('第二个函数'));
+        await tester.pumpAndSettle();
+        await selected<int>('第二个函数', 1, second);
+        await choose<int>('第二个函数', first, multiline: true);
+        await selected<int>('第二个函数', 0, first);
+        await tester.ensureVisible(field<int>('函数'));
+        await tester.pumpAndSettle();
+        await selected<int>('函数', 1, second);
+        await tester.tap(find.text(label('计算')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            english ? 'Result: 9.000000000' : '结果：9.000000000',
+          ),
+          findsOneWidget,
+        );
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('定积分（带符号）'),
+          multiline: false,
+        );
+        expect(field<int>('第二个函数'), findsNothing);
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('两曲线之间的面积'),
+          multiline: english,
+        );
+        await tester.ensureVisible(field<int>('第二个函数'));
+        await tester.pumpAndSettle();
+        await selected<int>('第二个函数', 0, first);
+        await tester.tap(find.text(label('取消')).last);
+        await tester.pumpAndSettle();
+        expect(dialog, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('short integral choices stay compact in a wide dialog', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x',
+        controller: controller,
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('绘图工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('定积分与面积'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final picker = find.descendant(
+      of: dialog,
+      matching: find.byType(DropdownButton<int>),
+    );
+    final label = find
+        .descendant(
+          of: picker,
+          matching: find.byWidgetPredicate(
+            (w) => w is Text && w.data == 'x' && w.maxLines == 1,
+          ),
+        )
+        .hitTestable();
+    expect(label, findsOneWidget);
+    expect(tester.getSize(label).height, lessThan(kMinInteractiveDimension));
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    final option = find
+        .byWidgetPredicate(
+          (w) => w is Text && w.data == 'x' && w.maxLines == null,
+        )
+        .hitTestable();
+    expect(option, findsOneWidget);
+    expect(
+      tester.getSize(option).height,
+      lessThanOrEqualTo(kMinInteractiveDimension),
+    );
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('local analysis follows the visible viewport', (tester) async {
     final callbacks = <MathDrawingSnapshot>[];
     final controller = MathDrawingController()
