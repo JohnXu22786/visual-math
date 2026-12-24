@@ -263,17 +263,50 @@ void main() {
           expect(button<T>(source).hitTestable(), findsOneWidget);
           await tester.tap(button<T>(source));
           await tester.pumpAndSettle();
-          final choice = find
-              .byWidgetPredicate(
-                (w) =>
-                    w is Text &&
-                    w.data == text &&
-                    w.maxLines == null &&
-                    w.overflow != TextOverflow.ellipsis,
-              )
-              .hitTestable();
+          final choice = find.byWidgetPredicate(
+            (w) =>
+                w is Text &&
+                w.data == text &&
+                w.maxLines == null &&
+                w.overflow != TextOverflow.ellipsis,
+          );
+          // The popup is its own scrollable list. With variable-height
+          // options, an item can initially be unmounted or clipped.
+          final popup = find.byType(ListView).hitTestable();
+          expect(popup, findsOneWidget);
+          final scrollable = find.descendant(
+            of: popup,
+            matching: find.byType(Scrollable),
+          );
+          expect(scrollable, findsOneWidget);
+          if (choice.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              choice,
+              160,
+              scrollable: scrollable,
+              maxScrolls: 20,
+            );
+          }
           expect(choice, findsOneWidget);
+          expect(find.descendant(of: popup, matching: choice), findsOneWidget);
+          final position = tester.state<ScrollableState>(scrollable).position;
+          final initialOffset = position.pixels;
+          final initialBounds = tester.getRect(choice);
+          final viewport = tester.getRect(popup);
+          expect(initialBounds.height, lessThanOrEqualTo(viewport.height));
+          final clipped =
+              initialBounds.top < viewport.top ||
+              initialBounds.bottom > viewport.bottom;
+          await tester.ensureVisible(choice);
+          await tester.pumpAndSettle();
+          if (clipped) expect(position.pixels, isNot(initialOffset));
+          expect(choice.hitTestable(), findsOneWidget);
           final bounds = tester.getRect(choice);
+          final visible = tester.getRect(popup);
+          expect(bounds.left, greaterThanOrEqualTo(visible.left));
+          expect(bounds.right, lessThanOrEqualTo(visible.right));
+          expect(bounds.top, greaterThanOrEqualTo(visible.top));
+          expect(bounds.bottom, lessThanOrEqualTo(visible.bottom));
           if (multiline) {
             expect(bounds.height, greaterThan(kMinInteractiveDimension));
           }
@@ -281,7 +314,7 @@ void main() {
           expect(bounds.right, lessThanOrEqualTo(360));
           expect(bounds.top, greaterThanOrEqualTo(0));
           expect(bounds.bottom, lessThanOrEqualTo(800));
-          await tester.tap(choice);
+          await tester.tap(choice.hitTestable());
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
         }
