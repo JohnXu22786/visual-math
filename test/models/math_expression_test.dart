@@ -17,6 +17,49 @@ void main() {
   });
 
   group('MathExpression - fromInput (evaluator)', () {
+    test('binary logarithms reject invalid bases in plain text and LaTeX', () {
+      for (final input in ['log(x,8)', r'\log_{x}(8)']) {
+        final expr = MathExpression.fromInput(input);
+        expect(expr.isValid, isTrue, reason: input);
+        for (final base in [
+          -1.0,
+          0.0,
+          1.0,
+          double.infinity,
+          double.negativeInfinity,
+          double.nan,
+        ]) {
+          expect(expr.evaluator(base), isNaN, reason: '$input at $base');
+        }
+        expect(expr.evaluator(0.5), closeTo(-3, 1e-10));
+        expect(expr.evaluator(2), closeTo(3, 1e-10));
+        expect(expr.evaluator(1 - 1e-12), isNegative);
+        expect(expr.evaluator(1 + 1e-12), isPositive);
+      }
+    });
+
+    test('binary logarithms reject invalid arguments in text and LaTeX', () {
+      for (final input in ['log(2,x)', r'\log_{2}(x)']) {
+        final expr = MathExpression.fromInput(input);
+        expect(expr.isValid, isTrue, reason: input);
+        for (final argument in [
+          -1.0,
+          0.0,
+          double.infinity,
+          double.negativeInfinity,
+          double.nan,
+        ]) {
+          expect(
+            expr.evaluator(argument),
+            isNaN,
+            reason: '$input at $argument',
+          );
+        }
+        expect(expr.evaluator(0.5), closeTo(-1, 1e-10));
+        expect(expr.evaluator(8), closeTo(3, 1e-10));
+      }
+    });
+
     test('evaluates simple power expression', () {
       final expr = MathExpression.fromInput('x^2');
       expect(expr.isValid, isTrue);
@@ -205,7 +248,7 @@ void main() {
       );
       expect(
         MathExpression.toJsExpression('log(2,x)'),
-        '(Math.log(x)/Math.log(2))',
+        '((b,v)=>Number.isFinite(b)&&b>0&&b!==1&&Number.isFinite(v)&&v>0?Math.log(v)/Math.log(b):NaN)(2,x)',
       );
     });
 

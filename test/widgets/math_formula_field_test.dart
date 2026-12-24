@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
@@ -446,12 +447,26 @@ void main() {
       stalledEvaluation.complete();
       await tester.pump();
       expect(editor.failed, isTrue);
-      await editor.command('insert', '+y');
+      await editor.clipboard('paste', clipboardReader: () async => '\n+y');
       await editor.command('insert', '+z');
-      expect(source.text, 'x+y+z');
+      await tester.pump();
+      expect(source.text, 'x\n+y+z');
+      expect(find.text('x ↵ +y+z').hitTestable(), findsOneWidget);
+      expect(find.text('公式编辑器加载失败，可切换到源码继续编辑。'), findsOneWidget);
 
       await switching;
-      expect(source.text, 'x+y+z');
+      expect(source.text, 'x\n+y+z');
+
+      source.text = 'x+' * 100;
+      await tester.pump();
+      final scrollable = find.byType(Scrollable);
+      final position = tester.state<ScrollableState>(scrollable).position;
+      await tester.drag(
+        scrollable,
+        const Offset(100, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      expect(position.pixels, greaterThan(0));
       await tester.pumpWidget(const SizedBox.shrink());
       source.dispose();
     },

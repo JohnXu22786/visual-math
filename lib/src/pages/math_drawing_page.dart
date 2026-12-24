@@ -106,6 +106,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final ScrollController _formulaScroll = ScrollController();
   Size? _workspaceSize;
   bool _showLocalAnalysis = false;
+  final _analysisViewportRevision = ValueNotifier<int>(0);
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
@@ -392,6 +393,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     _formulaScroll.dispose();
     _analysisXController.dispose();
+    _analysisViewportRevision.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -1215,6 +1217,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _syncController();
+    if (mounted && _showLocalAnalysis) _analysisViewportRevision.value++;
     widget.controller?.onViewportChanged?.call(_makeSnapshot());
   }
 
@@ -3966,6 +3969,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       itemCount:
           (widget.options.showFormulaEditor ? _formulas.length : 0) +
           (showParameters ? 1 : 0),
+      findChildIndexCallback: (key) {
+        if (!widget.options.showFormulaEditor) return null;
+        final index = _formulas.indexWhere((formula) => formula.rowKey == key);
+        return index < 0 ? null : index;
+      },
       itemBuilder: (_, index) =>
           widget.options.showFormulaEditor && index < _formulas.length
           ? _buildFormulaRow(cs, index)
@@ -4024,25 +4032,46 @@ class MathDrawingPageState extends State<MathDrawingPage>
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          // ---- Left spacing before color indicator ----
-          const SizedBox(width: 4),
-
-          // ---- Color indicator (tappable) ----
-          GestureDetector(
-            onTap: () => _showColorPicker(index),
-            child: Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: f.color,
-                shape: BoxShape.circle,
-                border: hasChanged
-                    ? Border.all(color: cs.primary, width: 2)
-                    : null,
+          SizedBox.square(
+            dimension: MathUiTokens.swatchTapTarget,
+            child: IconButton(
+              tooltip: widget.options.presentation.labels.withIndex(
+                widget.options.presentation.labels.formulaColorLabel,
+                index + 1,
+              ),
+              onPressed: () => _showColorPicker(index),
+              iconSize: 22,
+              icon: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: f.color,
+                  shape: BoxShape.circle,
+                  border: hasChanged
+                      ? Border.all(color: cs.primary, width: 2)
+                      : null,
+                ),
+                child: f.visible
+                    ? null
+                    : Semantics(
+                        value: widget.options.presentation.labels.resolve(
+                          '公式已隐藏',
+                        ),
+                        child: ExcludeSemantics(
+                          child: Center(
+                            child: Icon(
+                              Icons.visibility_off,
+                              size: 16,
+                              color: f.color.computeLuminance() > 0.18
+                                  ? Colors.black
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
-          const SizedBox(width: 12),
 
           // A retained editor per row keeps its structural cursor and undo.
           Expanded(
@@ -4377,7 +4406,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
               child: Align(
                 alignment: Alignment.topLeft,
                 child: SingleChildScrollView(
-                  child: _buildLocalAnalysisPanel(cs),
+                  child: ListenableBuilder(
+                    listenable: _analysisViewportRevision,
+                    builder: (context, _) => _buildLocalAnalysisPanel(cs),
+                  ),
                 ),
               ),
             ),
@@ -4590,7 +4622,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         builder: (dialogContext, refreshDialog) {
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
-          return AlertDialog(
+          final keyboard = MediaQuery.viewInsetsOf(dialogContext).bottom;
+          final dialog = AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 40,
+              vertical: 8,
+            ),
             title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
@@ -4653,6 +4691,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Text(resolve('完成')),
               ),
             ],
+          );
+          // Resize in the same frame that EditableText reveals the caret.
+          return Padding(
+            padding: EdgeInsets.only(bottom: keyboard),
+            child: MediaQuery.removeViewInsets(
+              context: dialogContext,
+              removeBottom: true,
+              child: dialog,
+            ),
           );
         },
       ),

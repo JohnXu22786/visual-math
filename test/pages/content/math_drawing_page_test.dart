@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart' hide Viewport;
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,44 @@ Widget _buildTestApp({
       DefaultWidgetsLocalizations.delegate,
     ],
   );
+}
+
+Finder _rowColorButton(String label) => find.byWidgetPredicate(
+  (widget) => widget is IconButton && widget.tooltip == label,
+);
+
+Finder _hiddenEye(Finder button) =>
+    find.descendant(of: button, matching: find.byIcon(Icons.visibility_off));
+
+void _expectColorSemantics(
+  WidgetTester tester,
+  Finder button,
+  String label, {
+  String value = '',
+}) {
+  final node = tester.getSemantics(button);
+  var root = node;
+  while (root.parent != null) {
+    root = root.parent!;
+  }
+  final matches = <SemanticsNode>[];
+  void visit(SemanticsNode current) {
+    if (current.isMergedIntoParent) return;
+    final data = current.getSemanticsData();
+    if (data.tooltip == label || data.label == label) matches.add(current);
+    current.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(root);
+  expect(matches, hasLength(1));
+  final data = matches.single.getSemanticsData();
+  expect(data.tooltip, label);
+  expect(data.label, isEmpty);
+  expect(data.value, value);
+  expect(data.hasAction(SemanticsAction.tap), isTrue);
 }
 
 Future<void> _chooseFormulaAction(
@@ -107,38 +146,373 @@ Widget _testDeleteActions(
 );
 
 void main() {
-  testWidgets('integral picker shows the full formula on narrow screens', (
+  for (final english in [false, true]) {
+    testWidgets(
+      'integral pickers keep long expressions reachable in ${english ? 'English' : 'Chinese'}',
+      (tester) async {
+        const translated = {
+          '绘图工具': 'Drawing tools',
+          '定积分与面积': 'Definite integral and area',
+          '计算类型': 'Calculation type',
+          '定积分（带符号）': 'Signed definite integral',
+          '曲线与 x 轴围成的面积': 'Area enclosed by the curve and the horizontal axis',
+          '两曲线之间的面积': 'Area enclosed between the two selected curves',
+          '函数': 'Function',
+          '第二个函数': 'Second function',
+          '下限': 'Lower bound',
+          '上限': 'Upper bound',
+          '计算': 'Calculate',
+          '取消': 'Cancel',
+          '结果：{value}\n估计绝对误差：{error}':
+              'Result: {value}\nEstimated absolute error: {error}',
+        };
+        String label(String source) =>
+            english ? translated[source] ?? source : source;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 800);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final controller = MathDrawingController();
+        final first = List.filled(18, '1*x').join('+');
+        final second = List.filled(18, '2*x').join('+');
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(english ? 2 : 1)),
+              child: child!,
+            ),
+            home: MathDrawingPage(
+              controller: controller,
+              initialMathematicalMode: false,
+              initialShowWebView: false,
+              options: MathWorkspaceOptions(
+                show3D: false,
+                showFormulaEditor: false,
+                showKeyboard: false,
+                presentation: MathWorkspacePresentation(
+                  labels: MathWorkspaceLabels(translate: label),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        controller.setFormulas([
+          FormulaEntry(rawExpression: first),
+          FormulaEntry(rawExpression: second),
+        ]);
+        await controller.plot();
+        await tester.pumpAndSettle();
+        expect(controller.formulas.map((entry) => entry.rawExpression), [
+          first,
+          second,
+        ]);
+
+        final tools = find.byTooltip(label('绘图工具'));
+        expect(tools.hitTestable(), findsOneWidget);
+        await tester.tap(tools);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label('定积分与面积')));
+        await tester.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        Finder field<T>(String source) => find.ancestor(
+          of: find.descendant(of: dialog, matching: find.text(label(source))),
+          matching: find.byType(DropdownButtonFormField<T>),
+        );
+        Finder button<T>(String source) => find.descendant(
+          of: field<T>(source),
+          matching: find.byType(DropdownButton<T>),
+        );
+        void selected<T>(String source, T value, String text) {
+          final dropdown = tester.widget<DropdownButton<T>>(button<T>(source));
+          expect(dropdown.value, value);
+          expect(dropdown.isExpanded, isTrue);
+          expect(dropdown.itemHeight, isNull);
+          final visible = find
+              .descendant(
+                of: button<T>(source),
+                matching: find.byWidgetPredicate(
+                  (w) =>
+                      w is Text &&
+                      w.data == text &&
+                      w.maxLines == 1 &&
+                      w.overflow == TextOverflow.ellipsis,
+                ),
+              )
+              .hitTestable();
+          expect(visible, findsOneWidget);
+          expect(button<T>(source).hitTestable(), findsOneWidget);
+        }
+
+        Future<void> choose<T>(
+          String source,
+          String text, {
+          required bool multiline,
+        }) async {
+          await tester.ensureVisible(field<T>(source));
+          await tester.pumpAndSettle();
+          expect(button<T>(source).hitTestable(), findsOneWidget);
+          await tester.tap(button<T>(source));
+          await tester.pumpAndSettle();
+          final choice = find
+              .byWidgetPredicate(
+                (w) =>
+                    w is Text &&
+                    w.data == text &&
+                    w.maxLines == null &&
+                    w.overflow != TextOverflow.ellipsis,
+              )
+              .hitTestable();
+          expect(choice, findsOneWidget);
+          final bounds = tester.getRect(choice);
+          if (multiline) {
+            expect(bounds.height, greaterThan(kMinInteractiveDimension));
+          }
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.right, lessThanOrEqualTo(360));
+          expect(bounds.top, greaterThanOrEqualTo(0));
+          expect(bounds.bottom, lessThanOrEqualTo(800));
+          await tester.tap(choice);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        selected<int>('函数', 0, first);
+        selected<DefiniteIntegralKind>(
+          '计算类型',
+          DefiniteIntegralKind.signedIntegral,
+          label('定积分（带符号）'),
+        );
+        await choose<int>('函数', second, multiline: true);
+        selected<int>('函数', 1, second);
+        await tester.tap(find.text(label('计算')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            english ? 'Result: 18.00000000' : '结果：18.00000000',
+          ),
+          findsOneWidget,
+        );
+
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('两曲线之间的面积'),
+          multiline: english,
+        );
+        selected<DefiniteIntegralKind>(
+          '计算类型',
+          DefiniteIntegralKind.areaBetweenCurves,
+          label('两曲线之间的面积'),
+        );
+        await tester.ensureVisible(field<int>('第二个函数'));
+        await tester.pumpAndSettle();
+        selected<int>('第二个函数', 1, second);
+        await choose<int>('第二个函数', first, multiline: true);
+        selected<int>('第二个函数', 0, first);
+        await tester.ensureVisible(field<int>('函数'));
+        await tester.pumpAndSettle();
+        selected<int>('函数', 1, second);
+        await tester.tap(find.text(label('计算')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            english ? 'Result: 9.000000000' : '结果：9.000000000',
+          ),
+          findsOneWidget,
+        );
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('定积分（带符号）'),
+          multiline: false,
+        );
+        expect(field<int>('第二个函数'), findsNothing);
+        await choose<DefiniteIntegralKind>(
+          '计算类型',
+          label('两曲线之间的面积'),
+          multiline: english,
+        );
+        await tester.ensureVisible(field<int>('第二个函数'));
+        await tester.pumpAndSettle();
+        selected<int>('第二个函数', 0, first);
+        await tester.tap(find.text(label('取消')).last);
+        await tester.pumpAndSettle();
+        expect(dialog, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('short integral choices stay compact in a wide dialog', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(360, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
     final controller = MathDrawingController();
-    final expression = List.filled(18, 'x').join('+');
     await tester.pumpWidget(
       _buildTestApp(
-        initialExpression: expression,
+        initialExpression: 'x',
         controller: controller,
-        options: const MathWorkspaceOptions(showFormulaEditor: false),
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
       ),
     );
     await tester.pumpAndSettle();
     await controller.plot();
     await tester.pumpAndSettle();
-    tester
-        .widget<MathCanvas>(find.byType(MathCanvas))
-        .onDefiniteIntegralRequest!();
+    await tester.tap(find.byTooltip('绘图工具'));
     await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-
-    final picker = find.byType(DropdownButtonFormField<int>);
+    await tester.tap(find.text('定积分与面积'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final picker = find.descendant(
+      of: dialog,
+      matching: find.byType(DropdownButton<int>),
+    );
+    final label = find
+        .descendant(
+          of: picker,
+          matching: find.byWidgetPredicate(
+            (w) => w is Text && w.data == 'x' && w.maxLines == 1,
+          ),
+        )
+        .hitTestable();
+    expect(label, findsOneWidget);
+    expect(tester.getSize(label).height, lessThan(kMinInteractiveDimension));
     await tester.tap(picker);
     await tester.pumpAndSettle();
-    final option = find.text(expression).last;
+    final option = find
+        .byWidgetPredicate(
+          (w) => w is Text && w.data == 'x' && w.maxLines == null,
+        )
+        .hitTestable();
+    expect(option, findsOneWidget);
     expect(
       tester.getSize(option).height,
-      greaterThan(kMinInteractiveDimension),
+      lessThanOrEqualTo(kMinInteractiveDimension),
     );
     await tester.tap(option);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('local analysis follows the visible viewport', (tester) async {
+    final callbacks = <MathDrawingSnapshot>[];
+    final controller = MathDrawingController()
+      ..onViewportChanged = callbacks.add;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        controller: controller,
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+
+    Future<void> toggle() async {
+      await tester.tap(find.byTooltip('绘图工具'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('局部分析'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+    }
+
+    await toggle();
+    final minimum = find.textContaining('局部极小值');
+    final canvas = find.byType(MathCanvas);
+    final canvasState = tester.state<MathCanvasState>(canvas);
+    expect(minimum, findsOneWidget);
+    expect(controller.formulas.single.rawExpression, 'x^2');
+
+    Future<void> viewport(Viewport value, {required bool visible}) async {
+      callbacks.clear();
+      controller.setViewport2D(value);
+      await tester.pumpAndSettle();
+      expect(callbacks, hasLength(1));
+      expect(callbacks.single.viewport2D.xMin, value.xMin);
+      expect(callbacks.single.viewport2D.xMax, value.xMax);
+      expect(controller.viewport2D.xMin, value.xMin);
+      expect(controller.viewport2D.xMax, value.xMax);
+      expect(minimum, visible ? findsOneWidget : findsNothing);
+      expect(tester.state<MathCanvasState>(canvas), same(canvasState));
+      expect(controller.formulas.single.rawExpression, 'x^2');
+      expect(tester.takeException(), isNull);
+    }
+
+    await viewport(
+      const Viewport(xMin: 1, yMin: -2, xMax: 5, yMax: 2),
+      visible: false,
+    );
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    await viewport(
+      const Viewport(xMin: -10, yMin: 95, xMax: 10, yMax: 105),
+      visible: false,
+    );
+    expect(canvasState.visibleBounds.$1, lessThan(0));
+    expect(canvasState.visibleBounds.$3, greaterThan(0));
+    expect(canvasState.visibleBounds.$2, greaterThan(0));
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    // The lower region of the canvas is outside the top-left analysis panel.
+    final rect = tester.getRect(canvas);
+    final start = Offset(
+      rect.left + rect.width * 0.75,
+      rect.top + rect.height * 0.75,
+    );
+    final beforePan = canvasState.visibleBounds;
+    await tester.dragFrom(start, Offset(-rect.width * 0.62, 0));
+    await tester.pumpAndSettle();
+    expect(canvasState.visibleBounds.$1, greaterThan(beforePan.$1));
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    expect(minimum, findsNothing);
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    // Zoom around the center moves a near-edge minimum outside the view.
+    await viewport(
+      const Viewport(xMin: -0.25, yMin: -2, xMax: 5.75, yMax: 2),
+      visible: true,
+    );
+    expect(find.byTooltip('放大').hitTestable(), findsOneWidget);
+    final beforeZoom = canvasState.visibleBounds;
+    await tester.tap(find.byTooltip('放大'));
+    await tester.pumpAndSettle();
+    expect(canvasState.visibleBounds.$1, greaterThan(beforeZoom.$1));
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    expect(minimum, findsNothing);
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    await toggle();
+    expect(minimum, findsNothing);
+    controller.setViewport2D(
+      const Viewport(xMin: 1, yMin: -2, xMax: 5, yMax: 2),
+    );
+    await tester.pumpAndSettle();
+    await toggle();
+    expect(minimum, findsNothing);
+    controller.setViewport2D(Viewport.defaultViewport());
+    await tester.pumpAndSettle();
+    expect(minimum, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
@@ -1479,11 +1853,21 @@ void main() {
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
 
-      // Tap eye to toggle
+      await tester.pump();
+      final color = _rowColorButton('公式颜色 1');
+      expect(_hiddenEye(color), findsNothing);
+      _expectColorSemantics(tester, color, '公式颜色 1');
+
       await _chooseFormulaAction(tester, 0, '隐藏公式');
+      expect(_hiddenEye(color), findsOneWidget);
+      _expectColorSemantics(tester, color, '公式颜色 1', value: '公式已隐藏');
       await tester.tap(find.byTooltip('公式操作').first);
       await tester.pumpAndSettle();
       expect(find.text('显示公式'), findsOneWidget);
+      await tester.tap(find.text('显示公式'));
+      await tester.pumpAndSettle();
+      expect(_hiddenEye(color), findsNothing);
+      _expectColorSemantics(tester, color, '公式颜色 1');
     });
 
     testWidgets(
@@ -1771,6 +2155,198 @@ void main() {
       canvas.objects.where((object) => object.formulaRowId != null),
       isEmpty,
     );
+  });
+
+  testWidgets('formula color button opens the picker with Enter', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_buildTestApp());
+    await tester.pumpAndSettle();
+
+    final button = find.byTooltip('公式颜色 1');
+    expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+    final swatch = find.descendant(
+      of: button,
+      matching: find.byType(Container),
+    );
+    Focus.of(tester.element(swatch.last)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+  });
+
+  testWidgets('numbered color targets follow a retained row after deletion', (
+    tester,
+  ) async {
+    const translated = {
+      '公式颜色 {index}': 'Formula color {index}',
+      '选择颜色': 'Select color',
+      '公式已隐藏': 'Formula hidden',
+    };
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        options: MathWorkspaceOptions(
+          presentation: MathWorkspacePresentation(
+            labels: MathWorkspaceLabels(
+              translate: (source) => translated[source] ?? source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byIcon(Icons.add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+
+    final editors = find.byType(MathFormulaField);
+    final second = tester.state<MathFormulaFieldState>(editors.at(1));
+    final source = find.descendant(
+      of: editors.at(1),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(source, 'cos(x)');
+    await tester.pumpAndSettle();
+
+    Finder colorButton(int index) => find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'Formula color $index',
+    );
+    BoxDecoration dot(int index) {
+      final icon = tester.widget<IconButton>(colorButton(index)).icon;
+      return (icon as Container).decoration! as BoxDecoration;
+    }
+
+    expect(tester.getSize(colorButton(1)).shortestSide, 48);
+    expect(tester.getSize(colorButton(2)).shortestSide, 48);
+    final draft = dot(2);
+    expect(draft.border, isNotNull);
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    expect(_hiddenEye(colorButton(2)), findsNothing);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+    _expectColorSemantics(tester, colorButton(2), 'Formula color 2');
+
+    // Visibility changes replot and commit the existing formula.
+    await _chooseFormulaAction(tester, 1, '隐藏公式');
+    final committed = dot(2);
+    expect(committed.color, draft.color);
+    expect(committed.border, isNull);
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    expect(_hiddenEye(colorButton(2)), findsOneWidget);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+    _expectColorSemantics(
+      tester,
+      colorButton(2),
+      'Formula color 2',
+      value: 'Formula hidden',
+    );
+
+    await _chooseFormulaAction(tester, 0, '删除公式');
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+
+    expect(colorButton(2), findsNothing);
+    expect(editors, findsOneWidget);
+    expect(tester.state<MathFormulaFieldState>(editors), same(second));
+    expect(tester.widget<MathFormulaField>(editors).controller.text, 'cos(x)');
+    expect(dot(1).color, draft.color);
+    expect(dot(1).border, committed.border);
+    expect(_hiddenEye(colorButton(1)), findsOneWidget);
+    _expectColorSemantics(
+      tester,
+      colorButton(1),
+      'Formula color 1',
+      value: 'Formula hidden',
+    );
+
+    // Editing the retained row must still draw the same draft outline.
+    final retainedSource = find.descendant(
+      of: editors,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(retainedSource, 'cos(x)+1');
+    await tester.pumpAndSettle();
+    expect(dot(1).border, draft.border);
+    expect(dot(1).color, draft.color);
+    expect(_hiddenEye(colorButton(1)), findsOneWidget);
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).size, 16);
+
+    Future<void> chooseColor(Color color) async {
+      final swatch = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byWidgetPredicate((widget) {
+          if (widget is! Container) return false;
+          final decoration = widget.decoration;
+          return decoration is BoxDecoration &&
+              decoration.shape == BoxShape.circle &&
+              decoration.color == color;
+        }),
+      );
+      expect(swatch, findsOneWidget);
+      await tester.tap(swatch);
+      await tester.pumpAndSettle();
+      expect(dot(1).color, color);
+      expect(_hiddenEye(colorButton(1)), findsOneWidget);
+      _expectColorSemantics(
+        tester,
+        colorButton(1),
+        'Formula color 1',
+        value: 'Formula hidden',
+      );
+    }
+
+    // Touch the hidden target outside the 22dp dot, then recolor it.
+    final hiddenTarget = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(hiddenTarget.left + 6, hiddenTarget.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    await chooseColor(const Color(0xFFFF9800));
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).color, Colors.black);
+
+    final icon = tester.widget<IconButton>(colorButton(1)).icon;
+    Focus.of(tester.element(find.byWidget(icon))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    await chooseColor(const Color(0xFF3F51B5));
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).color, Colors.white);
+
+    // The remaining row is still hidden, so its menu offers Show.
+    await _chooseFormulaAction(tester, 0, '显示公式');
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+
+    final target = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(target.left + 6, target.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden color button keeps its narrow touch target', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(_buildTestApp(initialExpression: 'x'));
+    await tester.pumpAndSettle();
+    final button = _rowColorButton('公式颜色 1');
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
+
+    expect(tester.getSize(button), const Size(48, 48));
+    expect(button.hitTestable(), findsOneWidget);
+    expect(_hiddenEye(button), findsOneWidget);
+    _expectColorSemantics(tester, button, '公式颜色 1', value: '公式已隐藏');
+    final rect = tester.getRect(button);
+    await tester.tapAt(Offset(rect.left + 6, rect.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -2344,6 +2920,43 @@ void main() {
       );
     },
   );
+
+  testWidgets('3D drawing sends a disconnected pole mesh to the canvas', (
+    tester,
+  ) async {
+    const pole = 0.1;
+    const expression = '1/(x-0.1)';
+    await tester.pumpWidget(_buildTestApp(initialExpression: expression));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await _plotWithKeyboard(tester, 0);
+
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final surface = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
+    expect(surface.type, Object3DType.surface);
+    expect(surface.vertices, hasLength(31 * 31));
+    expect(surface.indices, hasLength(29 * 30 * 6));
+    var leftTriangles = 0;
+    var rightTriangles = 0;
+    for (var i = 0; i < surface.indices.length; i += 3) {
+      final a = surface.vertices[surface.indices[i]].x < pole;
+      final b = surface.vertices[surface.indices[i + 1]].x < pole;
+      final c = surface.vertices[surface.indices[i + 2]].x < pole;
+      expect(b, a);
+      expect(c, a);
+      if (a) {
+        leftTriangles++;
+      } else {
+        rightTriangles++;
+      }
+    }
+    expect(leftTriangles, 15 * 30 * 2);
+    expect(rightTriangles, 14 * 30 * 2);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('legacy unmarked objects and attachments survive plotting', (
     tester,
