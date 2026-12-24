@@ -8116,6 +8116,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                   if (_currentTool == ConstructionTool.move &&
                       selectedObject != null)
                     Positioned(
+                      top: 8,
                       left: 8,
                       bottom: 8,
                       right: 60,
@@ -8426,10 +8427,12 @@ class _SolidStyleControlsState extends State<_SolidStyleControls> {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
       ),
-      child: Padding(
+      child: SingleChildScrollView(
+        primary: false,
         padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
@@ -8452,21 +8455,28 @@ class _SolidStyleControlsState extends State<_SolidStyleControls> {
                 ),
               ],
             ),
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 4,
               children: [
-                IconButton(
-                  key: const ValueKey('solid-fill-color'),
-                  tooltip: _label('选择填充颜色'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _showColorPicker,
-                  icon: Icon(
-                    Icons.palette_outlined,
-                    color: Color(widget.object.color),
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: const ValueKey('solid-fill-color'),
+                      tooltip: _label('选择填充颜色'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _showColorPicker,
+                      icon: Icon(
+                        Icons.palette_outlined,
+                        color: Color(widget.object.color),
+                      ),
+                    ),
+                    Flexible(child: Text(_label('填充色'))),
+                  ],
                 ),
-                Text(_label('填充色')),
-                if (_hasEdges) ...[
-                  const Spacer(),
+                if (_hasEdges)
                   SizedBox(
                     width: 86,
                     height: 50,
@@ -8509,7 +8519,6 @@ class _SolidStyleControlsState extends State<_SolidStyleControls> {
                       ),
                     ),
                   ),
-                ],
               ],
             ),
             if (_hasEdges)
@@ -8523,7 +8532,7 @@ class _SolidStyleControlsState extends State<_SolidStyleControls> {
                     },
                     visualDensity: VisualDensity.compact,
                   ),
-                  Text(_label('显示棱')),
+                  Flexible(child: Text(_label('显示棱'))),
                 ],
               ),
           ],
