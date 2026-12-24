@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:visual_math/visual_math.dart';
 import 'package:visual_math_example/main.dart';
 import 'package:visual_math_example/update_checker.dart';
@@ -23,6 +24,127 @@ Future<void> _pumpToShell(WidgetTester tester, VisualMathExampleApp app) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+const _previewKey = 'flutter.visual_math_accept_preview_updates';
+const _previewLabel = 'Preview Updates';
+const _checkLabel = 'Check for updates';
+
+Finder _tile(String label) => find.widgetWithText(ListTile, label);
+Finder _previewSwitch() =>
+    find.descendant(of: _tile(_previewLabel), matching: find.byType(Switch));
+
+Future<void> _settings(WidgetTester tester) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byType(NavigationRail),
+      matching: find.text('Settings'),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+Future<void> _reveal(WidgetTester tester, String label) async {
+  final scrollable = find.descendant(
+    of: find.byType(ListView).hitTestable(),
+    matching: find.byType(Scrollable),
+  );
+  expect(scrollable, findsOneWidget);
+  final position = tester.state<ScrollableState>(scrollable).position;
+  position.jumpTo(position.minScrollExtent);
+  await tester.pump();
+  await tester.scrollUntilVisible(
+    _tile(label),
+    250,
+    scrollable: scrollable,
+    maxScrolls: 40,
+  );
+  await tester.ensureVisible(_tile(label));
+  await tester.pump();
+  expect(_tile(label).hitTestable(), findsOneWidget);
+}
+
+Future<void> _toggle(WidgetTester tester, {bool switchControl = false}) async {
+  await _reveal(tester, _previewLabel);
+  await tester.tap(switchControl ? _previewSwitch() : find.text(_previewLabel));
+  await tester.pump();
+  await tester.pump();
+}
+
+Future<void> _check(WidgetTester tester) async {
+  await _reveal(tester, _checkLabel);
+  expect(tester.widget<ListTile>(_tile(_checkLabel)).onTap, isNotNull);
+  await tester.tap(find.text(_checkLabel));
+  await tester.pump();
+}
+
+Future<void> _expectChecking(WidgetTester tester, bool checking) async {
+  await _reveal(tester, _checkLabel);
+  expect(
+    tester.widget<ListTile>(_tile(_checkLabel)).onTap,
+    checking ? isNull : isNotNull,
+  );
+  expect(
+    find.descendant(
+      of: _tile(_checkLabel),
+      matching: find.byType(CircularProgressIndicator),
+    ),
+    checking ? findsOneWidget : findsNothing,
+  );
+}
+
+http.Response _previewResponse() => http.Response(
+  '[{"tag_name":"v99.0.0-beta","prerelease":true,'
+  '"html_url":"https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0-beta"}]',
+  200,
+);
+
+class _PreviewStore extends InMemorySharedPreferencesStore {
+  _PreviewStore(bool enabled, {String language = 'en'})
+    : super.withData({
+        'flutter.visual_math_app_language': language,
+        _previewKey: enabled,
+        'flutter.preview_control': 'unchanged',
+      });
+
+  final calls = <bool>[];
+  final gates = <Completer<bool>>[];
+  bool gateInitialRead = false;
+  bool failReads = false;
+  int reads = 0;
+  final readGate = Completer<void>();
+
+  @override
+  Future<Map<String, Object>> getAll() async {
+    if (failReads) throw StateError('Read failed');
+    final snapshot = await super.getAll();
+    if (++reads >= 3 && gateInitialRead) await readGate.future;
+    return snapshot;
+  }
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == _previewKey) {
+      expect(valueType, 'Bool');
+      calls.add(value as bool);
+      final gate = Completer<bool>();
+      gates.add(gate);
+      if (!await gate.future) return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+
+  Future<Map<String, Object>> persisted() => super.getAll();
+}
+
+void _bindPreviewStore(_PreviewStore store) {
+  final original = SharedPreferencesStorePlatform.instance;
+  SharedPreferences.resetStatic();
+  SharedPreferencesStorePlatform.instance = store;
+  addTearDown(() {
+    SharedPreferencesStorePlatform.instance = original;
+    SharedPreferences.resetStatic();
+  });
+}
+
 void main() {
   final previousWebViewPlatform = InAppWebViewPlatform.instance;
   InAppWebViewPlatform.instance = _NoopWebViewPlatform();
@@ -37,64 +159,464 @@ void main() {
     }),
   );
 
-  for (final pending in [false, true]) {
-    testWidgets(
-      'preview opt-out discards ${pending ? 'pending' : 'cached'} releases',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({
-          'visual_math_app_language': 'en',
-          'visual_math_accept_preview_updates': true,
-          if (!pending) 'visual_math_skipped_update_version': '99.0.0-beta',
-        });
-        final response = Completer<http.Response>();
-        final preview = http.Response(
-          '[{"tag_name":"v99.0.0-beta","prerelease":true,'
-          '"html_url":"https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0-beta"}]',
-          200,
-        );
-        if (!pending) response.complete(preview);
-        var requested = false;
-        await http.runWithClient(
-          () => _pumpToShell(
-            tester,
-            VisualMathExampleApp(
-              startupAudit: (_) async =>
-                  const MathDrawingStoreAudit(documents: [], findings: []),
-            ),
-          ),
-          () => MockClient((_) {
-            requested = true;
-            return response.future;
-          }),
-        );
-        expect(requested, isTrue);
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.text('Settings'),
+  testWidgets('cached preview opt-out clears badge and permits stable check', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'visual_math_accept_preview_updates': true,
+      'visual_math_skipped_update_version': '99.0.0-beta',
+    });
+    var requests = 0;
+    var stable = 0;
+    await http.runWithClient(
+      () async {
+        await _pumpToShell(
+          tester,
+          VisualMathExampleApp(
+            startupAudit: (_) async =>
+                const MathDrawingStoreAudit(documents: [], findings: []),
+            releaseFetcher: () async {
+              stable++;
+              return _release(visualMathVersion);
+            },
           ),
         );
-        await tester.pump(const Duration(milliseconds: 300));
-        final toggle = find.text('Preview Updates');
-        await tester.scrollUntilVisible(
-          toggle,
-          300,
-          scrollable: find.byType(Scrollable).last,
-        );
-        await tester.ensureVisible(toggle);
-        await tester.pump();
-        final available = find.text('Version 99.0.0-beta is available');
-        if (!pending) expect(available, findsOneWidget);
-        await tester.tap(toggle);
-        await tester.pump(const Duration(milliseconds: 300));
-        if (pending) response.complete(preview);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('Update available'), findsNothing);
-        expect(available, findsNothing);
+        expect(requests, 1);
+        await _settings(tester);
+        await _reveal(tester, _checkLabel);
+        expect(find.text('Version 99.0.0-beta is available'), findsOneWidget);
+        await _toggle(tester, switchControl: true);
+        expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+        await _reveal(tester, _checkLabel);
+        expect(find.text('Version 99.0.0-beta is available'), findsNothing);
         expect(
           find.text('Current version v$visualMathVersion'),
           findsOneWidget,
+        );
+        await _check(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(stable, 1);
+        expect(find.text('Update available'), findsNothing);
+        expect(find.text('You are using the latest version.'), findsOneWidget);
+      },
+      () => MockClient((request) async {
+        expect(request.url.path, endsWith('/releases'));
+        requests++;
+        return _previewResponse();
+      }),
+    );
+  });
+
+  testWidgets('pending startup preview is discarded after opt-out', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'visual_math_accept_preview_updates': true,
+    });
+    final old = Completer<http.Response>();
+    final stable = Completer<GithubReleaseInfo>();
+    var previewRequests = 0;
+    var stableRequests = 0;
+    await http.runWithClient(
+      () async {
+        await _pumpToShell(
+          tester,
+          VisualMathExampleApp(
+            startupAudit: (_) async =>
+                const MathDrawingStoreAudit(documents: [], findings: []),
+            releaseFetcher: () {
+              stableRequests++;
+              return stable.future;
+            },
+          ),
+        );
+        expect(previewRequests, 1);
+        await _settings(tester);
+        await _expectChecking(tester, true);
+        await _toggle(tester);
+        await _check(tester);
+        expect(stableRequests, 1);
+        old.complete(_previewResponse());
+        await tester.pump();
+        await _expectChecking(tester, true);
+        expect(find.text('Update available'), findsNothing);
+        stable.complete(_release(visualMathVersion));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await _expectChecking(tester, false);
+        expect(find.text('Version 99.0.0-beta is available'), findsNothing);
+        expect(
+          find.text('Current version v$visualMathVersion'),
+          findsOneWidget,
+        );
+      },
+      () => MockClient((request) {
+        expect(request.url.path, endsWith('/releases'));
+        previewRequests++;
+        return old.future;
+      }),
+    );
+  });
+
+  for (final staleFirst in [true, false]) {
+    for (final staleError in [true, false]) {
+      testWidgets(
+        'preview opt-out ignores stale ${staleError ? 'error' : 'release'} '
+        '${staleFirst ? 'before' : 'after'} stable result',
+        (tester) async {
+          final old = Completer<http.Response>();
+          final fresh = Completer<GithubReleaseInfo>();
+          var stableCalls = 0;
+          var previewCalls = 0;
+          await http.runWithClient(
+            () async {
+              await _pumpToShell(
+                tester,
+                VisualMathExampleApp(
+                  startupAudit: (_) async =>
+                      const MathDrawingStoreAudit(documents: [], findings: []),
+                  releaseFetcher: () {
+                    stableCalls++;
+                    return stableCalls == 1
+                        ? Future.value(_release(visualMathVersion))
+                        : fresh.future;
+                  },
+                ),
+              );
+              await _settings(tester);
+              await _toggle(tester);
+              await _check(tester);
+              expect(previewCalls, 1);
+              await _expectChecking(tester, true);
+              await _toggle(tester, switchControl: true);
+              await _expectChecking(tester, false);
+              await _check(tester);
+              expect(stableCalls, 2);
+              await _expectChecking(tester, true);
+              void finishOld() {
+                if (staleError) {
+                  old.completeError(StateError('stale preview failed'));
+                } else {
+                  old.complete(_previewResponse());
+                }
+              }
+
+              if (staleFirst) {
+                finishOld();
+                await tester.pump();
+                await _expectChecking(tester, true);
+              }
+              fresh.complete(_release('98.0.0'));
+              await tester.pump();
+              await tester.pump(const Duration(milliseconds: 300));
+              expect(find.text('Update available'), findsOneWidget);
+              if (!staleFirst) {
+                finishOld();
+                await tester.pump();
+                expect(find.text('Update available'), findsOneWidget);
+              }
+              expect(find.text('99.0.0-beta'), findsNothing);
+              expect(
+                find.text(
+                  'Could not check for updates. Please try again later.',
+                ),
+                findsNothing,
+              );
+              await tester.tap(find.text('Later'));
+              await tester.pump(const Duration(milliseconds: 300));
+              await _expectChecking(tester, false);
+              expect(find.text('Version 98.0.0 is available'), findsOneWidget);
+              expect(
+                find.text('Version 99.0.0-beta is available'),
+                findsNothing,
+              );
+            },
+            () => MockClient((request) {
+              expect(request.url.path, endsWith('/releases'));
+              previewCalls++;
+              return old.future;
+            }),
+          );
+        },
+      );
+    }
+  }
+
+  testWidgets('preview opt-in ignores stale stable response', (tester) async {
+    final old = Completer<GithubReleaseInfo>();
+    final preview = Completer<http.Response>();
+    var requests = 0;
+    await http.runWithClient(
+      () async {
+        await _pumpToShell(
+          tester,
+          VisualMathExampleApp(
+            startupAudit: (_) async =>
+                const MathDrawingStoreAudit(documents: [], findings: []),
+            releaseFetcher: () => old.future,
+          ),
+        );
+        await _settings(tester);
+        await _toggle(tester);
+        await _check(tester);
+        expect(requests, 1);
+        old.complete(_release('98.0.0'));
+        await tester.pump();
+        await _expectChecking(tester, true);
+        expect(find.text('Update available'), findsNothing);
+        preview.complete(_previewResponse());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Update available'), findsOneWidget);
+        await tester.tap(find.text('Later'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await _expectChecking(tester, false);
+        expect(find.text('Version 99.0.0-beta is available'), findsOneWidget);
+      },
+      () => MockClient((request) {
+        expect(request.url.path, endsWith('/releases'));
+        requests++;
+        return preview.future;
+      }),
+    );
+  });
+
+  testWidgets('preview writes serialize and rollback to confirmed value', (
+    tester,
+  ) async {
+    final store = _PreviewStore(false);
+    _bindPreviewStore(store);
+    Future<void> open() async {
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async => _release(visualMathVersion),
+        ),
+      );
+      await _settings(tester);
+    }
+
+    await open();
+    await _toggle(tester);
+    await _toggle(tester, switchControl: true);
+    await _toggle(tester);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+    expect(store.calls, [true]);
+    store.gates[0].complete(false);
+    await tester.pump();
+    await tester.pump();
+    expect(store.calls, [true, false]);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+    store.gates[1].completeError(StateError('write failed'));
+    await tester.pump();
+    await tester.pump();
+    expect(store.calls, [true, false, true]);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+    expect((await store.persisted())[_previewKey], isFalse);
+    store.gates[2].complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect((await store.persisted())[_previewKey], isTrue);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+
+    await _toggle(tester);
+    await _toggle(tester, switchControl: true);
+    expect(store.calls, [true, false, true, false]);
+    store.gates[3].complete(false);
+    await tester.pump();
+    await tester.pump();
+    expect(store.calls, [true, false, true, false, true]);
+    store.gates[4].completeError(StateError('write failed'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+    expect((await store.persisted())[_previewKey], isTrue);
+    expect((await store.persisted())['flutter.preview_control'], 'unchanged');
+    expect(
+      find.text('Could not save this setting. Please try again.'),
+      findsOneWidget,
+    );
+    await _toggle(tester);
+    expect(store.calls.last, isFalse);
+    store.gates[5].complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect((await store.persisted())[_previewKey], isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    SharedPreferences.resetStatic();
+    await open();
+    await _reveal(tester, _previewLabel);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+    expect(store.calls, [true, false, true, false, true, false]);
+    expect((await store.persisted())['flutter.preview_control'], 'unchanged');
+  });
+
+  testWidgets('late initial preview read cannot overwrite new intent', (
+    tester,
+  ) async {
+    final store = _PreviewStore(true)..gateInitialRead = true;
+    _bindPreviewStore(store);
+    await _pumpToShell(
+      tester,
+      VisualMathExampleApp(
+        startupAudit: (_) async =>
+            const MathDrawingStoreAudit(documents: [], findings: []),
+        releaseFetcher: () async => _release(visualMathVersion),
+      ),
+    );
+    await _settings(tester);
+    expect(store.reads, greaterThanOrEqualTo(3));
+    await _toggle(tester);
+    await _toggle(tester, switchControl: true);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+    expect(store.calls, isEmpty);
+    store.gateInitialRead = false;
+    store.readGate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(store.calls, [true]);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+    store.gates[0].complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect(store.calls, [true, false]);
+    store.gates[1].complete(false);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Switch>(_previewSwitch()).value, isTrue);
+    expect((await store.persisted())[_previewKey], isTrue);
+    expect((await store.persisted())['flutter.preview_control'], 'unchanged');
+    // A later successful change remains possible after the failed intent.
+    await _toggle(tester);
+    store.gates[2].complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect((await store.persisted())[_previewKey], isFalse);
+    expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+  });
+
+  testWidgets(
+    'preview failure keeps confirmed value with Chinese feedback even if reload fails',
+    (tester) async {
+      final store = _PreviewStore(false, language: 'zh');
+      _bindPreviewStore(store);
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async => _release(visualMathVersion),
+        ),
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('设置'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await _reveal(tester, '接收预览版');
+      final toggle = find.descendant(
+        of: _tile('接收预览版'),
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      expect(store.calls, [true]);
+      store.failReads = true;
+      store.gates.single.complete(false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect((await store.persisted())[_previewKey], isFalse);
+      expect(find.text('无法保存此设置，请重试。'), findsOneWidget);
+      store.failReads = false;
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(store.calls, [true, true]);
+      store.gates[1].complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect((await store.persisted())[_previewKey], isTrue);
+    },
+  );
+
+  for (final throws in [false, true]) {
+    testWidgets(
+      'fast preview waits for durable opt-in, then ${throws ? 'throw' : 'false'} rolls back',
+      (tester) async {
+        final store = _PreviewStore(false);
+        _bindPreviewStore(store);
+        var previewRequests = 0;
+        await http.runWithClient(
+          () async {
+            await _pumpToShell(
+              tester,
+              VisualMathExampleApp(
+                startupAudit: (_) async =>
+                    const MathDrawingStoreAudit(documents: [], findings: []),
+                releaseFetcher: () async => _release(visualMathVersion),
+              ),
+            );
+            await _settings(tester);
+            await _toggle(tester);
+            await _check(tester);
+            expect(store.calls, [true]);
+            expect(previewRequests, 1);
+            await _expectChecking(tester, true);
+            expect(find.text('Update available'), findsNothing);
+            expect(find.text('Version 99.0.0-beta is available'), findsNothing);
+            expect((await store.persisted())[_previewKey], isFalse);
+
+            if (throws) {
+              store.gates[0].completeError(StateError('write failed'));
+            } else {
+              store.gates[0].complete(false);
+            }
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            await _expectChecking(tester, false);
+            expect(find.text('Update available'), findsNothing);
+            expect(find.text('Version 99.0.0-beta is available'), findsNothing);
+            expect(
+              find.text('Current version v$visualMathVersion'),
+              findsOneWidget,
+            );
+            expect((await store.persisted())[_previewKey], isFalse);
+            await _reveal(tester, _previewLabel);
+            expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
+
+            await _toggle(tester, switchControl: true);
+            await _check(tester);
+            expect(store.calls, [true, true]);
+            expect(previewRequests, 2);
+            await _expectChecking(tester, true);
+            expect(find.text('Update available'), findsNothing);
+            store.gates[1].complete(true);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            expect((await store.persisted())[_previewKey], isTrue);
+            expect(find.text('Update available'), findsOneWidget);
+            await tester.tap(find.text('Later'));
+            await tester.pump(const Duration(milliseconds: 300));
+            await _expectChecking(tester, false);
+            expect(
+              find.text('Version 99.0.0-beta is available'),
+              findsOneWidget,
+            );
+          },
+          () => MockClient((request) async {
+            expect(request.url.path, endsWith('/releases'));
+            previewRequests++;
+            return _previewResponse();
+          }),
         );
       },
     );
