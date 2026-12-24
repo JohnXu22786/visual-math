@@ -106,6 +106,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final ScrollController _formulaScroll = ScrollController();
   Size? _workspaceSize;
   bool _showLocalAnalysis = false;
+  final _analysisViewportRevision = ValueNotifier<int>(0);
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
@@ -392,6 +393,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     _formulaScroll.dispose();
     _analysisXController.dispose();
+    _analysisViewportRevision.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -1215,6 +1217,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _syncController();
+    if (mounted && _showLocalAnalysis) _analysisViewportRevision.value++;
     widget.controller?.onViewportChanged?.call(_makeSnapshot());
   }
 
@@ -3966,6 +3969,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       itemCount:
           (widget.options.showFormulaEditor ? _formulas.length : 0) +
           (showParameters ? 1 : 0),
+      findChildIndexCallback: (key) {
+        if (!widget.options.showFormulaEditor) return null;
+        final index = _formulas.indexWhere((formula) => formula.rowKey == key);
+        return index < 0 ? null : index;
+      },
       itemBuilder: (_, index) =>
           widget.options.showFormulaEditor && index < _formulas.length
           ? _buildFormulaRow(cs, index)
@@ -4024,25 +4032,46 @@ class MathDrawingPageState extends State<MathDrawingPage>
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          // ---- Left spacing before color indicator ----
-          const SizedBox(width: 4),
-
-          // ---- Color indicator (tappable) ----
-          GestureDetector(
-            onTap: () => _showColorPicker(index),
-            child: Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: f.color,
-                shape: BoxShape.circle,
-                border: hasChanged
-                    ? Border.all(color: cs.primary, width: 2)
-                    : null,
+          SizedBox.square(
+            dimension: MathUiTokens.swatchTapTarget,
+            child: IconButton(
+              tooltip: widget.options.presentation.labels.withIndex(
+                widget.options.presentation.labels.formulaColorLabel,
+                index + 1,
+              ),
+              onPressed: () => _showColorPicker(index),
+              iconSize: 22,
+              icon: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: f.color,
+                  shape: BoxShape.circle,
+                  border: hasChanged
+                      ? Border.all(color: cs.primary, width: 2)
+                      : null,
+                ),
+                child: f.visible
+                    ? null
+                    : Semantics(
+                        value: widget.options.presentation.labels.resolve(
+                          '公式已隐藏',
+                        ),
+                        child: ExcludeSemantics(
+                          child: Center(
+                            child: Icon(
+                              Icons.visibility_off,
+                              size: 16,
+                              color: f.color.computeLuminance() > 0.18
+                                  ? Colors.black
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
-          const SizedBox(width: 12),
 
           // A retained editor per row keeps its structural cursor and undo.
           Expanded(
@@ -4173,16 +4202,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
-              PopupMenuItem(
-                value: 'domain',
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(Icons.tune),
-                  title: Text(
-                    widget.options.presentation.labels.resolve('设置定义域'),
+              if (_currentView == ViewMode.mode2D)
+                PopupMenuItem(
+                  value: 'domain',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.tune),
+                    title: Text(
+                      widget.options.presentation.labels.resolve('设置定义域'),
+                    ),
                   ),
                 ),
-              ),
               const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'remove',
@@ -4377,7 +4407,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
               child: Align(
                 alignment: Alignment.topLeft,
                 child: SingleChildScrollView(
-                  child: _buildLocalAnalysisPanel(cs),
+                  child: ListenableBuilder(
+                    listenable: _analysisViewportRevision,
+                    builder: (context, _) => _buildLocalAnalysisPanel(cs),
+                  ),
                 ),
               ),
             ),
@@ -4590,7 +4623,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         builder: (dialogContext, refreshDialog) {
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
-          return AlertDialog(
+          final keyboard = MediaQuery.viewInsetsOf(dialogContext).bottom;
+          final dialog = AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 40,
+              vertical: 8,
+            ),
             title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
@@ -4653,6 +4692,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Text(resolve('完成')),
               ),
             ],
+          );
+          // Resize in the same frame that EditableText reveals the caret.
+          return Padding(
+            padding: EdgeInsets.only(bottom: keyboard),
+            child: MediaQuery.removeViewInsets(
+              context: dialogContext,
+              removeBottom: true,
+              child: dialog,
+            ),
           );
         },
       ),
@@ -4743,19 +4791,28 @@ class MathDrawingPageState extends State<MathDrawingPage>
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
           final labels = widget.options.presentation.labels;
-          Widget functionPicker(
+          final expressions = {
+            for (var i = 0; i < functions.length; i++)
+              i: functions[i].rawExpression,
+          };
+
+          Widget picker<T>(
             String title,
-            int selected,
-            ValueChanged<int> onChanged,
-          ) => DropdownButtonFormField<int>(
+            T selected,
+            Map<T, String> choices,
+            ValueChanged<T> onChanged,
+          ) => DropdownButtonFormField<T>(
             initialValue: selected,
+            isExpanded: true,
+            itemHeight: null,
             decoration: InputDecoration(labelText: title),
+            selectedItemBuilder: (_) => [
+              for (final label in choices.values)
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ],
             items: [
-              for (var i = 0; i < functions.length; i++)
-                DropdownMenuItem(
-                  value: i,
-                  child: Text(functions[i].rawExpression),
-                ),
+              for (final choice in choices.entries)
+                DropdownMenuItem(value: choice.key, child: Text(choice.value)),
             ],
             onChanged: (value) {
               if (value != null) onChanged(value);
@@ -4771,35 +4828,30 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonFormField<DefiniteIntegralKind>(
-                      initialValue: kind,
-                      decoration: InputDecoration(labelText: resolve('计算类型')),
-                      items: [
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.signedIntegral,
-                          child: Text(resolve('定积分（带符号）')),
+                    picker(
+                      resolve('计算类型'),
+                      kind,
+                      {
+                        DefiniteIntegralKind.signedIntegral: resolve(
+                          '定积分（带符号）',
                         ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaUnderCurve,
-                          child: Text(resolve('曲线与 x 轴围成的面积')),
+                        DefiniteIntegralKind.areaUnderCurve: resolve(
+                          '曲线与 x 轴围成的面积',
                         ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaBetweenCurves,
-                          child: Text(resolve('两曲线之间的面积')),
+                        DefiniteIntegralKind.areaBetweenCurves: resolve(
+                          '两曲线之间的面积',
                         ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setDialogState(() {
-                            kind = value;
-                            result = null;
-                            inputError = null;
-                          });
-                        }
+                      },
+                      (value) {
+                        setDialogState(() {
+                          kind = value;
+                          result = null;
+                          inputError = null;
+                        });
                       },
                     ),
                     const SizedBox(height: 8),
-                    functionPicker(resolve('函数'), firstIndex, (value) {
+                    picker(resolve('函数'), firstIndex, expressions, (value) {
                       setDialogState(() {
                         firstIndex = value;
                         result = null;
@@ -4808,7 +4860,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                     }),
                     if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
                       const SizedBox(height: 8),
-                      functionPicker(resolve('第二个函数'), secondIndex, (value) {
+                      picker(resolve('第二个函数'), secondIndex, expressions, (
+                        value,
+                      ) {
                         setDialogState(() {
                           secondIndex = value;
                           result = null;
