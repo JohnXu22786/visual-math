@@ -106,6 +106,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final ScrollController _formulaScroll = ScrollController();
   Size? _workspaceSize;
   bool _showLocalAnalysis = false;
+  final _analysisViewportRevision = ValueNotifier<int>(0);
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
@@ -392,6 +393,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     _formulaScroll.dispose();
     _analysisXController.dispose();
+    _analysisViewportRevision.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -1215,6 +1217,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _syncController();
+    if (mounted && _showLocalAnalysis) _analysisViewportRevision.value++;
     widget.controller?.onViewportChanged?.call(_makeSnapshot());
   }
 
@@ -3139,15 +3142,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
         mathematical: _mathMode,
         showWebView: widget.initialShowWebView,
         onClipboard: (editor, action, isTargetActive) async {
+          if (!mounted || !isTargetActive()) return;
           try {
             await editor.clipboard(
               action,
-              isTargetActive: isTargetActive,
+              isTargetActive: () => mounted && isTargetActive(),
               clipboardReader: widget.options.clipboardReader,
               clipboardWriter: widget.options.clipboardWriter,
             );
           } catch (error) {
-            _showClipboardError(error);
+            if (mounted && isTargetActive()) _showClipboardError(error);
           }
         },
         labelResolver: widget.options.presentation.labels.resolve,
@@ -3982,6 +3986,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       itemCount:
           (widget.options.showFormulaEditor ? _formulas.length : 0) +
           (showParameters ? 1 : 0),
+      findChildIndexCallback: (key) {
+        if (!widget.options.showFormulaEditor) return null;
+        final index = _formulas.indexWhere((formula) => formula.rowKey == key);
+        return index < 0 ? null : index;
+      },
       itemBuilder: (_, index) =>
           widget.options.showFormulaEditor && index < _formulas.length
           ? _buildFormulaRow(cs, index)
@@ -4040,25 +4049,46 @@ class MathDrawingPageState extends State<MathDrawingPage>
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          // ---- Left spacing before color indicator ----
-          const SizedBox(width: 4),
-
-          // ---- Color indicator (tappable) ----
-          GestureDetector(
-            onTap: () => _showColorPicker(index),
-            child: Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: f.color,
-                shape: BoxShape.circle,
-                border: hasChanged
-                    ? Border.all(color: cs.primary, width: 2)
-                    : null,
+          SizedBox.square(
+            dimension: MathUiTokens.swatchTapTarget,
+            child: IconButton(
+              tooltip: widget.options.presentation.labels.withIndex(
+                widget.options.presentation.labels.formulaColorLabel,
+                index + 1,
+              ),
+              onPressed: () => _showColorPicker(index),
+              iconSize: 22,
+              icon: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: f.color,
+                  shape: BoxShape.circle,
+                  border: hasChanged
+                      ? Border.all(color: cs.primary, width: 2)
+                      : null,
+                ),
+                child: f.visible
+                    ? null
+                    : Semantics(
+                        value: widget.options.presentation.labels.resolve(
+                          '公式已隐藏',
+                        ),
+                        child: ExcludeSemantics(
+                          child: Center(
+                            child: Icon(
+                              Icons.visibility_off,
+                              size: 16,
+                              color: f.color.computeLuminance() > 0.18
+                                  ? Colors.black
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
-          const SizedBox(width: 12),
 
           // A retained editor per row keeps its structural cursor and undo.
           Expanded(
@@ -4189,16 +4219,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
-              PopupMenuItem(
-                value: 'domain',
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(Icons.tune),
-                  title: Text(
-                    widget.options.presentation.labels.resolve('设置定义域'),
+              if (_currentView == ViewMode.mode2D)
+                PopupMenuItem(
+                  value: 'domain',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.tune),
+                    title: Text(
+                      widget.options.presentation.labels.resolve('设置定义域'),
+                    ),
                   ),
                 ),
-              ),
               const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'remove',
@@ -4393,7 +4424,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
               child: Align(
                 alignment: Alignment.topLeft,
                 child: SingleChildScrollView(
-                  child: _buildLocalAnalysisPanel(cs),
+                  child: ListenableBuilder(
+                    listenable: _analysisViewportRevision,
+                    builder: (context, _) => _buildLocalAnalysisPanel(cs),
+                  ),
                 ),
               ),
             ),
@@ -4606,7 +4640,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         builder: (dialogContext, refreshDialog) {
           final formulas = _analysisFormulas;
           final selected = _selectedAnalysisFormula;
-          return AlertDialog(
+          final keyboard = MediaQuery.viewInsetsOf(dialogContext).bottom;
+          final dialog = AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 40,
+              vertical: 8,
+            ),
             title: Text(resolve('导数与局部性质')),
             content: SizedBox(
               width: 320,
@@ -4669,6 +4709,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Text(resolve('完成')),
               ),
             ],
+          );
+          // Resize in the same frame that EditableText reveals the caret.
+          return Padding(
+            padding: EdgeInsets.only(bottom: keyboard),
+            child: MediaQuery.removeViewInsets(
+              context: dialogContext,
+              removeBottom: true,
+              child: dialog,
+            ),
           );
         },
       ),
@@ -4746,8 +4795,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
 
-    final lowerController = TextEditingController(text: '0');
-    final upperController = TextEditingController(text: '1');
     var kind = DefiniteIntegralKind.signedIntegral;
     var firstIndex = 0;
     var secondIndex = functions.length > 1 ? 1 : 0;
@@ -4756,195 +4803,212 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final labels = widget.options.presentation.labels;
-          Widget functionPicker(
-            String title,
-            int selected,
-            ValueChanged<int> onChanged,
-          ) => DropdownButtonFormField<int>(
-            initialValue: selected,
-            decoration: InputDecoration(labelText: title),
-            items: [
+      builder: (dialogContext) => _IntegralBoundsOwner(
+        builder: (lowerController, upperController) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final labels = widget.options.presentation.labels;
+            final expressions = {
               for (var i = 0; i < functions.length; i++)
-                DropdownMenuItem(
-                  value: i,
-                  child: Text(functions[i].rawExpression),
-                ),
-            ],
-            onChanged: (value) {
-              if (value != null) onChanged(value);
-            },
-          );
+                i: functions[i].rawExpression,
+            };
 
-          return widget.options.presentation.buildDialog(
-            dialogContext,
-            AlertDialog(
-              title: Text(resolve('定积分与面积')),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DropdownButtonFormField<DefiniteIntegralKind>(
-                      initialValue: kind,
-                      decoration: InputDecoration(labelText: resolve('计算类型')),
-                      items: [
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.signedIntegral,
-                          child: Text(resolve('定积分（带符号）')),
-                        ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaUnderCurve,
-                          child: Text(resolve('曲线与 x 轴围成的面积')),
-                        ),
-                        DropdownMenuItem(
-                          value: DefiniteIntegralKind.areaBetweenCurves,
-                          child: Text(resolve('两曲线之间的面积')),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
+            Widget picker<T>(
+              String title,
+              T selected,
+              Map<T, String> choices,
+              ValueChanged<T> onChanged,
+            ) => DropdownButtonFormField<T>(
+              initialValue: selected,
+              isExpanded: true,
+              itemHeight: null,
+              decoration: InputDecoration(labelText: title),
+              selectedItemBuilder: (_) => [
+                for (final label in choices.values)
+                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ],
+              items: [
+                for (final choice in choices.entries)
+                  DropdownMenuItem(
+                    value: choice.key,
+                    child: Text(choice.value),
+                  ),
+              ],
+              onChanged: (value) {
+                if (value != null) onChanged(value);
+              },
+            );
+
+            return widget.options.presentation.buildDialog(
+              dialogContext,
+              AlertDialog(
+                title: Text(resolve('定积分与面积')),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      picker(
+                        resolve('计算类型'),
+                        kind,
+                        {
+                          DefiniteIntegralKind.signedIntegral: resolve(
+                            '定积分（带符号）',
+                          ),
+                          DefiniteIntegralKind.areaUnderCurve: resolve(
+                            '曲线与 x 轴围成的面积',
+                          ),
+                          DefiniteIntegralKind.areaBetweenCurves: resolve(
+                            '两曲线之间的面积',
+                          ),
+                        },
+                        (value) {
                           setDialogState(() {
                             kind = value;
                             result = null;
                             inputError = null;
                           });
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    functionPicker(resolve('函数'), firstIndex, (value) {
-                      setDialogState(() {
-                        firstIndex = value;
-                        result = null;
-                      });
-                    }),
-                    if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
+                        },
+                      ),
                       const SizedBox(height: 8),
-                      functionPicker(resolve('第二个函数'), secondIndex, (value) {
+                      picker(resolve('函数'), firstIndex, expressions, (value) {
                         setDialogState(() {
-                          secondIndex = value;
+                          firstIndex = value;
                           result = null;
+                          inputError = null;
                         });
                       }),
-                    ],
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: lowerController,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                              signed: true,
+                      if (kind == DefiniteIntegralKind.areaBetweenCurves) ...[
+                        const SizedBox(height: 8),
+                        picker(resolve('第二个函数'), secondIndex, expressions, (
+                          value,
+                        ) {
+                          setDialogState(() {
+                            secondIndex = value;
+                            result = null;
+                            inputError = null;
+                          });
+                        }),
+                      ],
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: lowerController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
+                              decoration: InputDecoration(
+                                labelText: resolve('下限'),
+                              ),
+                              onChanged: (_) => setDialogState(() {
+                                result = null;
+                                inputError = null;
+                              }),
                             ),
-                            decoration: InputDecoration(
-                              labelText: resolve('下限'),
-                            ),
-                            onChanged: (_) => setDialogState(() {
-                              result = null;
-                              inputError = null;
-                            }),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: upperController,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                              signed: true,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: upperController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
+                              decoration: InputDecoration(
+                                labelText: resolve('上限'),
+                              ),
+                              onChanged: (_) => setDialogState(() {
+                                result = null;
+                                inputError = null;
+                              }),
                             ),
-                            decoration: InputDecoration(
-                              labelText: resolve('上限'),
-                            ),
-                            onChanged: (_) => setDialogState(() {
-                              result = null;
-                              inputError = null;
-                            }),
+                          ),
+                        ],
+                      ),
+                      if (inputError != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          inputError!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
                           ),
                         ),
                       ],
-                    ),
-                    if (inputError != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        inputError!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
+                      if (result != null) ...[
+                        const SizedBox(height: 12),
+                        _buildIntegralResult(result!),
+                      ],
                     ],
-                    if (result != null) ...[
-                      const SizedBox(height: 12),
-                      _buildIntegralResult(result!),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: Text(labels.resolve(labels.cancel)),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final lower = double.tryParse(lowerController.text.trim());
-                    final upper = double.tryParse(upperController.text.trim());
-                    if (lower == null ||
-                        upper == null ||
-                        !lower.isFinite ||
-                        !upper.isFinite ||
-                        upper <= lower) {
-                      setDialogState(() {
-                        inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
-                        result = null;
-                      });
-                      return;
-                    }
-                    final first = functions[firstIndex];
-                    final second =
-                        kind == DefiniteIntegralKind.areaBetweenCurves
-                        ? functions[secondIndex]
-                        : null;
-                    final domainMessage =
-                        _integralDomainError(first, lower, upper) ??
-                        (second == null
-                            ? null
-                            : _integralDomainError(second, lower, upper));
-                    if (domainMessage != null) {
-                      setDialogState(() {
-                        inputError = domainMessage;
-                        result = null;
-                      });
-                      return;
-                    }
-                    setDialogState(() {
-                      inputError = null;
-                      result = calculateDefiniteIntegral(
-                        function: first.parsed!,
-                        secondFunction: second?.parsed,
-                        parameterValues: first.parameterValues,
-                        secondParameterValues:
-                            second?.parameterValues ?? const {},
-                        kind: kind,
-                        lowerBound: lower,
-                        upperBound: upper,
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(labels.resolve(labels.cancel)),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      final lower = double.tryParse(
+                        lowerController.text.trim(),
                       );
-                    });
-                  },
-                  child: Text(resolve('计算')),
-                ),
-              ],
-            ),
-          );
-        },
+                      final upper = double.tryParse(
+                        upperController.text.trim(),
+                      );
+                      if (lower == null ||
+                          upper == null ||
+                          !lower.isFinite ||
+                          !upper.isFinite ||
+                          upper <= lower) {
+                        setDialogState(() {
+                          inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
+                          result = null;
+                        });
+                        return;
+                      }
+                      final first = functions[firstIndex];
+                      final second =
+                          kind == DefiniteIntegralKind.areaBetweenCurves
+                          ? functions[secondIndex]
+                          : null;
+                      final domainMessage =
+                          _integralDomainError(first, lower, upper) ??
+                          (second == null
+                              ? null
+                              : _integralDomainError(second, lower, upper));
+                      if (domainMessage != null) {
+                        setDialogState(() {
+                          inputError = domainMessage;
+                          result = null;
+                        });
+                        return;
+                      }
+                      setDialogState(() {
+                        inputError = null;
+                        result = calculateDefiniteIntegral(
+                          function: first.parsed!,
+                          secondFunction: second?.parsed,
+                          parameterValues: first.parameterValues,
+                          secondParameterValues:
+                              second?.parameterValues ?? const {},
+                          kind: kind,
+                          lowerBound: lower,
+                          upperBound: upper,
+                        );
+                      });
+                    },
+                    child: Text(resolve('计算')),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
-    lowerController.dispose();
-    upperController.dispose();
   }
 
   String? _integralDomainError(
@@ -5222,6 +5286,37 @@ typedef _DiscardedFormulaDraft = ({
 });
 
 /// State for a single formula row.
+// The dialog route can still build editable fields during its reverse
+// transition after Navigator.pop has completed the showDialog future.
+// Keep these controllers with the actual mounted dialog subtree.
+class _IntegralBoundsOwner extends StatefulWidget {
+  const _IntegralBoundsOwner({required this.builder});
+
+  final Widget Function(
+    TextEditingController lower,
+    TextEditingController upper,
+  )
+  builder;
+
+  @override
+  State<_IntegralBoundsOwner> createState() => _IntegralBoundsOwnerState();
+}
+
+class _IntegralBoundsOwnerState extends State<_IntegralBoundsOwner> {
+  final _lower = TextEditingController(text: '0');
+  final _upper = TextEditingController(text: '1');
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_lower, _upper);
+
+  @override
+  void dispose() {
+    _lower.dispose();
+    _upper.dispose();
+    super.dispose();
+  }
+}
+
 class _DomainEditorDialog extends StatefulWidget {
   final String title;
   final String lowerExpression;
@@ -5231,7 +5326,6 @@ class _DomainEditorDialog extends StatefulWidget {
   final bool mathematical;
   final bool showWebView;
   final String Function(String sourceText) labelResolver;
-
   final Future<void> Function(
     MathFormulaFieldState editor,
     String action,
@@ -5270,6 +5364,8 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
   late bool _includeUpper;
   bool _keyboardVisible = false;
   bool _editingLower = true;
+  int _endpointActivation = 0;
+  bool _endpointClosing = false;
 
   @override
   void initState() {
@@ -5285,35 +5381,90 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
 
   @override
   void dispose() {
+    _endpointActivation++;
     _lower.dispose();
     _upper.dispose();
     super.dispose();
   }
 
   Future<void> _apply() async {
-    await _lowerEditorKey.currentState?.flush();
-    await _upperEditorKey.currentState?.flush();
-    if (!mounted) return;
-    Navigator.pop(context, (
-      _lower.text,
-      _upper.text,
-      _includeLower,
-      _includeUpper,
-    ));
+    if (_endpointClosing) return;
+    final route = ModalRoute.of(context);
+    _endpointClosing = true;
+    _endpointActivation++;
+    try {
+      await _lowerEditorKey.currentState?.flush();
+      await _upperEditorKey.currentState?.flush();
+      if (!mounted || route?.isCurrent != true) return;
+      Navigator.pop(context, (
+        _lower.text,
+        _upper.text,
+        _includeLower,
+        _includeUpper,
+      ));
+    } finally {
+      if (mounted) _endpointClosing = false;
+    }
   }
 
+  void _close() {
+    _endpointClosing = true;
+    _endpointActivation++;
+    Navigator.pop(context);
+  }
+
+  void _setKeyboardVisible(bool visible) {
+    if (_keyboardVisible == visible) return;
+    _endpointActivation++;
+    _keyboardVisible = visible;
+  }
+
+  void _activateEndpoint(bool lower) => setState(() {
+    if (_editingLower != lower) _endpointActivation++;
+    _editingLower = lower;
+    _setKeyboardVisible(_mathematical);
+  });
+
   void _openEndpointKeyboard() => setState(() {
-    _editingLower = true;
-    _keyboardVisible = _mathematical;
+    _setKeyboardVisible(_mathematical);
   });
 
   void _cancelEndpointEdit() {
+    _endpointActivation++;
     final controller = _editingLower ? _lower : _upper;
     controller.text = _editingLower ? _initialLower : _initialUpper;
   }
 
+  Future<void> _sendEndpointCommand(String kind, String value) async {
+    final lower = _editingLower;
+    final key = lower ? _lowerEditorKey : _upperEditorKey;
+    final editor = key.currentState;
+    if (editor == null) return;
+    if (kind != 'clipboard') {
+      await editor.command(kind, value);
+      return;
+    }
+    final activation = _endpointActivation;
+    final controller = lower ? _lower : _upper;
+    final route = ModalRoute.of(context);
+    bool isTargetActive() =>
+        mounted &&
+        !_endpointClosing &&
+        _mathematical &&
+        _keyboardVisible &&
+        _editingLower == lower &&
+        _endpointActivation == activation &&
+        route?.isCurrent == true &&
+        identical(key.currentState, editor) &&
+        editor.mounted &&
+        identical(editor.widget.controller, controller);
+    if (!isTargetActive()) return;
+    await widget.onClipboard(editor, value, isTargetActive);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final activeEndpoint = _label(_editingLower ? '左端点' : '右端点');
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final keyboardHeight = mathKeyboardHeightForViewport(viewportHeight);
     return Dialog(
@@ -5342,8 +5493,10 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                     ],
                     selected: {_mathematical},
                     onSelectionChanged: (selection) => setState(() {
+                      if (_mathematical != selection.first)
+                        _endpointActivation++;
                       _mathematical = selection.first;
-                      if (!_mathematical) _keyboardVisible = false;
+                      if (!_mathematical) _setKeyboardVisible(false);
                     }),
                   ),
                   const SizedBox(height: 12),
@@ -5381,10 +5534,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               },
                               label: _lower.text.isEmpty ? '−∞' : _label('左端点'),
                               onModeChanged: (_) {},
-                              onActivate: () => setState(() {
-                                _editingLower = true;
-                                _keyboardVisible = _mathematical;
-                              }),
+                              onActivate: () => _activateEndpoint(true),
                               onChanged: () => setState(() {}),
                               onSubmitted: () {},
                             ),
@@ -5431,10 +5581,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               },
                               label: _upper.text.isEmpty ? '+∞' : _label('右端点'),
                               onModeChanged: (_) {},
-                              onActivate: () => setState(() {
-                                _editingLower = false;
-                                _keyboardVisible = _mathematical;
-                              }),
+                              onActivate: () => _activateEndpoint(false),
                               onChanged: () => setState(() {}),
                               onSubmitted: () {},
                             ),
@@ -5492,10 +5639,20 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   if (_mathematical)
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: _openEndpointKeyboard,
-                        icon: const Icon(Icons.keyboard),
-                        label: Text(_label('打开端点数学键盘')),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _openEndpointKeyboard,
+                            icon: const Icon(Icons.keyboard),
+                            label: Text(_label('打开端点数学键盘')),
+                          ),
+                          Text(
+                            activeEndpoint,
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        ],
                       ),
                     ),
                   if (_mathematical && _keyboardVisible)
@@ -5514,34 +5671,16 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                     : _upperEditorKey.currentState)
                                 ?.supportsStructuredEditing ??
                             false,
-                        activeLabel: _label(_editingLower ? '左端点' : '右端点'),
+                        activeLabel: activeEndpoint,
                         location:
                             (_editingLower
                                     ? _lowerEditorKey.currentState
                                     : _upperEditorKey.currentState)
                                 ?.location ??
                             _label('定义域端点'),
-                        onCommand: (kind, value) async {
-                          final editor = (_editingLower
-                              ? _lowerEditorKey.currentState
-                              : _upperEditorKey.currentState);
-                          if (editor == null) return;
-                          if (kind == 'clipboard') {
-                            final lower = _editingLower;
-                            await widget.onClipboard(
-                              editor,
-                              value,
-                              () =>
-                                  mounted &&
-                                  _keyboardVisible &&
-                                  _editingLower == lower,
-                            );
-                          } else {
-                            await editor.command(kind, value);
-                          }
-                        },
+                        onCommand: _sendEndpointCommand,
                         onDismiss: () =>
-                            setState(() => _keyboardVisible = false),
+                            setState(() => _setKeyboardVisible(false)),
                         onCancel: _cancelEndpointEdit,
                         onPlot: _apply,
                         plotLabel: _label('绘图'),
@@ -5551,10 +5690,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: Text(_label('取消')),
-                      ),
+                      TextButton(onPressed: _close, child: Text(_label('取消'))),
                       const SizedBox(width: 8),
                       FilledButton(
                         onPressed: _apply,
