@@ -249,14 +249,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
               )
             : VisualMathStartupPage(
                 key: const ValueKey('startup-page'),
-                progress:
-                    (_startup.state.phase == StartupSequencePhase.audit ||
-                            _startup.state.phase ==
-                                StartupSequencePhase.completionPending) &&
-                        _startup.state.totalDocuments > 0
-                    ? _startup.state.completedDocuments /
-                          _startup.state.totalDocuments
-                    : null,
+                progress: _startup.state.progress,
                 isEnglish: _isEnglish,
                 appIcon: const AssetImage(
                   'assets/brand/visual-math-app-icon.png',
