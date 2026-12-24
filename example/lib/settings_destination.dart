@@ -50,6 +50,10 @@ class _SettingsDestination extends StatefulWidget {
 class _SettingsDestinationState extends State<_SettingsDestination> {
   bool _checkingForUpdates = false;
   bool _acceptPreviewUpdates = false;
+  bool _confirmedPreviewUpdates = false;
+  int _updateGeneration = 0;
+  late final Future<void> _previewPreferenceLoaded;
+  Future<void> _previewWrites = Future<void>.value();
   bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
   LinuxWebKitRuntime? _linuxRuntime;
@@ -66,7 +70,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   void initState() {
     super.initState();
     _refreshSavedSettings();
-    _loadPreviewUpdatePreference();
+    _previewPreferenceLoaded = _loadPreviewUpdatePreference();
     if (_isLinuxHost) {
       _linuxRuntime = LinuxWebKitRuntime.instance
         ..addListener(_linuxRuntimeChanged);
@@ -78,30 +82,68 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _loadPreviewUpdatePreference() async {
-    var enabled = false;
     try {
-      enabled =
-          (await SharedPreferences.getInstance()).getBool(
-            _acceptPreviewUpdatesKey,
-          ) ??
-          false;
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.reload();
+      _confirmedPreviewUpdates =
+          preferences.getBool(_acceptPreviewUpdatesKey) ?? false;
     } on Object {
       // Keep stable updates as the safe default when preferences are unavailable.
     }
-    if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+    if (mounted && _updateGeneration == 0) {
+      setState(() => _acceptPreviewUpdates = _confirmedPreviewUpdates);
+    }
   }
 
-  Future<void> _setAcceptPreviewUpdates(bool enabled) async {
-    try {
-      final saved = await (await SharedPreferences.getInstance()).setBool(
-        _acceptPreviewUpdatesKey,
-        enabled,
-      );
-      if (!saved) return;
-      if (mounted) setState(() => _acceptPreviewUpdates = enabled);
-    } on Object catch (error) {
-      debugPrint('Visual Math preview preference unavailable: $error');
-    }
+  void _applyPreviewPreference(bool enabled) {
+    setState(() {
+      _updateGeneration++;
+      _acceptPreviewUpdates = enabled;
+      _latestRelease = null;
+      _checkingForUpdates = false;
+    });
+  }
+
+  Future<void> _setAcceptPreviewUpdates(bool enabled) {
+    _applyPreviewPreference(enabled);
+    final generation = _updateGeneration;
+    final pending = _previewWrites.then((_) async {
+      await _previewPreferenceLoaded;
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        if (!await preferences.setBool(_acceptPreviewUpdatesKey, enabled)) {
+          throw StateError('Could not save preview preference');
+        }
+        // A superseded write can still be the last successful durable value.
+        _confirmedPreviewUpdates = enabled;
+      } on Object catch (error) {
+        debugPrint('Visual Math preview preference unavailable: $error');
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.reload();
+          _confirmedPreviewUpdates =
+              preferences.getBool(_acceptPreviewUpdatesKey) ?? false;
+        } on Object {
+          // Keep the last confirmed value if read-back also fails.
+        }
+        if (mounted && generation == _updateGeneration) {
+          _applyPreviewPreference(_confirmedPreviewUpdates);
+          if (widget.isActive) {
+            _showMessage(
+              widget.isEnglish
+                  ? 'Could not save this setting. Please try again.'
+                  : '无法保存此设置，请重试。',
+            );
+          }
+        }
+      }
+    });
+    // A failed task must not prevent a subsequent preference intent.
+    _previewWrites = pending.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return pending;
   }
 
   @override
@@ -1375,18 +1417,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _checkForUpdates({bool silent = false}) async {
-    await _loadPreviewUpdatePreference();
-    if (_checkingForUpdates) return;
+    final generation = _updateGeneration;
+    bool isCurrent() => mounted && generation == _updateGeneration;
+
+    await _previewPreferenceLoaded;
+    if (!isCurrent() || _checkingForUpdates) return;
+    // Fetch immediately, but only publish results for a settled preference.
+    final preferenceSettled = _previewWrites;
     setState(() => _checkingForUpdates = true);
     try {
       final release = _acceptPreviewUpdates
           ? await fetchLatestRelease(includePrereleases: true)
           : await (widget.releaseFetcher ?? fetchLatestRelease)();
-      if (!mounted) return;
+      if (!isCurrent()) return;
+      await preferenceSettled;
+      if (!isCurrent()) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
         final skipped = silent && await _isVersionSkipped(release.version);
-        if (!mounted) return;
+        if (!isCurrent()) return;
         if (!skipped) {
           await _showUpdateDialog(release);
         }
@@ -1396,8 +1445,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } catch (error) {
+      if (!isCurrent()) return;
+      await preferenceSettled;
+      if (!isCurrent()) return;
       debugPrint('Visual Math update check failed: $error');
-      if (mounted && !silent) {
+      if (isCurrent() && !silent) {
         _showMessage(
           widget.isEnglish
               ? 'Could not check for updates. Please try again later.'
@@ -1405,7 +1457,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _checkingForUpdates = false);
+      if (isCurrent()) setState(() => _checkingForUpdates = false);
     }
   }
 
