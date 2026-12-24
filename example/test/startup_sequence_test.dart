@@ -99,9 +99,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       double? progress() => tester
-          .widget<LinearProgressIndicator>(
-            find.byType(LinearProgressIndicator),
-          )
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
           .value;
       expect(progress(), total == 0 ? isNull : 0.5);
       expect(find.text('100%'), findsNothing);
@@ -213,22 +211,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('completed audit does not introduce another presentation delay', () async {
-    final waits = <Duration>[];
-    final controller = StartupSequenceController(
-      loadPreferences: () async {},
-      audit: (_) async =>
-          const MathDrawingStoreAudit(documents: [], findings: []),
-      minimumPresentationDuration: Duration.zero,
-      wait: (duration) async {
-        waits.add(duration);
-      },
-    );
-    await controller.run();
-    expect(waits, isEmpty);
-    expect(controller.state.canEnterShell, isTrue);
-    controller.dispose();
-  });
+  test(
+    'completed audit does not introduce another presentation delay',
+    () async {
+      final waits = <Duration>[];
+      final controller = StartupSequenceController(
+        loadPreferences: () async {},
+        audit: (_) async =>
+            const MathDrawingStoreAudit(documents: [], findings: []),
+        minimumPresentationDuration: Duration.zero,
+        wait: (duration) async {
+          waits.add(duration);
+        },
+      );
+      await controller.run();
+      expect(waits, isEmpty);
+      expect(controller.state.canEnterShell, isTrue);
+      controller.dispose();
+    },
+  );
 
   test('successful audit only waits once for remaining presentation', () async {
     final waitGate = Completer<void>();
