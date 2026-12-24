@@ -227,7 +227,12 @@ void main() {
           of: field<T>(source),
           matching: find.byType(DropdownButton<T>),
         );
-        void selected<T>(String source, T value, String text) {
+        Future<void> selected<T>(String source, T value, String text) async {
+          // The dialog content scrolls at large text scales. Reveal the real
+          // field before requiring its selected label and arrow to be usable.
+          expect(field<T>(source), findsOneWidget);
+          await tester.ensureVisible(field<T>(source));
+          await tester.pumpAndSettle();
           final dropdown = tester.widget<DropdownButton<T>>(button<T>(source));
           expect(dropdown.value, value);
           expect(dropdown.isExpanded, isTrue);
@@ -281,14 +286,14 @@ void main() {
           expect(tester.takeException(), isNull);
         }
 
-        selected<int>('函数', 0, first);
-        selected<DefiniteIntegralKind>(
+        await selected<int>('函数', 0, first);
+        await selected<DefiniteIntegralKind>(
           '计算类型',
           DefiniteIntegralKind.signedIntegral,
           label('定积分（带符号）'),
         );
         await choose<int>('函数', second, multiline: true);
-        selected<int>('函数', 1, second);
+        await selected<int>('函数', 1, second);
         await tester.tap(find.text(label('计算')));
         await tester.pumpAndSettle();
         expect(
@@ -303,19 +308,19 @@ void main() {
           label('两曲线之间的面积'),
           multiline: english,
         );
-        selected<DefiniteIntegralKind>(
+        await selected<DefiniteIntegralKind>(
           '计算类型',
           DefiniteIntegralKind.areaBetweenCurves,
           label('两曲线之间的面积'),
         );
         await tester.ensureVisible(field<int>('第二个函数'));
         await tester.pumpAndSettle();
-        selected<int>('第二个函数', 1, second);
+        await selected<int>('第二个函数', 1, second);
         await choose<int>('第二个函数', first, multiline: true);
-        selected<int>('第二个函数', 0, first);
+        await selected<int>('第二个函数', 0, first);
         await tester.ensureVisible(field<int>('函数'));
         await tester.pumpAndSettle();
-        selected<int>('函数', 1, second);
+        await selected<int>('函数', 1, second);
         await tester.tap(find.text(label('计算')));
         await tester.pumpAndSettle();
         expect(
@@ -337,7 +342,7 @@ void main() {
         );
         await tester.ensureVisible(field<int>('第二个函数'));
         await tester.pumpAndSettle();
-        selected<int>('第二个函数', 0, first);
+        await selected<int>('第二个函数', 0, first);
         await tester.tap(find.text(label('取消')).last);
         await tester.pumpAndSettle();
         expect(dialog, findsNothing);
