@@ -495,8 +495,11 @@ void main() {
   testWidgets('local analysis toggles and restores on a narrow canvas', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(320, 640));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
     final controller = MathDrawingController();
     await tester.pumpWidget(
       MaterialApp(
@@ -543,28 +546,74 @@ void main() {
     expect(canvas().localAnalysis!.y, 2);
     await tester.tap(panel);
     await _pumpWorkspace(tester);
-    await tester.binding.setSurfaceSize(null);
-    addTearDown(tester.view.resetPhysicalSize);
-    tester.view.physicalSize =
-        const Size(720, 360) * tester.view.devicePixelRatio;
-    await _pumpWorkspace(tester);
-    final field = find.byType(TextField);
-    await tester.tap(field);
-    await tester.pumpAndSettle();
-    addTearDown(tester.view.resetViewInsets);
-    tester.view.viewInsets = FakeViewPadding(
-      bottom: 180 * tester.view.devicePixelRatio,
+    final field = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
     );
-    await tester.pumpAndSettle();
+    final editable = find.descendant(
+      of: field,
+      matching: find.byType(EditableText),
+    );
+    expect(field.hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(720, 360);
+    await _pumpWorkspace(tester);
+    expect(field.hitTestable(), findsOneWidget);
+    await tester.tap(field);
+    await _pumpWorkspace(tester);
+    final editingController = tester.widget<EditableText>(editable).controller;
+    final focus = tester.widget<EditableText>(editable).focusNode;
+    expect(focus.hasFocus, isTrue);
+    expect(editingController.text, '0');
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '0',
+        selection: TextSelection(baseOffset: 0, extentOffset: 1),
+      ),
+    );
+    await tester.pump();
+    final selection = editingController.selection;
+    expect(selection, const TextSelection(baseOffset: 0, extentOffset: 1));
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+    await _pumpWorkspace(tester);
+    expect(
+      tester.widget<EditableText>(editable).controller,
+      same(editingController),
+    );
+    expect(tester.widget<EditableText>(editable).focusNode, same(focus));
+    expect(focus.hasFocus, isTrue);
+    expect(editingController.selection, selection);
     expect(field.hitTestable(), findsOneWidget);
     expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(180));
+    final renderEditable = tester
+        .state<EditableTextState>(editable)
+        .renderEditable;
+    final caret = renderEditable.getLocalRectForCaret(selection.extent);
+    expect(
+      renderEditable.localToGlobal(caret.bottomLeft).dy,
+      lessThanOrEqualTo(180),
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(field);
     await tester.enterText(field, '3');
-    await tester.tap(find.text('完成'));
     await _pumpWorkspace(tester);
+    expect(editingController.text, '3');
+    expect(canvas().localAnalysis!.x, 3);
+    expect(canvas().localAnalysis!.y, 2);
+    final done = find.text('完成');
+    expect(done.hitTestable(), findsOneWidget);
+    expect(tester.getBottomLeft(done).dy, lessThanOrEqualTo(180));
+    expect(tester.takeException(), isNull);
+    await tester.tap(done);
+    await _pumpWorkspace(tester);
+    expect(find.byType(AlertDialog), findsNothing);
     tester.view.resetViewInsets();
-    tester.view.resetPhysicalSize();
-    await tester.binding.setSurfaceSize(const Size(320, 640));
+    tester.view.physicalSize = const Size(320, 640);
     await _pumpWorkspace(tester);
+    expect(canvas().localAnalysis!.x, 3);
+    expect(canvas().localAnalysis!.y, 2);
+    expect(controller.snapshot!.showLocalAnalysis2D, isTrue);
     final saved = MathDrawingDocument(
       name: 'Enabled',
       drawing: controller.snapshot!,
@@ -575,9 +624,12 @@ void main() {
     await toggle();
     expect(canvas().localAnalysis!.x, 3);
     await toggle();
-    controller.restore(MathDrawingDocument.decode(saved).drawing);
+    final decoded = MathDrawingDocument.decode(saved).drawing;
+    expect(decoded.showLocalAnalysis2D, isTrue);
+    controller.restore(decoded);
     await _pumpWorkspace(tester);
     expect(panel, findsOneWidget);
+    expect(canvas().localAnalysis!.x, 3);
     expect(canvas().localAnalysis!.y, 2);
   });
 
