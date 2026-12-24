@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart' hide Viewport;
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,44 @@ Widget _buildTestApp({
       DefaultWidgetsLocalizations.delegate,
     ],
   );
+}
+
+Finder _rowColorButton(String label) => find.byWidgetPredicate(
+  (widget) => widget is IconButton && widget.tooltip == label,
+);
+
+Finder _hiddenEye(Finder button) =>
+    find.descendant(of: button, matching: find.byIcon(Icons.visibility_off));
+
+void _expectColorSemantics(
+  WidgetTester tester,
+  Finder button,
+  String label, {
+  String value = '',
+}) {
+  final node = tester.getSemantics(button);
+  var root = node;
+  while (root.parent != null) {
+    root = root.parent!;
+  }
+  final matches = <SemanticsNode>[];
+  void visit(SemanticsNode current) {
+    if (current.isMergedIntoParent) return;
+    final data = current.getSemanticsData();
+    if (data.tooltip == label || data.label == label) matches.add(current);
+    current.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(root);
+  expect(matches, hasLength(1));
+  final data = matches.single.getSemanticsData();
+  expect(data.tooltip, label);
+  expect(data.label, isEmpty);
+  expect(data.value, value);
+  expect(data.hasAction(SemanticsAction.tap), isTrue);
 }
 
 Future<void> _chooseFormulaAction(
@@ -1443,11 +1482,21 @@ void main() {
       await tester.enterText(find.byType(TextField), 'x^2');
       await tester.pump();
 
-      // Tap eye to toggle
+      await tester.pump();
+      final color = _rowColorButton('公式颜色 1');
+      expect(_hiddenEye(color), findsNothing);
+      _expectColorSemantics(tester, color, '公式颜色 1');
+
       await _chooseFormulaAction(tester, 0, '隐藏公式');
+      expect(_hiddenEye(color), findsOneWidget);
+      _expectColorSemantics(tester, color, '公式颜色 1', value: '公式已隐藏');
       await tester.tap(find.byTooltip('公式操作').first);
       await tester.pumpAndSettle();
       expect(find.text('显示公式'), findsOneWidget);
+      await tester.tap(find.text('显示公式'));
+      await tester.pumpAndSettle();
+      expect(_hiddenEye(color), findsNothing);
+      _expectColorSemantics(tester, color, '公式颜色 1');
     });
 
     testWidgets(
@@ -1735,6 +1784,198 @@ void main() {
       canvas.objects.where((object) => object.formulaRowId != null),
       isEmpty,
     );
+  });
+
+  testWidgets('formula color button opens the picker with Enter', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_buildTestApp());
+    await tester.pumpAndSettle();
+
+    final button = find.byTooltip('公式颜色 1');
+    expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+    final swatch = find.descendant(
+      of: button,
+      matching: find.byType(Container),
+    );
+    Focus.of(tester.element(swatch.last)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+  });
+
+  testWidgets('numbered color targets follow a retained row after deletion', (
+    tester,
+  ) async {
+    const translated = {
+      '公式颜色 {index}': 'Formula color {index}',
+      '选择颜色': 'Select color',
+      '公式已隐藏': 'Formula hidden',
+    };
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        options: MathWorkspaceOptions(
+          presentation: MathWorkspacePresentation(
+            labels: MathWorkspaceLabels(
+              translate: (source) => translated[source] ?? source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byIcon(Icons.add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+
+    final editors = find.byType(MathFormulaField);
+    final second = tester.state<MathFormulaFieldState>(editors.at(1));
+    final source = find.descendant(
+      of: editors.at(1),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(source, 'cos(x)');
+    await tester.pumpAndSettle();
+
+    Finder colorButton(int index) => find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'Formula color $index',
+    );
+    BoxDecoration dot(int index) {
+      final icon = tester.widget<IconButton>(colorButton(index)).icon;
+      return (icon as Container).decoration! as BoxDecoration;
+    }
+
+    expect(tester.getSize(colorButton(1)).shortestSide, 48);
+    expect(tester.getSize(colorButton(2)).shortestSide, 48);
+    final draft = dot(2);
+    expect(draft.border, isNotNull);
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    expect(_hiddenEye(colorButton(2)), findsNothing);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+    _expectColorSemantics(tester, colorButton(2), 'Formula color 2');
+
+    // Visibility changes replot and commit the existing formula.
+    await _chooseFormulaAction(tester, 1, '隐藏公式');
+    final committed = dot(2);
+    expect(committed.color, draft.color);
+    expect(committed.border, isNull);
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    expect(_hiddenEye(colorButton(2)), findsOneWidget);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+    _expectColorSemantics(
+      tester,
+      colorButton(2),
+      'Formula color 2',
+      value: 'Formula hidden',
+    );
+
+    await _chooseFormulaAction(tester, 0, '删除公式');
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+
+    expect(colorButton(2), findsNothing);
+    expect(editors, findsOneWidget);
+    expect(tester.state<MathFormulaFieldState>(editors), same(second));
+    expect(tester.widget<MathFormulaField>(editors).controller.text, 'cos(x)');
+    expect(dot(1).color, draft.color);
+    expect(dot(1).border, committed.border);
+    expect(_hiddenEye(colorButton(1)), findsOneWidget);
+    _expectColorSemantics(
+      tester,
+      colorButton(1),
+      'Formula color 1',
+      value: 'Formula hidden',
+    );
+
+    // Editing the retained row must still draw the same draft outline.
+    final retainedSource = find.descendant(
+      of: editors,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(retainedSource, 'cos(x)+1');
+    await tester.pumpAndSettle();
+    expect(dot(1).border, draft.border);
+    expect(dot(1).color, draft.color);
+    expect(_hiddenEye(colorButton(1)), findsOneWidget);
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).size, 16);
+
+    Future<void> chooseColor(Color color) async {
+      final swatch = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byWidgetPredicate((widget) {
+          if (widget is! Container) return false;
+          final decoration = widget.decoration;
+          return decoration is BoxDecoration &&
+              decoration.shape == BoxShape.circle &&
+              decoration.color == color;
+        }),
+      );
+      expect(swatch, findsOneWidget);
+      await tester.tap(swatch);
+      await tester.pumpAndSettle();
+      expect(dot(1).color, color);
+      expect(_hiddenEye(colorButton(1)), findsOneWidget);
+      _expectColorSemantics(
+        tester,
+        colorButton(1),
+        'Formula color 1',
+        value: 'Formula hidden',
+      );
+    }
+
+    // Touch the hidden target outside the 22dp dot, then recolor it.
+    final hiddenTarget = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(hiddenTarget.left + 6, hiddenTarget.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    await chooseColor(const Color(0xFFFF9800));
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).color, Colors.black);
+
+    final icon = tester.widget<IconButton>(colorButton(1)).icon;
+    Focus.of(tester.element(find.byWidget(icon))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    await chooseColor(const Color(0xFF3F51B5));
+    expect(tester.widget<Icon>(_hiddenEye(colorButton(1))).color, Colors.white);
+
+    // The remaining row is still hidden, so its menu offers Show.
+    await _chooseFormulaAction(tester, 0, '显示公式');
+    expect(_hiddenEye(colorButton(1)), findsNothing);
+    _expectColorSemantics(tester, colorButton(1), 'Formula color 1');
+
+    final target = tester.getRect(colorButton(1));
+    await tester.tapAt(Offset(target.left + 6, target.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('Select color'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden color button keeps its narrow touch target', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(_buildTestApp(initialExpression: 'x'));
+    await tester.pumpAndSettle();
+    final button = _rowColorButton('公式颜色 1');
+    await _chooseFormulaAction(tester, 0, '隐藏公式');
+
+    expect(tester.getSize(button), const Size(48, 48));
+    expect(button.hitTestable(), findsOneWidget);
+    expect(_hiddenEye(button), findsOneWidget);
+    _expectColorSemantics(tester, button, '公式颜色 1', value: '公式已隐藏');
+    final rect = tester.getRect(button);
+    await tester.tapAt(Offset(rect.left + 6, rect.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('选择颜色'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -2308,6 +2549,43 @@ void main() {
       );
     },
   );
+
+  testWidgets('3D drawing sends a disconnected pole mesh to the canvas', (
+    tester,
+  ) async {
+    const pole = 0.1;
+    const expression = '1/(x-0.1)';
+    await tester.pumpWidget(_buildTestApp(initialExpression: expression));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await _plotWithKeyboard(tester, 0);
+
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    final surface = canvas.objects.singleWhere(
+      (object) => object.formulaRowId != null,
+    );
+    expect(surface.type, Object3DType.surface);
+    expect(surface.vertices, hasLength(31 * 31));
+    expect(surface.indices, hasLength(29 * 30 * 6));
+    var leftTriangles = 0;
+    var rightTriangles = 0;
+    for (var i = 0; i < surface.indices.length; i += 3) {
+      final a = surface.vertices[surface.indices[i]].x < pole;
+      final b = surface.vertices[surface.indices[i + 1]].x < pole;
+      final c = surface.vertices[surface.indices[i + 2]].x < pole;
+      expect(b, a);
+      expect(c, a);
+      if (a) {
+        leftTriangles++;
+      } else {
+        rightTriangles++;
+      }
+    }
+    expect(leftTriangles, 15 * 30 * 2);
+    expect(rightTriangles, 14 * 30 * 2);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('legacy unmarked objects and attachments survive plotting', (
     tester,

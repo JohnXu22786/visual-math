@@ -19,21 +19,33 @@ const _solid = Object3D.polyhedron(
 Future<MathCanvas3DState> _setupCanvas(
   WidgetTester tester, {
   Size size = const Size(400, 400),
+  Object3D object = _solid,
+  String Function(String)? labelResolver,
+  double textScale = 1,
 }) async {
   final key = GlobalKey<MathCanvas3DState>();
   await tester.pumpWidget(
     MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       home: Scaffold(
         body: SizedBox(
           width: size.width,
           height: size.height,
-          child: MathCanvas3D(key: key, currentTool: ConstructionTool.move),
+          child: MathCanvas3D(
+            key: key,
+            currentTool: ConstructionTool.move,
+            labelResolver: labelResolver,
+          ),
         ),
       ),
     ),
   );
   await tester.pump();
-  key.currentState!.setObjects([_solid]);
+  key.currentState!.setObjects([object]);
   await tester.pump();
   final state = key.currentState!;
   final projection = Projection3D.parallel(
@@ -109,24 +121,143 @@ void main() {
     tester,
   ) async {
     final state = await _setupCanvas(tester, size: const Size(220, 104));
+    final panel = find.byKey(const ValueKey('solid-style-controls'));
     final delete = find.byKey(const ValueKey('solid-delete'));
-    expect(delete.hitTestable(), findsOneWidget);
+    final fill = find.byKey(const ValueKey('solid-fill-color'));
     final width = find.byKey(const ValueKey('solid-edge-width'));
-    await tester.ensureVisible(width);
-    await tester.pumpAndSettle();
-    expect(width.hitTestable(), findsOneWidget);
-    expect(tester.getRect(width).right, lessThanOrEqualTo(220 - 60));
     final edges = find.byKey(const ValueKey('solid-show-edges'));
-    await tester.ensureVisible(edges);
+    final canvas = tester.getRect(find.byType(MathCanvas3D));
+    final panelRect = tester.getRect(panel);
+    expect(panelRect.left, greaterThanOrEqualTo(canvas.left + 8));
+    expect(panelRect.right, lessThanOrEqualTo(canvas.right - 60));
+    expect(panelRect.top, greaterThanOrEqualTo(canvas.top + 8));
+    expect(panelRect.bottom, lessThanOrEqualTo(canvas.bottom - 8));
+    expect(delete.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    Future<void> reveal(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      final rect = tester.getRect(target);
+      expect(rect.left, greaterThanOrEqualTo(panelRect.left));
+      expect(rect.right, lessThanOrEqualTo(panelRect.right));
+      expect(rect.top, greaterThanOrEqualTo(panelRect.top));
+      expect(rect.bottom, lessThanOrEqualTo(panelRect.bottom));
+      expect(tester.takeException(), isNull);
+    }
+
+    await reveal(fill);
+    await tester.tap(fill);
     await tester.pumpAndSettle();
-    await tester.tap(edges);
+    expect(find.text('选择颜色'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('solid-color-1')));
+    await tester.pumpAndSettle();
+    expect(state.objects.single.color, 0xFFF44336);
+
+    await reveal(width);
+    await tester.enterText(width, '3.5');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
+    expect(state.objects.single.edgeWidth, 3.5);
+    await tester.enterText(width, '4.5');
+    await tester.pump();
+    await reveal(edges);
+    await tester.tapAt(
+      tester.getCenter(edges),
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(state.objects.single.edgeWidth, 4.5);
     expect(state.objects.single.showEdges, isNot(_solid.showEdges));
-    await tester.ensureVisible(delete);
-    await tester.pumpAndSettle();
+    expect(state.objects.single.color, 0xFFF44336);
+
+    await reveal(delete);
     await tester.tap(delete);
     await tester.pump();
     expect(state.objects, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wide panel stays compact and narrow long labels wrap', (
+    tester,
+  ) async {
+    final panel = find.byKey(const ValueKey('solid-style-controls'));
+    final fill = find.byKey(const ValueKey('solid-fill-color'));
+    final width = find.byKey(const ValueKey('solid-edge-width'));
+    final delete = find.byKey(const ValueKey('solid-delete'));
+    final edges = find.byKey(const ValueKey('solid-show-edges'));
+    await _setupCanvas(tester, size: const Size(500, 500));
+    final wide = tester.getRect(panel);
+    expect(wide.height, lessThan(250));
+    expect(tester.getCenter(fill).dy, closeTo(tester.getCenter(width).dy, 1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    final state = await _setupCanvas(
+      tester,
+      size: const Size(220, 160),
+      textScale: 2,
+      labelResolver: (source) => switch (source) {
+        '填充色' => 'Surface fill color',
+        '显示棱' => 'Display solid edges',
+        '选择填充颜色' => 'Choose the solid fill color',
+        '棱宽 (0–6)' => 'Edge width (0–6)',
+        '删除对象' => 'Delete selected object',
+        _ => source,
+      },
+    );
+    expect(find.text('Surface fill color'), findsOneWidget);
+    expect(find.text('Display solid edges'), findsOneWidget);
+    expect(delete.hitTestable(), findsOneWidget);
+    expect(
+      tester.getRect(width).top,
+      greaterThanOrEqualTo(tester.getRect(fill).bottom),
+    );
+    for (final target in [fill, width, edges, delete]) {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      final rect = tester.getRect(target);
+      final bounds = tester.getRect(panel);
+      expect(rect.left, greaterThanOrEqualTo(bounds.left));
+      expect(rect.right, lessThanOrEqualTo(bounds.right));
+      expect(rect.top, greaterThanOrEqualTo(bounds.top));
+      expect(rect.bottom, lessThanOrEqualTo(bounds.bottom));
+      expect(tester.takeException(), isNull);
+    }
+    expect(state.objects.single.color, _solid.color);
+    expect(state.objects.single.showEdges, _solid.showEdges);
+  });
+
+  testWidgets('surface fill remains reachable without edge controls', (
+    tester,
+  ) async {
+    final surface = Object3D.surface(
+      vertices: const [Point3D(-2, -1, 0), Point3D(2, -1, 0), Point3D(0, 2, 0)],
+      indices: const [0, 1, 2],
+      color: _solid.color,
+    );
+    final state = await _setupCanvas(
+      tester,
+      size: const Size(220, 104),
+      object: surface,
+    );
+    expect(find.byKey(const ValueKey('solid-style-controls')), findsOneWidget);
+    expect(find.byKey(const ValueKey('solid-edge-width')), findsNothing);
+    expect(find.byKey(const ValueKey('solid-show-edges')), findsNothing);
+    final fill = find.byKey(const ValueKey('solid-fill-color'));
+    await tester.ensureVisible(fill);
+    await tester.pumpAndSettle();
+    expect(fill.hitTestable(), findsOneWidget);
+    await tester.tap(fill);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('solid-color-1')));
+    await tester.pumpAndSettle();
+    expect(state.objects.single.color, 0xFFF44336);
+    expect(state.objects.single.type, Object3DType.surface);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('selecting a solid exposes editing and delete controls', (
