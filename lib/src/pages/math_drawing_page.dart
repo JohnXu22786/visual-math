@@ -3141,6 +3141,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
         includeUpper: formula.includeDomainMax,
         mathematical: _mathMode,
         showWebView: widget.initialShowWebView,
+        onClipboard: (editor, action, isTargetActive) async {
+          if (!mounted || !isTargetActive()) return;
+          try {
+            await editor.clipboard(
+              action,
+              isTargetActive: () => mounted && isTargetActive(),
+              clipboardReader: widget.options.clipboardReader,
+              clipboardWriter: widget.options.clipboardWriter,
+            );
+          } catch (error) {
+            if (mounted && isTargetActive()) _showClipboardError(error);
+          }
+        },
         labelResolver: widget.options.presentation.labels.resolve,
       ),
     );
@@ -3807,6 +3820,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
       ? _fallbackEditorAvailable
       : editor.ready && !editor.inputPausedForOpen;
 
+  void _showClipboardError(Object error) {
+    if (!mounted) return;
+    final labels = widget.options.presentation.labels;
+    final localizedDetail = labels.resolve('$error');
+    final detail =
+        labels.fallbackToEnglish &&
+            RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
+        ? 'Clipboard details unavailable.'
+        : localizedDetail;
+    final message = labels
+        .resolve('剪贴板操作失败：{error}')
+        .replaceAll('{error}', detail);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: widget.options.presentation.buildError(context, message),
+      ),
+    );
+  }
+
   Future<void> _sendEditorCommand(String kind, String value) async {
     final formula = _activeFormula;
     final editor =
@@ -3854,22 +3886,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             }
           }
         } catch (error) {
-          if (!mounted) return;
-          final labels = widget.options.presentation.labels;
-          final localizedDetail = labels.resolve('$error');
-          final detail =
-              labels.fallbackToEnglish &&
-                  RegExp(r'[\u4e00-\u9fff]').hasMatch(localizedDetail)
-              ? 'Clipboard details unavailable.'
-              : localizedDetail;
-          final message = labels
-              .resolve('剪贴板操作失败：{error}')
-              .replaceAll('{error}', detail);
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(
-              content: widget.options.presentation.buildError(context, message),
-            ),
-          );
+          _showClipboardError(error);
         }
       } else {
         await editor?.command(kind, value);
@@ -5309,6 +5326,12 @@ class _DomainEditorDialog extends StatefulWidget {
   final bool mathematical;
   final bool showWebView;
   final String Function(String sourceText) labelResolver;
+  final Future<void> Function(
+    MathFormulaFieldState editor,
+    String action,
+    bool Function() isTargetActive,
+  )
+  onClipboard;
 
   const _DomainEditorDialog({
     required this.title,
@@ -5318,6 +5341,7 @@ class _DomainEditorDialog extends StatefulWidget {
     required this.includeUpper,
     required this.mathematical,
     required this.showWebView,
+    required this.onClipboard,
     required this.labelResolver,
   });
 
@@ -5340,6 +5364,8 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
   late bool _includeUpper;
   bool _keyboardVisible = false;
   bool _editingLower = true;
+  int _endpointActivation = 0;
+  bool _endpointClosing = false;
 
   @override
   void initState() {
@@ -5355,30 +5381,85 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
 
   @override
   void dispose() {
+    _endpointActivation++;
     _lower.dispose();
     _upper.dispose();
     super.dispose();
   }
 
   Future<void> _apply() async {
-    await _lowerEditorKey.currentState?.flush();
-    await _upperEditorKey.currentState?.flush();
-    if (!mounted) return;
-    Navigator.pop(context, (
-      _lower.text,
-      _upper.text,
-      _includeLower,
-      _includeUpper,
-    ));
+    if (_endpointClosing) return;
+    final route = ModalRoute.of(context);
+    _endpointClosing = true;
+    _endpointActivation++;
+    try {
+      await _lowerEditorKey.currentState?.flush();
+      await _upperEditorKey.currentState?.flush();
+      if (!mounted || route?.isCurrent != true) return;
+      Navigator.pop(context, (
+        _lower.text,
+        _upper.text,
+        _includeLower,
+        _includeUpper,
+      ));
+    } finally {
+      if (mounted) _endpointClosing = false;
+    }
   }
 
+  void _close() {
+    _endpointClosing = true;
+    _endpointActivation++;
+    Navigator.pop(context);
+  }
+
+  void _setKeyboardVisible(bool visible) {
+    if (_keyboardVisible == visible) return;
+    _endpointActivation++;
+    _keyboardVisible = visible;
+  }
+
+  void _activateEndpoint(bool lower) => setState(() {
+    if (_editingLower != lower) _endpointActivation++;
+    _editingLower = lower;
+    _setKeyboardVisible(_mathematical);
+  });
+
   void _openEndpointKeyboard() => setState(() {
-    _keyboardVisible = _mathematical;
+    _setKeyboardVisible(_mathematical);
   });
 
   void _cancelEndpointEdit() {
+    _endpointActivation++;
     final controller = _editingLower ? _lower : _upper;
     controller.text = _editingLower ? _initialLower : _initialUpper;
+  }
+
+  Future<void> _sendEndpointCommand(String kind, String value) async {
+    final lower = _editingLower;
+    final key = lower ? _lowerEditorKey : _upperEditorKey;
+    final editor = key.currentState;
+    if (editor == null) return;
+    if (kind != 'clipboard') {
+      await editor.command(kind, value);
+      return;
+    }
+    final activation = _endpointActivation;
+    final controller = lower ? _lower : _upper;
+    final route = ModalRoute.of(context);
+    bool isTargetActive() =>
+        mounted &&
+        !_endpointClosing &&
+        _mathematical &&
+        _keyboardVisible &&
+        _editingLower == lower &&
+        _endpointActivation == activation &&
+        route?.isCurrent == true &&
+        identical(key.currentState, editor) &&
+        editor.mounted &&
+        identical(editor.widget.controller, controller);
+    if (!isTargetActive()) return;
+    await widget.onClipboard(editor, value, isTargetActive);
   }
 
   @override
@@ -5412,8 +5493,10 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                     ],
                     selected: {_mathematical},
                     onSelectionChanged: (selection) => setState(() {
+                      if (_mathematical != selection.first)
+                        _endpointActivation++;
                       _mathematical = selection.first;
-                      if (!_mathematical) _keyboardVisible = false;
+                      if (!_mathematical) _setKeyboardVisible(false);
                     }),
                   ),
                   const SizedBox(height: 12),
@@ -5451,10 +5534,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               },
                               label: _lower.text.isEmpty ? '−∞' : _label('左端点'),
                               onModeChanged: (_) {},
-                              onActivate: () => setState(() {
-                                _editingLower = true;
-                                _keyboardVisible = _mathematical;
-                              }),
+                              onActivate: () => _activateEndpoint(true),
                               onChanged: () => setState(() {}),
                               onSubmitted: () {},
                             ),
@@ -5501,10 +5581,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               },
                               label: _upper.text.isEmpty ? '+∞' : _label('右端点'),
                               onModeChanged: (_) {},
-                              onActivate: () => setState(() {
-                                _editingLower = false;
-                                _keyboardVisible = _mathematical;
-                              }),
+                              onActivate: () => _activateEndpoint(false),
                               onChanged: () => setState(() {}),
                               onSubmitted: () {},
                             ),
@@ -5601,14 +5678,9 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                                     : _upperEditorKey.currentState)
                                 ?.location ??
                             _label('定义域端点'),
-                        onCommand: (kind, value) async {
-                          final editor = (_editingLower
-                              ? _lowerEditorKey.currentState
-                              : _upperEditorKey.currentState);
-                          await editor?.command(kind, value);
-                        },
+                        onCommand: _sendEndpointCommand,
                         onDismiss: () =>
-                            setState(() => _keyboardVisible = false),
+                            setState(() => _setKeyboardVisible(false)),
                         onCancel: _cancelEndpointEdit,
                         onPlot: _apply,
                         plotLabel: _label('绘图'),
@@ -5618,10 +5690,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: Text(_label('取消')),
-                      ),
+                      TextButton(onPressed: _close, child: Text(_label('取消'))),
                       const SizedBox(width: 8),
                       FilledButton(
                         onPressed: _apply,

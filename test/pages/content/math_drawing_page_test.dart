@@ -2236,6 +2236,296 @@ void main() {
       expect(find.byIcon(Icons.delete_outline), findsOneWidget);
     });
 
+    testWidgets('domain keyboard pastes, copies and cuts the active endpoint', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = MathDrawingController();
+      final writes = <String>[];
+      var clipboardText = '42';
+      var failRead = false;
+      var failWrite = false;
+      await tester.pumpWidget(
+        _buildTestApp(
+          initialExpression: 'x',
+          controller: controller,
+          options: MathWorkspaceOptions(
+            clipboardReader: () async {
+              if (failRead) throw StateError('读取失败');
+              return clipboardText;
+            },
+            clipboardWriter: (text) async {
+              if (failWrite) throw StateError('写入失败');
+              writes.add(text);
+            },
+            presentation: MathWorkspacePresentation(
+              labels: MathWorkspaceLabels(
+                fallbackToEnglish: true,
+                translate: (source) => source == '剪贴板操作失败：{error}'
+                    ? 'Clipboard operation failed: {error}'
+                    : source,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _chooseFormulaAction(tester, 0, '设置定义域');
+
+      Future<void> tap(Finder target) async {
+        expect(target, findsOneWidget);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> choose(String action) async {
+        await tap(find.byTooltip('全选、复制、剪切与粘贴'));
+        await tap(find.text(action));
+      }
+
+      await tap(find.text('数学键盘输入'));
+      await tap(find.text('打开端点数学键盘'));
+      final dialog = find.byType(Dialog);
+      final endpoints = find.descendant(
+        of: dialog,
+        matching: find.byType(MathFormulaField),
+      );
+      final lower = tester.widget<MathFormulaField>(endpoints.first).controller;
+      final upper = tester.widget<MathFormulaField>(endpoints.last).controller;
+      await tap(endpoints.last);
+      await tap(find.byTooltip('收起数学键盘'));
+      await tap(find.text('打开端点数学键盘'));
+      expect(
+        tester.widget<MathKeyboard>(find.byType(MathKeyboard)).activeLabel,
+        '右端点',
+      );
+      await choose('粘贴公式');
+      expect(lower.text, isEmpty);
+      expect(upper.text, '42');
+      await choose('全选');
+      expect(
+        upper.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 2),
+      );
+      await choose('复制 LaTeX');
+      expect(writes, ['42']);
+      expect(upper.text, '42');
+
+      final message = find.text(
+        'Clipboard operation failed: Clipboard details unavailable.',
+      );
+      Future<void> clearMessage() async {
+        expect(message, findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(MathDrawingPage)))
+            .removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        expect(message, findsNothing);
+      }
+
+      failWrite = true;
+      await choose('剪切');
+      expect(writes, ['42']);
+      expect(upper.text, '42');
+      expect(lower.text, isEmpty);
+      await clearMessage();
+      failWrite = false;
+      await choose('全选');
+      await choose('剪切');
+      expect(writes, ['42', '42']);
+      expect(upper.text, isEmpty);
+      expect(lower.text, isEmpty);
+
+      failRead = true;
+      await choose('粘贴公式');
+      expect(upper.text, isEmpty);
+      expect(lower.text, isEmpty);
+      await clearMessage();
+      failRead = false;
+      clipboardText = '2';
+      await choose('粘贴公式');
+      expect(upper.text, '2');
+      await tap(endpoints.first);
+      expect(
+        tester.widget<MathKeyboard>(find.byType(MathKeyboard)).activeLabel,
+        '左端点',
+      );
+      await tap(find.byTooltip('1'));
+      expect(lower.text, '1');
+      expect(upper.text, '2');
+      await tap(find.text('应用'));
+      expect(dialog, findsNothing);
+      expect(controller.formulas.single.domainMinExpression, '1');
+      expect(controller.formulas.single.domainMaxExpression, '2');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('domain clipboard rejects obsolete endpoint activations', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = MathDrawingController();
+      final reads = <Completer<String?>>[];
+      final writes = <String>[];
+      final writeGates = <Completer<void>>[];
+      await tester.pumpWidget(
+        _buildTestApp(
+          initialExpression: 'x',
+          controller: controller,
+          options: MathWorkspaceOptions(
+            clipboardReader: () {
+              final gate = Completer<String?>();
+              reads.add(gate);
+              return gate.future;
+            },
+            clipboardWriter: (text) {
+              writes.add(text);
+              final gate = Completer<void>();
+              writeGates.add(gate);
+              return gate.future;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _chooseFormulaAction(tester, 0, '设置定义域');
+      Future<void> tap(Finder target) async {
+        expect(target, findsOneWidget);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> choose(String action) async {
+        await tap(find.byTooltip('全选、复制、剪切与粘贴'));
+        await tap(find.text(action));
+      }
+
+      await tap(find.text('数学键盘输入'));
+      await tap(find.text('打开端点数学键盘'));
+      final dialog = find.byType(Dialog);
+      final endpoints = find.descendant(
+        of: dialog,
+        matching: find.byType(MathFormulaField),
+      );
+      final lower = tester.widget<MathFormulaField>(endpoints.first).controller;
+      final upper = tester.widget<MathFormulaField>(endpoints.last).controller;
+      await tap(endpoints.last);
+      await choose('全选');
+      await choose('粘贴公式');
+      expect(reads, hasLength(1));
+      final firstCapture = upper.value;
+      await tap(endpoints.first);
+      await tap(endpoints.last);
+      await choose('全选');
+      expect(
+        tester.widget<MathFormulaField>(endpoints.last).controller,
+        same(upper),
+      );
+      expect(upper.value, firstCapture);
+      reads[0].complete('stale');
+      await tester.pumpAndSettle();
+      expect(upper.value, firstCapture);
+      expect(lower.text, isEmpty);
+
+      await choose('粘贴公式');
+      expect(reads, hasLength(2));
+      final hiddenCapture = upper.value;
+      await tap(find.byTooltip('收起数学键盘'));
+      await tap(find.text('打开端点数学键盘'));
+      expect(
+        tester.widget<MathKeyboard>(find.byType(MathKeyboard)).activeLabel,
+        '右端点',
+      );
+      await choose('全选');
+      expect(upper.value, hiddenCapture);
+      reads[1].complete('stale hidden');
+      await tester.pumpAndSettle();
+      expect(upper.value, hiddenCapture);
+      expect(lower.text, isEmpty);
+
+      await choose('粘贴公式');
+      expect(reads, hasLength(3));
+      await tap(endpoints.first);
+      await tap(endpoints.last);
+      reads[2].completeError(StateError('obsolete read'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('obsolete read'), findsNothing);
+      expect(upper.text, isEmpty);
+      expect(lower.text, isEmpty);
+      await choose('粘贴公式');
+      expect(reads, hasLength(4));
+      reads[3].complete('42');
+      await tester.pumpAndSettle();
+      expect(upper.text, '42');
+      expect(lower.text, isEmpty);
+
+      await choose('全选');
+      await choose('剪切');
+      expect(writes, ['42']);
+      expect(writeGates, hasLength(1));
+      final cutCapture = upper.value;
+      await tap(endpoints.first);
+      await tap(endpoints.last);
+      await choose('全选');
+      expect(upper.value, cutCapture);
+      writeGates.single.complete();
+      await tester.pumpAndSettle();
+      expect(upper.value, cutCapture);
+      expect(lower.text, isEmpty);
+
+      await choose('全选');
+      await choose('剪切');
+      expect(writes, ['42', '42']);
+      writeGates[1].complete();
+      await tester.pumpAndSettle();
+      expect(upper.text, isEmpty);
+      expect(lower.text, isEmpty);
+
+      await choose('粘贴公式');
+      expect(reads, hasLength(5));
+      // System Back can pop the route before its reverse animation unmounts
+      // the fields. Complete a pending read during that transition.
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      reads[4].complete('late route value');
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(controller.formulas.single.domainMinExpression, isEmpty);
+      expect(controller.formulas.single.domainMaxExpression, isEmpty);
+      expect(find.textContaining('late route value'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await _chooseFormulaAction(tester, 0, '设置定义域');
+      await tap(find.text('数学键盘输入'));
+      await tap(find.text('打开端点数学键盘'));
+      final reopened = find.descendant(
+        of: dialog,
+        matching: find.byType(MathFormulaField),
+      );
+      expect(
+        tester.widget<MathFormulaField>(reopened.first).controller.text,
+        isEmpty,
+      );
+      expect(
+        tester.widget<MathFormulaField>(reopened.last).controller.text,
+        isEmpty,
+      );
+      await tap(find.text('取消').last);
+      expect(dialog, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('delete menu confirms and deleting the last row resets it', (
       tester,
     ) async {
