@@ -1249,6 +1249,66 @@ void main() {
           await tester.pumpAndSettle();
           await calculate();
           await expectResult(0);
+          final lowerEditor = find.descendant(
+            of: lower,
+            matching: find.byType(EditableText),
+          );
+          await tap(lower);
+          expect(
+            tester.widget<EditableText>(lowerEditor).focusNode.hasFocus,
+            isTrue,
+          );
+          final oldLowerController = tester
+              .widget<TextField>(lower)
+              .controller!;
+          await tap(
+            find.descendant(of: dialog, matching: find.text(label('取消'))),
+          );
+          expect(dialog, findsNothing);
+          expect(tester.takeException(), isNull);
+
+          // Reopen through the same toolbar after the focused route has
+          // closed. Each dialog owns its own bounds and selection state.
+          await tap(find.byTooltip(label('绘图工具')));
+          await tap(find.text(label('定积分与面积')));
+          expect(dialog, findsOneWidget);
+          expect(
+            tester.widget<TextField>(lower).controller,
+            isNot(same(oldLowerController)),
+          );
+          expect(tester.widget<TextField>(lower).controller!.text, '0');
+          final upper = find.descendant(
+            of: dialog,
+            matching: find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.labelText == label('上限'),
+            ),
+          );
+          expect(tester.widget<TextField>(upper).controller!.text, '1');
+          expect(
+            tester
+                .widget<DropdownButton<DefiniteIntegralKind>>(
+                  picker<DefiniteIntegralKind>('计算类型'),
+                )
+                .value,
+            DefiniteIntegralKind.signedIntegral,
+          );
+          expect(result, findsNothing);
+          expect(domainError, findsNothing);
+          await calculate();
+          expect(domainError, findsOneWidget);
+          await choose<int>('函数', 1, 'x^2');
+          expect(domainError, findsNothing);
+          await calculate();
+          await expectResult(1 / 3);
+          final upperEditor = find.descendant(
+            of: upper,
+            matching: find.byType(EditableText),
+          );
+          await tap(upper);
+          expect(
+            tester.widget<EditableText>(upperEditor).focusNode.hasFocus,
+            isTrue,
+          );
           await tap(
             find.descendant(of: dialog, matching: find.text(label('取消'))),
           );
