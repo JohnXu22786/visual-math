@@ -146,6 +146,120 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('local analysis follows the visible viewport', (tester) async {
+    final callbacks = <MathDrawingSnapshot>[];
+    final controller = MathDrawingController()
+      ..onViewportChanged = callbacks.add;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x^2',
+        controller: controller,
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+
+    Future<void> toggle() async {
+      await tester.tap(find.byTooltip('绘图工具'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('局部分析'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+    }
+
+    await toggle();
+    final minimum = find.textContaining('局部极小值');
+    final canvas = find.byType(MathCanvas);
+    final canvasState = tester.state<MathCanvasState>(canvas);
+    expect(minimum, findsOneWidget);
+    expect(controller.formulas.single.rawExpression, 'x^2');
+
+    Future<void> viewport(Viewport value, {required bool visible}) async {
+      callbacks.clear();
+      controller.setViewport2D(value);
+      await tester.pumpAndSettle();
+      expect(callbacks, hasLength(1));
+      expect(callbacks.single.viewport2D.xMin, value.xMin);
+      expect(callbacks.single.viewport2D.xMax, value.xMax);
+      expect(controller.viewport2D.xMin, value.xMin);
+      expect(controller.viewport2D.xMax, value.xMax);
+      expect(minimum, visible ? findsOneWidget : findsNothing);
+      expect(tester.state<MathCanvasState>(canvas), same(canvasState));
+      expect(controller.formulas.single.rawExpression, 'x^2');
+      expect(tester.takeException(), isNull);
+    }
+
+    await viewport(
+      const Viewport(xMin: 1, yMin: -2, xMax: 5, yMax: 2),
+      visible: false,
+    );
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    await viewport(
+      const Viewport(xMin: -10, yMin: 95, xMax: 10, yMax: 105),
+      visible: false,
+    );
+    expect(canvasState.visibleBounds.$1, lessThan(0));
+    expect(canvasState.visibleBounds.$3, greaterThan(0));
+    expect(canvasState.visibleBounds.$2, greaterThan(0));
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    // The lower region of the canvas is outside the top-left analysis panel.
+    final rect = tester.getRect(canvas);
+    final start = Offset(
+      rect.left + rect.width * 0.75,
+      rect.top + rect.height * 0.75,
+    );
+    final beforePan = canvasState.visibleBounds;
+    await tester.dragFrom(start, Offset(-rect.width * 0.62, 0));
+    await tester.pumpAndSettle();
+    expect(canvasState.visibleBounds.$1, greaterThan(beforePan.$1));
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    expect(minimum, findsNothing);
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    // Zoom around the center moves a near-edge minimum outside the view.
+    await viewport(
+      const Viewport(xMin: -0.25, yMin: -2, xMax: 5.75, yMax: 2),
+      visible: true,
+    );
+    expect(find.byTooltip('放大').hitTestable(), findsOneWidget);
+    final beforeZoom = canvasState.visibleBounds;
+    await tester.tap(find.byTooltip('放大'));
+    await tester.pumpAndSettle();
+    expect(canvasState.visibleBounds.$1, greaterThan(beforeZoom.$1));
+    expect(canvasState.visibleBounds.$1, greaterThan(0));
+    expect(minimum, findsNothing);
+    await viewport(Viewport.defaultViewport(), visible: true);
+
+    await toggle();
+    expect(minimum, findsNothing);
+    controller.setViewport2D(
+      const Viewport(xMin: 1, yMin: -2, xMax: 5, yMax: 2),
+    );
+    await tester.pumpAndSettle();
+    await toggle();
+    expect(minimum, findsNothing);
+    controller.setViewport2D(Viewport.defaultViewport());
+    await tester.pumpAndSettle();
+    expect(minimum, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('compact embedded canvas keeps the built-in view selector', (
     tester,
   ) async {

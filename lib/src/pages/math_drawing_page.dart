@@ -106,6 +106,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final ScrollController _formulaScroll = ScrollController();
   Size? _workspaceSize;
   bool _showLocalAnalysis = false;
+  final _analysisViewportRevision = ValueNotifier<int>(0);
   final TextEditingController _analysisXController = TextEditingController(
     text: '0',
   );
@@ -392,6 +393,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
     _formulaScroll.dispose();
     _analysisXController.dispose();
+    _analysisViewportRevision.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -1215,6 +1217,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _syncController();
+    if (mounted && _showLocalAnalysis) _analysisViewportRevision.value++;
     widget.controller?.onViewportChanged?.call(_makeSnapshot());
   }
 
@@ -4403,7 +4406,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
               child: Align(
                 alignment: Alignment.topLeft,
                 child: SingleChildScrollView(
-                  child: _buildLocalAnalysisPanel(cs),
+                  child: ListenableBuilder(
+                    listenable: _analysisViewportRevision,
+                    builder: (context, _) => _buildLocalAnalysisPanel(cs),
+                  ),
                 ),
               ),
             ),
