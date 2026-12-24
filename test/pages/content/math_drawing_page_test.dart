@@ -1810,6 +1810,159 @@ void main() {
       expect(find.byType(TextField), findsNWidgets(2));
     });
 
+    for (final english in [false, true]) {
+      testWidgets(
+        'formula domain menu follows 2D and 3D views in ${english ? 'English' : 'Chinese'}',
+        (tester) async {
+          const translated = {
+            '公式操作': 'Formula actions',
+            '设置定义域': 'Set domain',
+            '隐藏公式': 'Hide formula',
+            '显示公式': 'Show formula',
+            '删除公式': 'Delete formula',
+            '公式 {index} 定义域': 'Formula {index} domain',
+            '应用': 'Apply',
+            '取消': 'Cancel',
+          };
+          String label(String source) =>
+              english ? translated[source] ?? source : source;
+          final controller = MathDrawingController();
+          await tester.pumpWidget(
+            _buildTestApp(
+              initialExpression: 'x^2',
+              controller: controller,
+              options: MathWorkspaceOptions(
+                presentation: MathWorkspacePresentation(
+                  labels: MathWorkspaceLabels(translate: label),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await controller.plot();
+          await tester.pumpAndSettle();
+
+          Future<void> menu() async {
+            final button = find.byTooltip(label('公式操作')).first;
+            await tester.ensureVisible(button);
+            await tester.tap(button);
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> choose(String source) async {
+            final item = find.text(label(source));
+            expect(item, findsOneWidget);
+            await tester.ensureVisible(item);
+            await tester.pumpAndSettle();
+            expect(item.hitTestable(), findsOneWidget);
+            await tester.tap(item);
+            await tester.pumpAndSettle();
+          }
+
+          final dialog = find.byType(Dialog);
+          Finder endpoints() =>
+              find.descendant(of: dialog, matching: find.byType(TextField));
+          await menu();
+          expect(find.text(label('设置定义域')), findsOneWidget);
+          await choose('设置定义域');
+          expect(
+            find.text(english ? 'Formula 1 domain' : '公式 1 定义域'),
+            findsOneWidget,
+          );
+          expect(endpoints(), findsNWidgets(2));
+          await tester.enterText(endpoints().first, '-1');
+          await tester.enterText(endpoints().last, '2');
+          await tester.ensureVisible(find.text(label('应用')));
+          await tester.tap(find.text(label('应用')));
+          await tester.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect(controller.formulas.single.domainMinExpression, '-1');
+          expect(controller.formulas.single.domainMaxExpression, '2');
+
+          void expect2DPlot() {
+            final canvas = tester.state<MathCanvasState>(
+              find.byType(MathCanvas),
+            );
+            final points = canvas.curvePoints;
+            expect(points, isNotEmpty);
+            expect(
+              points.every(
+                (p) => p['x']! >= -1.0000001 && p['x']! <= 2.0000001,
+              ),
+              isTrue,
+            );
+          }
+
+          expect2DPlot();
+          await tester.tap(find.text('3D'));
+          await tester.pumpAndSettle();
+          expect(controller.activeView, ViewMode.mode3D);
+          await controller.plot();
+          await tester.pumpAndSettle();
+          final canvas3D = tester.state<MathCanvas3DState>(
+            find.byType(MathCanvas3D),
+          );
+          Object3D plot() =>
+              canvas3D.objects.singleWhere((o) => o.formulaRowId != null);
+          final vertices = plot().vertices;
+          expect(vertices, isNotEmpty);
+          expect(vertices.any((p) => p.x < -1), isTrue);
+          expect(vertices.any((p) => p.x > 2), isTrue);
+          expect(vertices.any((p) => (p.x + 5).abs() < 1e-8), isTrue);
+          expect(vertices.any((p) => (p.x - 5).abs() < 1e-8), isTrue);
+          expect(vertices.any((p) => (p.y + 5).abs() < 1e-8), isTrue);
+          expect(vertices.any((p) => (p.y - 5).abs() < 1e-8), isTrue);
+          expect(vertices.every((p) => (p.z - p.x * p.x).abs() < 1e-8), isTrue);
+
+          await menu();
+          expect(find.text(label('设置定义域')), findsNothing);
+          expect(find.text(label('隐藏公式')), findsOneWidget);
+          expect(find.text(label('删除公式')), findsOneWidget);
+          await choose('隐藏公式');
+          expect(controller.formulas.single.visible, isFalse);
+          expect(
+            canvas3D.objects.where((o) => o.formulaRowId != null),
+            isEmpty,
+          );
+          await menu();
+          expect(find.text(label('设置定义域')), findsNothing);
+          await choose('显示公式');
+          expect(controller.formulas.single.visible, isTrue);
+          expect(
+            plot().vertices.map((p) => (p.x, p.y, p.z)),
+            vertices.map((p) => (p.x, p.y, p.z)),
+          );
+          expect(controller.formulas.single.domainMinExpression, '-1');
+          expect(controller.formulas.single.domainMaxExpression, '2');
+
+          await tester.tap(find.text('2D'));
+          await tester.pumpAndSettle();
+          expect(controller.activeView, ViewMode.mode2D);
+          await controller.plot();
+          await tester.pumpAndSettle();
+          expect2DPlot();
+          await menu();
+          expect(find.text(label('隐藏公式')), findsOneWidget);
+          expect(find.text(label('删除公式')), findsOneWidget);
+          await choose('设置定义域');
+          expect(endpoints(), findsNWidgets(2));
+          expect(
+            tester.widget<TextField>(endpoints().first).controller!.text,
+            '-1',
+          );
+          expect(
+            tester.widget<TextField>(endpoints().last).controller!.text,
+            '2',
+          );
+          await tester.tap(find.text(label('取消')));
+          await tester.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect2DPlot();
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
     testWidgets('formula menu keeps row controls and adds delete at bottom', (
       tester,
     ) async {

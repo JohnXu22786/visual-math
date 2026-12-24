@@ -4202,16 +4202,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   ),
                 ),
               ),
-              PopupMenuItem(
-                value: 'domain',
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(Icons.tune),
-                  title: Text(
-                    widget.options.presentation.labels.resolve('设置定义域'),
+              if (_currentView == ViewMode.mode2D)
+                PopupMenuItem(
+                  value: 'domain',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.tune),
+                    title: Text(
+                      widget.options.presentation.labels.resolve('设置定义域'),
+                    ),
                   ),
                 ),
-              ),
               const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'remove',
