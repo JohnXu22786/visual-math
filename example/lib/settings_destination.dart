@@ -7,10 +7,14 @@ const _backupType = XTypeGroup(
 );
 const _acceptPreviewUpdatesKey = 'visual_math_accept_preview_updates';
 
+enum _DataOperation { restore, clear }
+
 class _SettingsDestination extends StatefulWidget {
   const _SettingsDestination({
     super.key,
     required this.documentStorage,
+    required this.onDataOperation,
+    required this.onDrawingDeleted,
     required this.isEnglish,
     required this.isActive,
     required this.themeMode,
@@ -18,12 +22,15 @@ class _SettingsDestination extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
     required this.onMathematicalModeChanged,
+    required this.readSavedSettings,
     required this.onNoticeSuppressionChanged,
     this.releaseFetcher,
     this.linuxInstallGuideDetector,
   });
 
   final MathDrawingStorage documentStorage;
+  final ValueChanged<_DataOperation?> onDataOperation;
+  final ValueChanged<String> onDrawingDeleted;
   final bool isEnglish;
   final bool isActive;
   final ThemeMode themeMode;
@@ -31,6 +38,7 @@ class _SettingsDestination extends StatefulWidget {
   final Future<void> Function(ThemeMode) onThemeModeChanged;
   final Future<void> Function(bool) onLanguageChanged;
   final Future<void> Function(bool) onMathematicalModeChanged;
+  final Future<VisualMathAppSettings> Function() readSavedSettings;
   final ValueChanged<bool> onNoticeSuppressionChanged;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
@@ -42,6 +50,10 @@ class _SettingsDestination extends StatefulWidget {
 class _SettingsDestinationState extends State<_SettingsDestination> {
   bool _checkingForUpdates = false;
   bool _acceptPreviewUpdates = false;
+  bool _confirmedPreviewUpdates = false;
+  int _updateGeneration = 0;
+  late final Future<void> _previewPreferenceLoaded;
+  Future<void> _previewWrites = Future<void>.value();
   bool _managingData = false;
   GithubReleaseInfo? _latestRelease;
   LinuxWebKitRuntime? _linuxRuntime;
@@ -57,8 +69,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   @override
   void initState() {
     super.initState();
-    _refreshMathematicalMode();
-    _loadPreviewUpdatePreference();
+    _refreshSavedSettings();
+    _previewPreferenceLoaded = _loadPreviewUpdatePreference();
     if (_isLinuxHost) {
       _linuxRuntime = LinuxWebKitRuntime.instance
         ..addListener(_linuxRuntimeChanged);
@@ -70,36 +82,82 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _loadPreviewUpdatePreference() async {
-    var enabled = false;
     try {
-      enabled =
-          (await SharedPreferences.getInstance()).getBool(
-            _acceptPreviewUpdatesKey,
-          ) ??
-          false;
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.reload();
+      _confirmedPreviewUpdates =
+          preferences.getBool(_acceptPreviewUpdatesKey) ?? false;
     } on Object {
       // Keep stable updates as the safe default when preferences are unavailable.
     }
-    if (mounted) setState(() => _acceptPreviewUpdates = enabled);
+    if (mounted && _updateGeneration == 0) {
+      setState(() => _acceptPreviewUpdates = _confirmedPreviewUpdates);
+    }
   }
 
-  Future<void> _setAcceptPreviewUpdates(bool enabled) async {
-    try {
-      final saved = await (await SharedPreferences.getInstance()).setBool(
-        _acceptPreviewUpdatesKey,
-        enabled,
-      );
-      if (!saved) return;
-      if (mounted) setState(() => _acceptPreviewUpdates = enabled);
-    } on Object catch (error) {
-      debugPrint('Visual Math preview preference unavailable: $error');
-    }
+  void _applyPreviewPreference(bool enabled) {
+    setState(() {
+      _updateGeneration++;
+      _acceptPreviewUpdates = enabled;
+      _latestRelease = null;
+      _checkingForUpdates = false;
+    });
+  }
+
+  Future<void> _setAcceptPreviewUpdates(bool enabled) {
+    _applyPreviewPreference(enabled);
+    final generation = _updateGeneration;
+    final pending = _previewWrites.then((_) async {
+      await _previewPreferenceLoaded;
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        if (!await preferences.setBool(_acceptPreviewUpdatesKey, enabled)) {
+          throw StateError('Could not save preview preference');
+        }
+        // A superseded write can still be the last successful durable value.
+        _confirmedPreviewUpdates = enabled;
+      } on Object catch (error) {
+        debugPrint('Visual Math preview preference unavailable: $error');
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.reload();
+          _confirmedPreviewUpdates =
+              preferences.getBool(_acceptPreviewUpdatesKey) ?? false;
+        } on Object {
+          // Keep the last confirmed value if read-back also fails.
+        }
+        if (mounted && generation == _updateGeneration) {
+          _applyPreviewPreference(_confirmedPreviewUpdates);
+          if (widget.isActive) {
+            _showMessage(
+              widget.isEnglish
+                  ? 'Could not save this setting. Please try again.'
+                  : '无法保存此设置，请重试。',
+            );
+          }
+        }
+      }
+    });
+    // A failed task must not prevent a subsequent preference intent.
+    _previewWrites = pending.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return pending;
   }
 
   @override
   void didUpdateWidget(_SettingsDestination oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isActive && widget.isActive) _refreshMathematicalMode();
+    if (!oldWidget.isActive && widget.isActive) _refreshSavedSettings();
+  }
+
+  Future<void> _refreshSavedSettings() async {
+    try {
+      await widget.readSavedSettings();
+    } on Object {
+      // A backend read failure must not replace the last accepted settings.
+    }
   }
 
   @override
@@ -135,6 +193,21 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
       }
       _installGuide = guide;
     });
+  }
+
+  Future<void> _savePreference(Future<void> Function() save) async {
+    try {
+      await save();
+    } on Object {
+      // Earlier queued writes may have changed the app locale.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !widget.isActive) return;
+      _showMessage(
+        widget.isEnglish
+            ? 'Could not save this setting. Please try again.'
+            : '无法保存此设置，请重试。',
+      );
+    }
   }
 
   Future<void> _setLinuxPreference(LinuxWebKitPreference preference) async {
@@ -575,16 +648,6 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     ),
   );
 
-  Future<void> _refreshMathematicalMode() async {
-    final preferences = await SharedPreferences.getInstance();
-    final value =
-        preferences.getBool(visualMathInputPreference) ??
-        widget.mathematicalMode;
-    if (mounted && value != widget.mathematicalMode) {
-      widget.onMathematicalModeChanged(value);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final isEnglish = widget.isEnglish;
@@ -611,8 +674,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ButtonSegment(value: true, label: Text('English')),
                   ],
                   selected: {isEnglish},
-                  onSelectionChanged: (selection) =>
-                      widget.onLanguageChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onLanguageChanged(selection.first),
+                  ),
                 ),
               ),
               const Divider(height: 1),
@@ -640,8 +704,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.themeMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onThemeModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onThemeModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
@@ -673,8 +738,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                     ),
                   ],
                   selected: {widget.mathematicalMode},
-                  onSelectionChanged: (selection) =>
-                      widget.onMathematicalModeChanged(selection.first),
+                  onSelectionChanged: (selection) => _savePreference(
+                    () => widget.onMathematicalModeChanged(selection.first),
+                  ),
                 ),
               ),
             ],
@@ -1139,19 +1205,8 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         }
         drawings.add(drawing);
       }
-      final preferences = await SharedPreferences.getInstance();
       final bytes = VisualMathSettingsBackup.encode(
-        settings: VisualMathAppSettings(
-          language: widget.isEnglish ? 'en' : 'zh',
-          theme: switch (widget.themeMode) {
-            ThemeMode.light => 'light',
-            ThemeMode.dark => 'dark',
-            ThemeMode.system => 'system',
-          },
-          mathematicalInput:
-              preferences.getBool(visualMathInputPreference) ??
-              widget.mathematicalMode,
-        ),
+        settings: await _currentSettings(),
         drawings: drawings,
       );
       final file = XFile.fromData(
@@ -1205,11 +1260,14 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   Future<void> _restoreBackup() async {
     setState(() => _managingData = true);
     try {
+      widget.onDataOperation(_DataOperation.restore);
       final selected = await openFile(acceptedTypeGroups: [_backupType]);
       if (selected == null || !mounted) return;
       final backup = VisualMathSettingsBackup.decode(
         await selected.readAsBytes(),
       );
+      if (!mounted) return;
+      widget.onDataOperation(null);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -1232,6 +1290,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         ),
       );
       if (confirmed != true || !mounted) return;
+      widget.onDataOperation(_DataOperation.restore);
       final previousSettings = await _currentSettings();
       await restoreBackupData(
         storage: widget.documentStorage,
@@ -1252,7 +1311,10 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _managingData = false);
+      if (mounted) {
+        widget.onDataOperation(null);
+        setState(() => _managingData = false);
+      }
     }
   }
 
@@ -1307,8 +1369,9 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     if (confirmed != true || !mounted) return;
     setState(() => _managingData = true);
     try {
+      widget.onDataOperation(_DataOperation.clear);
       final previousSettings = await _currentSettings();
-      await clearBackupData(
+      final deletedNames = await clearBackupData(
         storage: widget.documentStorage,
         resetSettings: () => _applySettings(
           const VisualMathAppSettings(
@@ -1319,8 +1382,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         ),
         restoreSettings: () => _applySettings(previousSettings),
       );
-      if (mounted)
-        _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
+      if (!mounted) return;
+      for (final name in deletedNames) {
+        widget.onDrawingDeleted(name);
+      }
+      _showMessage(widget.isEnglish ? 'App data cleared.' : '应用数据已清除。');
     } catch (error) {
       if (mounted) {
         _showMessage(
@@ -1330,24 +1396,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _managingData = false);
+      if (mounted) {
+        widget.onDataOperation(null);
+        setState(() => _managingData = false);
+      }
     }
   }
 
-  Future<VisualMathAppSettings> _currentSettings() async {
-    final preferences = await SharedPreferences.getInstance();
-    return VisualMathAppSettings(
-      language: widget.isEnglish ? 'en' : 'zh',
-      theme: switch (widget.themeMode) {
-        ThemeMode.light => 'light',
-        ThemeMode.dark => 'dark',
-        ThemeMode.system => 'system',
-      },
-      mathematicalInput:
-          preferences.getBool(visualMathInputPreference) ??
-          widget.mathematicalMode,
-    );
-  }
+  Future<VisualMathAppSettings> _currentSettings() =>
+      widget.readSavedSettings();
 
   Future<void> _applySettings(VisualMathAppSettings settings) async {
     await widget.onLanguageChanged(settings.language == 'en');
@@ -1360,18 +1417,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
   }
 
   Future<void> _checkForUpdates({bool silent = false}) async {
-    await _loadPreviewUpdatePreference();
-    if (_checkingForUpdates) return;
+    final generation = _updateGeneration;
+    bool isCurrent() => mounted && generation == _updateGeneration;
+
+    await _previewPreferenceLoaded;
+    if (!isCurrent() || _checkingForUpdates) return;
+    // Fetch immediately, but only publish results for a settled preference.
+    final preferenceSettled = _previewWrites;
     setState(() => _checkingForUpdates = true);
     try {
       final release = _acceptPreviewUpdates
           ? await fetchLatestRelease(includePrereleases: true)
           : await (widget.releaseFetcher ?? fetchLatestRelease)();
-      if (!mounted) return;
+      if (!isCurrent()) return;
+      await preferenceSettled;
+      if (!isCurrent()) return;
       setState(() => _latestRelease = release);
       if (compareVersions(release.version, visualMathVersion) > 0) {
         final skipped = silent && await _isVersionSkipped(release.version);
-        if (!mounted) return;
+        if (!isCurrent()) return;
         if (!skipped) {
           await _showUpdateDialog(release);
         }
@@ -1381,8 +1445,11 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } catch (error) {
+      if (!isCurrent()) return;
+      await preferenceSettled;
+      if (!isCurrent()) return;
       debugPrint('Visual Math update check failed: $error');
-      if (mounted && !silent) {
+      if (isCurrent() && !silent) {
         _showMessage(
           widget.isEnglish
               ? 'Could not check for updates. Please try again later.'
@@ -1390,7 +1457,7 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
         );
       }
     } finally {
-      if (mounted) setState(() => _checkingForUpdates = false);
+      if (isCurrent()) setState(() => _checkingForUpdates = false);
     }
   }
 

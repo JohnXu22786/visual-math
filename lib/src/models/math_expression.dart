@@ -1788,7 +1788,7 @@ class MathExpression {
       final base = _convertLatex(index.$1);
       final replacement = isRoot
           ? 'nrt(($base),($argument))'
-          : '(ln($argument)/ln($base))';
+          : '(log(($base),($argument)))';
       var groupEnd = group.$2;
       if (!isRoot && result.startsWith(r'\right)', groupEnd)) {
         groupEnd += r'\right)'.length;
