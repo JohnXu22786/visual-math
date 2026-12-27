@@ -634,6 +634,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   bool _objectActionGestureMoved = false;
   bool _suppressScale = false;
   bool _multiTouch = false;
+  bool _multiTouchCameraChanged = false;
+  bool _trackpadScale = false;
   final Set<int> _activePointers = {};
 
   Object3D? get selectedPoint =>
@@ -6647,6 +6649,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
 
   void _onPointerUp(PointerEvent event) {
     _activePointers.remove(event.pointer);
+    if (_activePointers.isEmpty && _multiTouchCameraChanged) {
+      _multiTouchCameraChanged = false;
+      widget.onViewportChange?.call();
+    }
     if (event.pointer == _pointEditPointer) {
       final sceneChanged = _pointDragApplied;
       setState(() {
@@ -6819,7 +6825,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   void _onScaleStart(ScaleStartDetails details) {
-    if (_mousePointer != null) return;
+    // The raw pan/zoom listener already handles trackpad gestures.
+    _trackpadScale = details.kind == PointerDeviceKind.trackpad;
+    if (_mousePointer != null || _trackpadScale) return;
     _lastFocalPoint = details.localFocalPoint;
     _initialScaleDistance = _cameraDistance;
     if (_suppressScale || _multiTouch) return;
@@ -6850,13 +6858,13 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
-    if (_mousePointer != null) return;
+    if (_mousePointer != null || _trackpadScale) return;
     final focalPoint = details.localFocalPoint;
     final scale = details.scale;
     if (details.pointerCount < 2 && (_suppressScale || _multiTouch)) return;
 
     final behavior = ToolInfo.all[_currentTool]!.behavior;
-    if (behavior == ToolBehavior.objectAction) {
+    if (behavior == ToolBehavior.objectAction && details.pointerCount == 1) {
       _lastFocalPoint = focalPoint;
       return;
     }
@@ -6920,6 +6928,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _lastFocalPoint = focalPoint;
         return;
       }
+      if (newDistance != _cameraDistance || delta != Offset.zero) {
+        _multiTouchCameraChanged = true;
+      }
       setState(() {
         _cameraDistance = newDistance;
         _cameraTarget = panned.target;
@@ -6931,7 +6942,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
-    if (_mousePointer != null) return;
+    if (_mousePointer != null || _trackpadScale) return;
     if (_suppressScale || _multiTouch) {
       _lastFocalPoint = null;
       _constGroundPos = null;
