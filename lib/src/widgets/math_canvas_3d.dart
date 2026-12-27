@@ -3413,12 +3413,8 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     final tool = _currentTool;
     final index = _hitObjectIndex(
       position,
-      includeHidden:
-          tool == ConstructionTool.showHideObject ||
-          tool == ConstructionTool.deleteObject,
-      includeTransparent:
-          tool == ConstructionTool.showHideObject ||
-          tool == ConstructionTool.deleteObject,
+      includeHidden: tool == ConstructionTool.showHideObject,
+      includeTransparent: tool == ConstructionTool.showHideObject,
     );
     if (index == null) return;
     var sceneChanged = false;
