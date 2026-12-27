@@ -7689,6 +7689,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
       _constPointPlaced = false;
       return;
     }
+    final construction = _construction;
+    if (construction == null) return;
+
     int? pointOnObjectTargetIndex;
     if (_currentTool == ConstructionTool.pointOnObject) {
       final selectionPosition = _constStartPoint;
@@ -7696,7 +7699,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           ? null
           : _hitObjectIndex(selectionPosition);
       if (targetIndex == null) {
-        widget.onToolInstruction?.call('请点击现有对象上的位置');
+        construction.rejectMissingPointTarget();
+        _constPointPlaced = false;
+        widget.onToolInstruction?.call(construction.currentInstruction);
         return;
       }
       pointOnObjectTargetIndex = targetIndex;
@@ -7708,9 +7713,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         worldPt = _constrainPointToObject(worldPt, target);
       }
     }
-    if (_construction == null) return;
-
-    final construction = _construction!;
     final previousPointCount = construction.points.length;
     final sourcePointIndex = _sourcePointIndexAt(worldPt);
     final closeToFirstPoint = _isConstructionClosureClick();

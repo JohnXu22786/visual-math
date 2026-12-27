@@ -830,6 +830,7 @@ class ConstructionWorkflow {
     '选择第一个相交的平面或球面': 'Select the first intersecting plane or sphere',
     '选择第二个相交的平面或球面': 'Select the second intersecting plane or sphere',
     '点击对象上的位置': 'Click a location on the object',
+    '请点击现有对象上的位置': 'Tap a position on an existing object',
     '选择要展开的多面体': 'Select the polyhedron to unfold',
     '选择要切换显示状态的对象': 'Select the object to show or hide',
     '选择要删除的对象': 'Select the object to delete',
