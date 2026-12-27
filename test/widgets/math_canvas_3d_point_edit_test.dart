@@ -100,6 +100,7 @@ void main() {
   Future<MathCanvas3DState> setup(
     WidgetTester tester, {
     VoidCallback? onSceneChanged,
+    VoidCallback? onViewportChange,
     ValueChanged<Object3D?>? onSelectionChanged,
     ValueChanged<String>? onToolInstruction,
     void Function(MathCanvas3DState)? captureScene,
@@ -112,6 +113,7 @@ void main() {
             key: key,
             currentTool: ConstructionTool.point,
             onSelectionChanged: onSelectionChanged,
+            onViewportChange: onViewportChange,
             onToolInstruction: onToolInstruction,
             onSceneChanged: () {
               onSceneChanged?.call();
@@ -3146,6 +3148,65 @@ void main() {
       );
     },
   );
+
+  testWidgets('trackpad pans once without triggering the delete tool', (
+    tester,
+  ) async {
+    final state = await setup(tester);
+    final point = Object3D.point(state.camera.target);
+    state.setObjects([point]);
+    state.setTool(ConstructionTool.deleteObject);
+    await tester.pump();
+
+    final position = screen(state, point.point);
+    final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await pad.panZoomStart(position);
+    await pad.panZoomUpdate(position, pan: const Offset(30, 0));
+    await pad.panZoomUpdate(position, pan: const Offset(60, 0));
+    await pad.panZoomEnd();
+    await tester.pump();
+
+    expect(screen(state, point.point).dx, closeTo(position.dx + 60, 0.01));
+    expect(state.objects, [point]);
+  });
+
+  testWidgets('two fingers pan and zoom without triggering the delete tool', (
+    tester,
+  ) async {
+    var viewportChanges = 0;
+    final state = await setup(
+      tester,
+      onViewportChange: () => viewportChanges++,
+    );
+    final camera = state.camera;
+    final point = Object3D.point(camera.target);
+    state.setObjects([point]);
+    state.setTool(ConstructionTool.deleteObject);
+    await tester.pump();
+
+    final beforeGesture = viewportChanges;
+    final position = screen(state, point.point);
+    final first = await tester.startGesture(position, pointer: 1);
+    final second = await tester.startGesture(
+      position + const Offset(80, 0),
+      pointer: 2,
+    );
+    await first.moveBy(const Offset(-30, 20));
+    await second.moveBy(const Offset(30, 20));
+    await second.up();
+    await first.moveTo(screen(state, point.point));
+    await first.up();
+    await tester.pump();
+
+    expect(state.objects, [point]);
+    expect(viewportChanges, beforeGesture + 1);
+    expect(state.camera.distance, lessThan(camera.distance));
+    expect(state.camera.target.distanceTo(camera.target), greaterThan(0));
+
+    await tester.tapAt(screen(state, point.point));
+    await tester.pump();
+    expect(state.objects, isEmpty);
+  });
 
   testWidgets('two fingers navigate without moving or creating a point', (
     tester,
