@@ -1289,6 +1289,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final resolve = widget.options.presentation.labels.resolve;
     var value = '';
     var validationMessage = '';
+    void submit(BuildContext context, StateSetter setDialogState) {
+      final name = value.trim();
+      if (name.isEmpty) {
+        setDialogState(() => validationMessage = resolve('请输入绘图名称后继续。'));
+        return;
+      }
+      Navigator.pop(context, name);
+    }
+
     return _showWorkspaceDialog<String>(
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => _drawingDecisionDialog(
@@ -1300,6 +1309,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             children: [
               TextField(
                 autofocus: true,
+                onSubmitted: (_) => submit(context, setDialogState),
                 onChanged: (text) {
                   value = text;
                   if (validationMessage.isNotEmpty && text.trim().isNotEmpty) {
@@ -1326,16 +1336,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
               child: Text(resolve('取消')),
             ),
             TextButton(
-              onPressed: () {
-                final name = value.trim();
-                if (name.isEmpty) {
-                  setDialogState(
-                    () => validationMessage = resolve('请输入绘图名称后继续。'),
-                  );
-                  return;
-                }
-                Navigator.pop(context, name);
-              },
+              onPressed: () => submit(context, setDialogState),
               child: Text(resolve('继续')),
             ),
           ],

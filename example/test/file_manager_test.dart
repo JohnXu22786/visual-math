@@ -1410,6 +1410,21 @@ void main() {
     }
 
     await action('Alpha', 'Copy');
+    await tester.enterText(find.byType(TextFormField), ' Draft ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(storage.items['Draft']?.extensions, {'example': 42});
+    await action('Draft', 'Rename');
+    await tester.enterText(find.byType(TextFormField), ' Revised ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(storage.items.containsKey('Draft'), isFalse);
+    expect(storage.items['Revised']?.extensions, {'example': 42});
+    await action('Revised', 'Delete');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    await action('Alpha', 'Copy');
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(storage.items['Alpha copy']?.extensions, {'example': 42});

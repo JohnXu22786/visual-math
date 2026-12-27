@@ -296,6 +296,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
                 initialValue: value,
                 focusNode: nameFocus,
                 readOnly: saving,
+                onFieldSubmitted: (_) => submit(dialogContext, update),
                 onChanged: (text) {
                   value = text;
                   if (duplicateError != null) {
