@@ -215,6 +215,39 @@ void main() {
     await _pumpWorkspace(tester);
   }
 
+  testWidgets('Done validates and submits Save and Save As names', (
+    tester,
+  ) async {
+    final storage = _MemoryDrawingStorage();
+    await _pushWorkspace(
+      tester,
+      MathDrawingPage(
+        initialMathematicalMode: false,
+        initialShowWebView: false,
+        documentStorage: storage,
+      ),
+    );
+    await tester.enterText(find.byType(TextField).first, 'x+1');
+    await tester.tap(find.byTooltip('保存绘图'));
+    await _pumpWorkspace(tester);
+    final field = find.widgetWithText(TextField, '名称');
+    await tester.enterText(field, '  ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _pumpWorkspace(tester);
+    expect(find.text('请输入绘图名称后继续。'), findsOneWidget);
+    expect(storage.documents, isEmpty);
+    await tester.enterText(field, ' A ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _pumpWorkspace(tester);
+    expect(storage.documents.keys, ['A']);
+    await tester.tap(find.byTooltip('另存为'));
+    await _pumpWorkspace(tester);
+    await tester.enterText(field, ' B ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _pumpWorkspace(tester);
+    expect(storage.documents.keys, unorderedEquals(['A', 'B']));
+  });
+
   testWidgets('Save As switches the active file only after success', (
     tester,
   ) async {
