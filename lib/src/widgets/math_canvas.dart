@@ -145,8 +145,9 @@ class MathCanvasState extends State<MathCanvas> {
   // Formula state (multi-formula support)
   final List<_FormulaCurve> _formulaCurves = [];
   final List<FormulaEntry> _formulaEntries = [];
-  final Set<String> _enabledFormulas = {};
-  final Set<String> _initializedFormulaKeys = {};
+  static const _categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
+  final _enabledCategories = _categories.toSet();
+  final _categoryOverrides = <(String, String), bool>{};
   List<_GraphPoint> _characteristicPoints = [];
 
   // Gesture state
@@ -154,13 +155,10 @@ class MathCanvasState extends State<MathCanvas> {
   bool _gestureViewportPending = false;
   double? _lastScale;
   bool _isReady = false;
-  bool _showZeros = false;
-  bool _showExtrema = false;
-
   bool get showAxes => _showAxes;
   bool get showGrid => _showGrid;
-  bool get showZeros => _showZeros;
-  bool get showExtrema => _showExtrema;
+  bool get showZeros => _categoryAggregate('X轴交点') == true;
+  bool get showExtrema => _categoryAggregate('极值点') == true;
 
   void setDisplaySettings({
     required bool showAxes,
@@ -171,8 +169,9 @@ class MathCanvasState extends State<MathCanvas> {
     setState(() {
       _showAxes = showAxes;
       _showGrid = showGrid;
-      _showZeros = showZeros;
-      _showExtrema = showExtrema;
+      _setCategoryForAll('X轴交点', showZeros);
+      _setCategoryForAll('极值点', showExtrema);
+      _characteristicPoints = _findCharacteristicPoints();
     });
   }
 
@@ -368,7 +367,6 @@ class MathCanvasState extends State<MathCanvas> {
           _formulaEntries
             ..clear()
             ..add(formula);
-          _initializeNewFormulaSettings([formula]);
           _formulaCurves.add(
             _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
           );
@@ -1292,7 +1290,6 @@ class MathCanvasState extends State<MathCanvas> {
       _formulaEntries
         ..clear()
         ..addAll(formulas);
-      _initializeNewFormulaSettings(formulas);
       _formulaCurves
         ..clear()
         ..addAll(
@@ -1371,18 +1368,6 @@ class MathCanvasState extends State<MathCanvas> {
     return _formulaEntries.length == 1 &&
         _formulaEntries.single.visible &&
         _formulaEntries.single.isValid;
-  }
-
-  void _initializeNewFormulaSettings(Iterable<FormulaEntry> formulas) {
-    const categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
-    for (final formula in formulas) {
-      final key = _formulaSettingsKey(formula);
-      if (_initializedFormulaKeys.add(key)) {
-        for (final category in categories) {
-          _enabledFormulas.add('$key:$category');
-        }
-      }
-    }
   }
 
   /// Backward-compat: set a single expression.
@@ -1966,11 +1951,11 @@ class MathCanvasState extends State<MathCanvas> {
     return result;
   }
 
-  List<(double, double, Color)> _buildCharacteristicPoints() {
-    if (!_showZeros && !_showExtrema) return const [];
-    final result = <(double, double, Color)>[];
+  List<_GraphPoint> _buildTouchingZeroMarkers() {
+    final result = <_GraphPoint>[];
     for (final curve in _formulaCurves) {
       if (curve.formula.parsed?.type != MathExpressionType.explicit) continue;
+      if (!_isCategoryEnabled(curve.formula, 'X轴交点')) continue;
       final expression = _expressionWithCurrentParameters(curve.formula);
       final factors = MathExpressionParser.touchingRootFactors(
         expression.normalizedExpression,
@@ -1991,11 +1976,7 @@ class MathCanvasState extends State<MathCanvas> {
           final y0 = p0['y']!;
           final x1 = p1['x']!;
           final y1 = p1['y']!;
-          if (_showZeros && (y0 == 0 || y1 == 0 || y0.sign != y1.sign)) {
-            final t = y1 == y0 ? 0.0 : (-y0 / (y1 - y0)).clamp(0.0, 1.0);
-            result.add((x0 + (x1 - x0) * t, 0, curve.formula.color));
-          }
-          if (_showZeros && i + 1 < points.length) {
+          if (i + 1 < points.length) {
             final p2 = points[i + 1];
             final y2 = p2['y']!;
             // A touching root is a local minimum of |f| with no sign change.
@@ -2067,7 +2048,11 @@ class MathCanvasState extends State<MathCanvas> {
                       (previous) =>
                           (x - previous).abs() > (x1 - x0).abs() * 1e-6,
                     )) {
-                      result.add((x, 0, curve.formula.color));
+                      if (_includesDomainX(curve.formula, x)) {
+                        result.add(
+                          _GraphPoint(x, 0, curve.formula.color, 'X轴交点'),
+                        );
+                      }
                       touchingZeros.add(x);
                     }
                   }
@@ -2078,18 +2063,14 @@ class MathCanvasState extends State<MathCanvas> {
                       (previous) =>
                           (x - previous).abs() > (x1 - x0).abs() * 1e-6,
                     )) {
-                  result.add((x, 0, curve.formula.color));
+                  if (_includesDomainX(curve.formula, x)) {
+                    result.add(_GraphPoint(x, 0, curve.formula.color, 'X轴交点'));
+                  }
                   touchingZeros.add(x);
                 }
               } catch (_) {
                 // An invalid probe leaves this extremum uncertain.
               }
-            }
-          }
-          if (_showExtrema && i + 1 < points.length) {
-            final y2 = points[i + 1]['y']!;
-            if ((y0 < y1 && y1 > y2) || (y0 > y1 && y1 < y2)) {
-              result.add((x1, y1, curve.formula.color));
             }
           }
         }
@@ -2527,11 +2508,12 @@ class MathCanvasState extends State<MathCanvas> {
         widget.onDisplaySettingsChanged?.call();
         return;
       case 'zeros':
-        setState(() => _showZeros = !_showZeros);
-        widget.onDisplaySettingsChanged?.call();
-        return;
       case 'extrema':
-        setState(() => _showExtrema = !_showExtrema);
+        final category = value == 'zeros' ? 'X轴交点' : '极值点';
+        setState(() {
+          _setCategoryForAll(category, _categoryAggregate(category) != true);
+          _characteristicPoints = _findCharacteristicPoints();
+        });
         widget.onDisplaySettingsChanged?.call();
         return;
       case 'localAnalysis':
@@ -2583,10 +2565,22 @@ class MathCanvasState extends State<MathCanvas> {
   // Build
   // ==================================================================
 
+  // The viewport can move within the sampled margin before the next resample.
+  Iterable<_GraphPoint> get _visibleCharacteristicPoints {
+    final (minY, maxY) = _effectiveYBounds();
+    return _characteristicPoints.where(
+      (point) =>
+          point.x >= _xMin &&
+          point.x <= _xMax &&
+          point.y >= minY &&
+          point.y <= maxY,
+    );
+  }
+
   /// Numeric markers currently displayed, exposed for focused widget tests.
   List<(double x, double y, String kind, Color color)>
   get characteristicPointsForTesting => [
-    for (final point in _characteristicPoints)
+    for (final point in _visibleCharacteristicPoints)
       (point.x, point.y, point.kind, point.color),
   ];
 
@@ -2704,16 +2698,12 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   List<_GraphPoint> _findCharacteristicPoints() {
-    final found = <_GraphPoint>[];
-    const kinds = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
+    final found = _buildTouchingZeroMarkers();
     for (final curve in _formulaCurves) {
       final formula = curve.formula;
-      final enabled = <String>{
-        for (final kind in kinds)
-          if (_enabledFormulas.contains(
-            '${_formulaSettingsKey(formula)}:$kind',
-          ))
-            kind,
+      final enabled = {
+        for (final kind in _categories)
+          if (_isCategoryEnabled(formula, kind)) kind,
       };
       for (final line in curve.polylines) {
         for (var i = 1; i < line.length; i++) {
@@ -2722,7 +2712,8 @@ class MathCanvasState extends State<MathCanvas> {
           if (enabled.contains('X轴交点') &&
               ((ay <= 0 && by >= 0) || (by <= 0 && ay >= 0)) &&
               ay != by) {
-            final rootX = ax + (bx - ax) * (-ay) / (by - ay);
+            final t = (-ay / (by - ay)).clamp(0.0, 1.0);
+            final rootX = ax + (bx - ax) * t;
             if (_includesDomainX(formula, rootX)) {
               found.add(_GraphPoint(rootX, 0, formula.color, 'X轴交点'));
             }
@@ -2740,7 +2731,14 @@ class MathCanvasState extends State<MathCanvas> {
                 line[i + 1]['x']!,
                 minimum: isMinimum,
               );
-              if (tangentX != null && _includesDomainX(formula, tangentX)) {
+              // The plot already supplies factor-confirmed touches. Only
+              // include extra tangent candidates that evaluate to zero, so
+              // rounding tolerance cannot make a near miss interactive.
+              if (tangentX != null &&
+                  _includesDomainX(formula, tangentX) &&
+                  _expressionWithCurrentParameters(formula)
+                          .evaluator(tangentX) ==
+                      0) {
                 found.add(_GraphPoint(tangentX, 0, formula.color, 'X轴交点'));
               }
             }
@@ -2748,7 +2746,8 @@ class MathCanvasState extends State<MathCanvas> {
           if (enabled.contains('Y轴交点') &&
               ((ax <= 0 && bx >= 0) || (bx <= 0 && ax >= 0)) &&
               ax != bx) {
-            final rootY = ay + (by - ay) * (-ax) / (bx - ax);
+            final t = (-ax / (bx - ax)).clamp(0.0, 1.0);
+            final rootY = ay + (by - ay) * t;
             if (_includesDomainX(formula, 0)) {
               found.add(_GraphPoint(0, rootY, formula.color, 'Y轴交点'));
             }
@@ -2779,11 +2778,7 @@ class MathCanvasState extends State<MathCanvas> {
       }
     }
     final pairwiseFormulas = _formulaCurves
-        .where(
-          (curve) => _enabledFormulas.contains(
-            '${_formulaSettingsKey(curve.formula)}:图像交点',
-          ),
-        )
+        .where((curve) => _isCategoryEnabled(curve.formula, '图像交点'))
         .map((curve) => _formulaSettingsKey(curve.formula))
         .toSet();
     bool hasUnresolvedDomain(FormulaEntry formula) =>
@@ -3065,15 +3060,10 @@ class MathCanvasState extends State<MathCanvas> {
         }
       }
     }
-    final bounds = _effectiveYBounds();
     final unique = <_GraphPoint>[];
     double coordinateTolerance(double value) => _floatSpacing(value);
     for (final point in found) {
-      if (point.x < _xMin ||
-          point.x > _xMax ||
-          point.y < bounds.$1 ||
-          point.y > bounds.$2)
-        continue;
+      if (!point.x.isFinite || !point.y.isFinite) continue;
       if (unique.any((other) {
         if (other.kind != point.kind) return false;
         final xTolerance = coordinateTolerance(
@@ -3112,7 +3102,6 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   Future<void> _openCharacteristicSettings() async {
-    const categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -3127,7 +3116,7 @@ class MathCanvasState extends State<MathCanvas> {
                   padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Text(_label('全部显示')),
                 ),
-                for (final category in categories)
+                for (final category in _categories)
                   CheckboxListTile(
                     dense: true,
                     tristate: true,
@@ -3142,6 +3131,7 @@ class MathCanvasState extends State<MathCanvas> {
                         () =>
                             _characteristicPoints = _findCharacteristicPoints(),
                       );
+                      widget.onDisplaySettingsChanged?.call();
                     }),
                   ),
                 const Divider(),
@@ -3155,7 +3145,7 @@ class MathCanvasState extends State<MathCanvas> {
                     ),
                     title: Text(curve.formula.rawExpression),
                     children: [
-                      for (final category in categories)
+                      for (final category in _categories)
                         CheckboxListTile(
                           dense: true,
                           title: Text(_label(category)),
@@ -3170,6 +3160,7 @@ class MathCanvasState extends State<MathCanvas> {
                               () => _characteristicPoints =
                                   _findCharacteristicPoints(),
                             );
+                            widget.onDisplaySettingsChanged?.call();
                           }),
                         ),
                     ],
@@ -3189,7 +3180,8 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   bool _isCategoryEnabled(FormulaEntry formula, String category) =>
-      _enabledFormulas.contains('${_formulaSettingsKey(formula)}:$category');
+      _categoryOverrides[(_formulaSettingsKey(formula), category)] ??
+      _enabledCategories.contains(category);
 
   /// Toggle one plotted formula category in focused state-level widget tests.
   void setFormulaCharacteristicForTesting(
@@ -3207,7 +3199,7 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   bool? _categoryAggregate(String category) {
-    if (_formulaCurves.isEmpty) return true;
+    if (_formulaCurves.isEmpty) return _enabledCategories.contains(category);
     final enabledCount = _formulaCurves
         .where((curve) => _isCategoryEnabled(curve.formula, category))
         .length;
@@ -3221,45 +3213,49 @@ class MathCanvasState extends State<MathCanvas> {
     String category,
     bool enabled,
   ) {
-    final key = '${_formulaSettingsKey(formula)}:$category';
-    if (enabled) {
-      _enabledFormulas.add(key);
-    } else {
-      _enabledFormulas.remove(key);
-    }
+    _categoryOverrides[(_formulaSettingsKey(formula), category)] = enabled;
   }
 
   void _setCategoryForAll(String category, bool enabled) {
-    for (final curve in _formulaCurves) {
-      _setFormulaCategory(curve.formula, category, enabled);
+    if (enabled) {
+      _enabledCategories.add(category);
+    } else {
+      _enabledCategories.remove(category);
     }
+    _categoryOverrides.removeWhere((key, _) => key.$2 == category);
   }
 
   void _inspectCharacteristicPoint(Offset position) {
     final bounds = _effectiveYBounds();
-    for (final point in _characteristicPoints) {
+    _GraphPoint? nearest;
+    var distance = 16.0;
+    for (final point in _visibleCharacteristicPoints) {
       final sx = (point.x - _xMin) / (_xMax - _xMin) * _canvasWidth;
       final sy =
           (bounds.$2 - point.y) / (bounds.$2 - bounds.$1) * _canvasHeight;
-      if ((Offset(sx, sy) - position).distance < 16) {
-        showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(_label(point.kind)),
-            content: Text(
-              'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(_label('关闭')),
-              ),
-            ],
-          ),
-        );
-        break;
+      final candidateDistance = (Offset(sx, sy) - position).distance;
+      if (candidateDistance < distance) {
+        nearest = point;
+        distance = candidateDistance;
       }
     }
+    final point = nearest;
+    if (point == null) return;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(_label(point.kind)),
+        content: Text(
+          'x = ${point.x.toStringAsFixed(8)}\ny = ${point.y.toStringAsFixed(8)}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(_label('关闭')),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -3351,7 +3347,10 @@ class MathCanvasState extends State<MathCanvas> {
                       curveColors: _buildColorsList(),
                       showAxes: _showAxes,
                       showGrid: _showGrid,
-                      characteristicPoints: _buildCharacteristicPoints(),
+                      characteristicPoints: [
+                        for (final point in _visibleCharacteristicPoints)
+                          (point.x, point.y, point.color),
+                      ],
                       localAnalysis: widget.localAnalysis,
                       localAnalysisColor: widget.localAnalysisColor,
                       backgroundColor: cs.surface,
@@ -3378,13 +3377,13 @@ class MathCanvasState extends State<MathCanvas> {
                             Icons.radio_button_checked,
                             _label('零点'),
                             () => _handleViewSetting('zeros'),
-                            enabled: _showZeros,
+                            enabled: showZeros,
                           ),
                           PlotTool(
                             Icons.change_history,
                             _label('极值点'),
                             () => _handleViewSetting('extrema'),
-                            enabled: _showExtrema,
+                            enabled: showExtrema,
                           ),
                           PlotTool(
                             Icons.tune,

@@ -16,6 +16,157 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  GraphPainter painter(WidgetTester tester) => tester
+      .widgetList<CustomPaint>(find.byType(CustomPaint))
+      .map((widget) => widget.painter)
+      .whereType<GraphPainter>()
+      .single;
+
+  Future<void> toggleCategory(WidgetTester tester, String kind) async {
+    await openSettings(tester);
+    await tester.tap(find.text(kind).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Y intercept visibility matches the coordinate dialog', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    await key.currentState!.setExpression('x+1', null);
+    await tester.pumpAndSettle();
+
+    final target =
+        tester.getCenter(find.byType(MathCanvas)) - const Offset(0, 32);
+    for (final visible in [true, false, true]) {
+      expect(
+        painter(tester).characteristicPoints
+            .any((point) => point.$1 == 0 && (point.$2 - 1).abs() < 1e-6),
+        visible,
+      );
+      await tester.tapAt(target);
+      await tester.pumpAndSettle();
+      expect(find.text('Y轴交点'), visible ? findsOneWidget : findsNothing);
+      if (visible) {
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+      }
+      await toggleCategory(tester, 'Y轴交点');
+    }
+  });
+
+  testWidgets('nearby intercepts open the nearest coordinate dialog', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    await key.currentState!.setExpression('x+0.3', null);
+    await tester.pumpAndSettle();
+
+    final center = tester.getCenter(find.byType(MathCanvas));
+    for (final (offset, kind) in [
+      (const Offset(0, -9.6), 'Y轴交点'),
+      (const Offset(-9.6, 0), 'X轴交点'),
+    ]) {
+      await tester.tapAt(center + offset);
+      await tester.pumpAndSettle();
+      expect(find.text(kind), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('large viewport preserves the visible X intercept', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    await key.currentState!.setViewport(-1e200, -1, 1e200, 1);
+    await key.currentState!.setExpression('x', null);
+    await tester.pumpAndSettle();
+    await toggleCategory(tester, 'Y轴交点');
+    expect(painter(tester).characteristicPoints.single.$1, closeTo(0, 1e185));
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas)));
+    await tester.pumpAndSettle();
+    expect(find.text('X轴交点'), findsOneWidget);
+  });
+
+  testWidgets('pan reveals touching markers before pointer release', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    key.currentState!.setDisplaySettings(
+      showAxes: true,
+      showGrid: true,
+      showZeros: true,
+      showExtrema: false,
+    );
+    await key.currentState!.setExpression('(x-11)^2', null);
+    await tester.pumpAndSettle();
+    expect(painter(tester).characteristicPoints, isEmpty);
+    final drag = await tester.startGesture(
+      tester.getCenter(find.byType(MathCanvas)),
+    );
+    await drag.moveBy(const Offset(-40, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(-100, 0));
+    await tester.pump();
+    expect(painter(tester).characteristicPoints.single.$1, closeTo(11, 1e-6));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(painter(tester).characteristicPoints.single.$1, closeTo(11, 1e-6));
+  });
+
+  testWidgets('zero shortcut and X intercept checkbox share tap targets', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    key.currentState!.setDisplaySettings(
+      showAxes: true,
+      showGrid: true,
+      showZeros: true,
+      showExtrema: false,
+    );
+    await key.currentState!.setExpression('x+1', null);
+    await tester.pumpAndSettle();
+    final target =
+        tester.getCenter(find.byType(MathCanvas)) - const Offset(32, 0);
+    await toggleCategory(tester, 'X轴交点');
+    expect(
+      painter(tester).characteristicPoints.where((point) => point.$2 == 0),
+      isEmpty,
+    );
+    expect(key.currentState!.showZeros, isFalse);
+    await tester.tapAt(target);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await tester.tap(find.byTooltip('绘图工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('零点'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(
+      painter(tester).characteristicPoints
+          .singleWhere((point) => point.$2 == 0)
+          .$1,
+      closeTo(-1, 1e-6),
+    );
+    await tester.tapAt(target);
+    await tester.pumpAndSettle();
+    expect(find.text('X轴交点'), findsOneWidget);
+  });
+
   testWidgets('initial expressions receive enabled characteristic markers', (
     tester,
   ) async {
@@ -322,6 +473,9 @@ void main() {
       isFalse,
     );
 
+    // Restore the global default before checking independent duplicate rows.
+    await tester.tap(find.byType(CheckboxListTile).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     await key.currentState!.setFormulas([
