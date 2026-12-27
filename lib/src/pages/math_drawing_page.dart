@@ -2675,16 +2675,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
       );
       if (!parsed.isValid) {
         if (skipInvalid) continue;
-        final reason = parsed.parseError?.replaceFirst('FormatException: ', '');
         _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
               : '此公式暂不能绘图，编辑内容已保留。{error}',
           detail: text.contains(r'\placeholder')
               ? null
-              : reason != null && RegExp(r'^[\u4e00-\u9fff]').hasMatch(reason)
-              ? reason
-              : '请检查公式语法。',
+              : _formulaErrorDetail(parsed.parseError),
           unresolvedDetailFallback: 'Check the formula syntax.',
         );
         return;
@@ -3431,6 +3428,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ),
       ),
     );
+  }
+
+  String _formulaErrorDetail(String? parseError) {
+    final reason = parseError?.replaceFirst('FormatException: ', '');
+    return reason != null && RegExp(r'^[\u4e00-\u9fff]').hasMatch(reason)
+        ? reason
+        : '请检查公式语法。';
   }
 
   void _showError(
