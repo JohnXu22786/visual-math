@@ -220,6 +220,31 @@ void main() {
   const linux = TargetPlatformVariant({TargetPlatform.linux});
   const englishError = 'Could not save this setting. Please try again.';
 
+  testWidgets('Chinese settings labels fit on first visit at phone widths', (
+    tester,
+  ) async {
+    final store = _ControlledStore();
+    await store.setValue('String', _language, 'zh');
+    _bindStore(tester, store);
+    tester.view.physicalSize = const Size(390, 740);
+    await _enterSettings(tester, english: false);
+
+    for (final width in [390.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 740);
+      await tester.pumpAndSettle();
+      for (final label in ['中文', '跟随系统', '数学编辑器']) {
+        final target = find.text(label);
+        await _revealSetting(tester, target);
+        final box = tester.renderObject<RenderBox>(target);
+        expect(
+          box.size.width,
+          greaterThanOrEqualTo(box.getMaxIntrinsicWidth(double.infinity)),
+          reason: '$label must fit on one line at width $width',
+        );
+      }
+    }
+  }, variant: linux);
+
   testWidgets(
     'failed selector writes show feedback and keep current settings',
     (tester) async {
