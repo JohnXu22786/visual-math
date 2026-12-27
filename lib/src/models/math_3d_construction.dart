@@ -90,6 +90,11 @@ class ConstructionState {
   /// The current validation message, if a selection needs correction.
   String? get validationMessage => _validationMessage;
 
+  /// Keep the current step active when a point misses its target object.
+  void rejectMissingPointTarget() {
+    _reject('请点击现有对象上的位置');
+  }
+
   /// Whether the construction is complete.
   bool get isComplete => _result != null;
 

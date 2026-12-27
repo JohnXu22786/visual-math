@@ -1348,6 +1348,41 @@ void main() {
       expect(find.text('Set domain'), findsOneWidget);
     });
 
+    testWidgets('point on object shows a missed target until a valid tap', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        _buildTestApp(
+          options: const MathWorkspaceOptions(initialView: ViewMode.mode3D),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final canvas = find.byType(MathCanvas3D);
+      final state = tester.state<MathCanvas3DState>(canvas);
+      state.setObjects([Object3D.sphere(center: Point3D.origin, radius: 1)]);
+      await tester.tap(find.byTooltip('选择工具'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(ToolGroup.points.label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('对象上的点'));
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(tester.getCenter(canvas) + const Offset(0, 150));
+      await tester.pumpAndSettle();
+      expect(state.objects, hasLength(1));
+      expect(find.textContaining('请点击现有对象上的位置'), findsOneWidget);
+
+      await tester.tapAt(tester.getCenter(canvas));
+      await tester.pumpAndSettle();
+      expect(state.documentPointAttachments, hasLength(1));
+      expect(find.textContaining('请点击现有对象上的位置'), findsNothing);
+      expect(find.textContaining('点击对象上的位置'), findsOneWidget);
+    });
+
     testWidgets(
       'active construction instruction follows host language changes',
       (tester) async {
