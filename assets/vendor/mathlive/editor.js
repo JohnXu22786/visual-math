@@ -472,8 +472,9 @@
     },
     command(kind, value) {
       if (field.readOnly) return snapshot();
-      focusFromHost();
+      if (kind !== 'type') focusFromHost();
       if (kind === 'insert') field.insert(value, {format:'latex', selectionMode:'placeholder'});
+      else if (kind === 'type') field.executeCommand(['typedText', value]);
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
       else field.executeCommand(value);
@@ -503,6 +504,8 @@
   function blurFromHost() {
     webBridge?.setHostFocus?.(false);
     field.blur();
+    // Chromium can keep routing keys to the old iframe body after field.blur().
+    if (webBridge && document.hasFocus()) window.frameElement?.blur();
     pendingFocusAction = field.hasFocus() ? 'blur' : null;
   }
   field.addEventListener('focus', () => {
