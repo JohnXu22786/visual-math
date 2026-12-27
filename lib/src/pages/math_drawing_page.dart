@@ -3130,10 +3130,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
       if (event is KeyDownEvent) unawaited(_plotExplicitly());
       return KeyEventResult.handled;
     }
+    // Once the initial buffer is queued, Flutter can still receive keys
+    // while focusInput is waiting for the browser to activate the iframe.
+    final editor = row.editorKey.currentState;
+    final handingOff =
+        editor != null && editor.ready && editor.supportsStructuredEditing;
     // A snapshot may have already transferred the prefix to the controller.
     final stored = row.controller.text.isNotEmpty;
     var text = stored ? row.controller.text : row.loadingText;
     if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (handingOff) {
+        unawaited(editor.command('command', 'deleteBackward'));
+        return KeyEventResult.handled;
+      }
       if (text.isNotEmpty) {
         text = text.characters.skipLast(1).toString();
       }
@@ -3143,6 +3152,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
           character.isEmpty ||
           character.codeUnitAt(0) < 32) {
         return KeyEventResult.ignored;
+      }
+      if (handingOff) {
+        unawaited(editor.command('type', character));
+        return KeyEventResult.handled;
       }
       text += character;
     }
@@ -4287,7 +4300,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   }
                 }
                 if (_focusAfterLoad == f && editor != null && editor.ready) {
-                  _focusAfterLoad = null;
                   if (_keyboardVisible &&
                       _mathMode &&
                       _activeFormula == f &&
@@ -4295,15 +4307,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       _isWorkspaceRouteCurrent) {
                     final request = _focusRequest;
                     unawaited(
-                      editor.focusInput(
-                        isCurrent: () =>
-                            mounted &&
-                            request == _focusRequest &&
-                            _keyboardVisible &&
-                            _activeFormula == f &&
-                            _isWorkspaceRouteCurrent,
-                      ),
+                      editor
+                          .focusInput(
+                            isCurrent: () =>
+                                mounted &&
+                                request == _focusRequest &&
+                                _keyboardVisible &&
+                                _activeFormula == f &&
+                                _isWorkspaceRouteCurrent,
+                          )
+                          .whenComplete(() {
+                            if (mounted &&
+                                request == _focusRequest &&
+                                _focusAfterLoad == f) {
+                              _focusAfterLoad = null;
+                            }
+                          }),
                     );
+                  } else {
+                    _focusAfterLoad = null;
                   }
                 }
                 _recheckOpenAfterInputSettles?.call();
