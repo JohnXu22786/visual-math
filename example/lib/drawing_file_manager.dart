@@ -226,11 +226,64 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
     setState(() => _busy = true);
     final form = GlobalKey<FormState>();
     var value = rename ? name : _text('$name 副本', '$name copy');
-    try {
-      final next = await showDialog<String>(
-        context: context,
-        builder: (dialogContext) {
-          return _fileDialog(
+    final nameFocus = FocusNode();
+    var saving = false;
+    String? duplicateError;
+    Future<void> submit(BuildContext dialog, StateSetter update) async {
+      if (saving || !form.currentState!.validate()) return;
+      final next = value.trim();
+      if (!mounted ||
+          storage != widget.documentStorage ||
+          (rename && next == name)) {
+        Navigator.pop(dialog);
+        return;
+      }
+      update(() => saving = true);
+      bool found;
+      try {
+        found = rename
+            ? await manager.rename(name, next)
+            : await manager.copy(name, next);
+      } on DuplicateDrawingException {
+        if (!dialog.mounted) return;
+        if (!mounted || storage != widget.documentStorage) {
+          Navigator.pop(dialog);
+          return;
+        }
+        update(() {
+          saving = false;
+          duplicateError = _text(
+            '同名绘图已存在。',
+            'A drawing with that name already exists.',
+          );
+        });
+        nameFocus.requestFocus();
+        return;
+      } catch (_) {
+        if (dialog.mounted) Navigator.pop(dialog);
+        if (mounted && storage == widget.documentStorage) {
+          setState(_refresh);
+          _showError(
+            _text('操作未完成。', 'The file operation could not be completed.'),
+          );
+        }
+        return;
+      }
+      if (dialog.mounted) Navigator.pop(dialog);
+      if (!mounted || storage != widget.documentStorage) return;
+      if (found && rename) widget.fileChanged?.call(name, next);
+      setState(_refresh);
+      if (!found) {
+        _showError(_text('找不到此绘图文件。', 'This drawing could not be found.'));
+      }
+    }
+
+    final route = DialogRoute<void>(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (dialogContext, update) => PopScope(
+          canPop: !saving,
+          child: _fileDialog(
             dialogContext,
             title: Text(
               rename
@@ -241,63 +294,45 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
               key: form,
               child: TextFormField(
                 initialValue: value,
-                onChanged: (text) => value = text,
+                focusNode: nameFocus,
+                readOnly: saving,
+                onChanged: (text) {
+                  value = text;
+                  if (duplicateError != null) {
+                    update(() => duplicateError = null);
+                  }
+                },
                 validator: (text) => text == null || text.trim().isEmpty
                     ? _text('请输入绘图名称。', 'Enter a drawing name.')
                     : null,
+                forceErrorText: duplicateError,
                 autofocus: true,
-                decoration: InputDecoration(labelText: _text('名称', 'Name')),
+                decoration: InputDecoration(
+                  labelText: _text('名称', 'Name'),
+                  errorMaxLines: 4,
+                ),
               ),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
+                onPressed: saving ? null : () => Navigator.pop(dialogContext),
                 child: Text(_text('取消', 'Cancel')),
               ),
               TextButton(
-                onPressed: () {
-                  if (form.currentState!.validate()) {
-                    Navigator.pop(dialogContext, value.trim());
-                  }
-                },
+                onPressed: saving ? null : () => submit(dialogContext, update),
                 child: Text(_text('确定', 'OK')),
               ),
             ],
-          );
-        },
-      );
-      if (!mounted ||
-          storage != widget.documentStorage ||
-          next == null ||
-          (rename && next == name)) {
-        return;
-      }
-      final found = rename
-          ? await manager.rename(name, next)
-          : await manager.copy(name, next);
-      if (!found) {
-        if (mounted) {
-          setState(_refresh);
-          _showError(_text('找不到此绘图文件。', 'This drawing could not be found.'));
-        }
-        return;
-      }
-      if (mounted && rename) widget.fileChanged?.call(name, next);
-      if (mounted) setState(_refresh);
-    } on DuplicateDrawingException {
-      if (mounted) {
-        _showError(
-          _text('同名绘图已存在。', 'A drawing with that name already exists.'),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(_refresh);
-        _showError(
-          _text('操作未完成。', 'The file operation could not be completed.'),
-        );
-      }
+          ),
+        ),
+      ),
+    );
+    try {
+      await Navigator.of(context, rootNavigator: true).push(route);
+      // The field still uses its focus node during the closing animation.
+      await route.completed;
     } finally {
+      nameFocus.dispose();
       if (mounted) setState(() => _busy = false);
     }
   }

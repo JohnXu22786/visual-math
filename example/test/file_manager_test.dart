@@ -1107,17 +1107,19 @@ void main() {
       const error = 'A drawing with that name already exists.';
       expect(find.text(error), findsNothing);
       storage.gates[key]!.complete();
-      await waitUntil(
-        () =>
-            find.text(error).evaluate().isNotEmpty &&
-            tester.widget<IconButton>(filesBack).onPressed != null,
-      );
+      await waitUntil(() => find.text(error).evaluate().isNotEmpty);
       expect(disk(), survivors);
-      ScaffoldMessenger.of(tester.element(filesPage)).removeCurrentSnackBar();
-      await waitUntil(
-        () => find.text(error).evaluate().isEmpty,
-        state: 'the dismissed $operation error',
+      final field = tester.widget<EditableText>(
+        find.descendant(
+          of: find.byType(TextFormField),
+          matching: find.byType(EditableText),
+        ),
       );
+      expect(field.controller.text, 'Control');
+      expect(field.focusNode.hasFocus, isTrue);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await waitUntil(filesReady, state: 'Files after cancelling $operation');
+      await tester.pumpAndSettle();
       expect(find.text(error), findsNothing);
     }
     expect(storage.started, ['delete', 'copy', 'rename']);
@@ -1438,8 +1440,10 @@ void main() {
       unorderedEquals(['Alpha', 'Alpha copy', 'Beta']),
     );
 
-    await action('Alpha copy', 'Rename');
+    expect(name, findsOneWidget);
     await tester.enterText(name, 'Gamma');
+    await tester.pumpAndSettle();
+    expect(find.text('A drawing with that name already exists.'), findsNothing);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(storage.items.containsKey('Alpha copy'), isFalse);
