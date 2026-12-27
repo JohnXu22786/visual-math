@@ -416,6 +416,9 @@ class _ParameterDialogState extends State<_ParameterDialog> {
         signed: true,
       ),
       textInputAction: last ? TextInputAction.done : TextInputAction.next,
+      onChanged: (_) {
+        if (_errors.containsKey(key)) setState(() => _errors.remove(key));
+      },
       onFieldSubmitted: last ? (_) => _apply() : null,
       decoration: InputDecoration(
         labelText: _label(label),

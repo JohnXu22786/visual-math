@@ -505,6 +505,10 @@ void main() {
     expect(find.text('步长必须大于 0'), findsOneWidget);
     expect(tester.widget<TextFormField>(field('数值')).controller!.text, '1.234');
     expect(tester.widget<TextFormField>(field('最小值')).controller!.text, '2');
+    await tester.enterText(field('步长'), '0.25');
+    await tester.pumpAndSettle();
+    expect(find.text('步长必须大于 0'), findsNothing);
+    expect(find.text('最大值必须大于最小值'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(changes, isEmpty);
