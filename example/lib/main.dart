@@ -467,6 +467,16 @@ class _VisualMathShellState extends State<_VisualMathShell> {
     );
   }
 
+  bool _canExitRoot() {
+    final files = _files.currentState;
+    if (_dataOperation != null || files?._busy == true) return false;
+    if (_selectedIndex == 1 && files != null && files._selecting) {
+      files._cancelSelection();
+      return false;
+    }
+    return true;
+  }
+
   void _select(int index) {
     if (_opening ||
         _dataOperation != null ||
@@ -645,8 +655,7 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       MathDrawingPage(
         key: _editor,
         controller: _controller,
-        canExitRoot: () =>
-            _dataOperation == null && _files.currentState?._busy != true,
+        canExitRoot: _canExitRoot,
         documentStorage: widget.documentStorage,
         initialMathematicalMode: widget.mathematicalMode,
         onMathematicalModeChanged: _editorMathModeChanged,
