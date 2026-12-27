@@ -14,6 +14,7 @@ on:
 jobs:
   verify-version:
     name: Verify tag version
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,6 +76,7 @@ jobs:
 
   publish:
     name: Publish to pub.dev
+    if: ${{ !contains(github.ref_name, '-') }}
     needs: verify-version
     runs-on: ubuntu-latest
     permissions:
