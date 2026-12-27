@@ -14,6 +14,8 @@ void main() {
     WidgetTester tester, {
     ConstructionTool tool = ConstructionTool.move,
     On3DObjectCreated? onObjectCreated,
+    On3DViewportChange? onViewportChange,
+    bool allowTouchGestures = true,
   }) async {
     final key = GlobalKey<MathCanvas3DState>();
     await tester.pumpWidget(
@@ -26,6 +28,8 @@ void main() {
               key: key,
               currentTool: tool,
               onObjectCreated: onObjectCreated,
+              onViewportChange: onViewportChange,
+              allowTouchGestures: allowTouchGestures,
             ),
           ),
         ),
@@ -316,6 +320,60 @@ void main() {
   });
 
   group('MathCanvas3D - pinch zoom', () {
+    testWidgets(
+      'trackpad navigates once without placing a construction point',
+      (tester) async {
+        var completions = 0;
+        final state = await setupCanvas(
+          tester,
+          tool: ConstructionTool.segment,
+          onViewportChange: () => completions++,
+        );
+        final before = state.camera;
+        final center = tester.getCenter(find.byType(MathCanvas3D));
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.trackpad,
+        );
+        await gesture.panZoomStart(center);
+        await gesture.panZoomUpdate(center, pan: const Offset(40, 0), scale: 2);
+        await tester.pump();
+        await gesture.panZoomEnd();
+        await tester.pump();
+
+        expect(state.constructionState!.points, isEmpty);
+        expect(state.camera.distance, closeTo(before.distance / 2, 1e-6));
+        expect(state.camera.target, isNot(before.target));
+        expect(completions, 1);
+      },
+    );
+
+    testWidgets(
+      'trackpad pinch with touch disabled preserves the delete target',
+      (tester) async {
+        final state = await setupCanvas(
+          tester,
+          tool: ConstructionTool.deleteObject,
+          allowTouchGestures: false,
+        );
+        final point = Object3D.point(Point3D.origin);
+        state.setObjects([point]);
+        await tester.pump();
+        final before = state.camera;
+        final center = tester.getCenter(find.byType(MathCanvas3D));
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.trackpad,
+        );
+        await gesture.panZoomStart(center);
+        await gesture.panZoomUpdate(center, scale: 2);
+        await tester.pump();
+        await gesture.panZoomEnd();
+        await tester.pump();
+
+        expect(state.objects, [point]);
+        expect(state.camera.distance, closeTo(before.distance / 2, 1e-6));
+      },
+    );
+
     testWidgets('pinch in (scale<1) zooms OUT (distance increases)', (
       tester,
     ) async {

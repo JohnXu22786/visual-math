@@ -25,6 +25,15 @@ import 'math_canvas_controller.dart';
 export '../models/math_3d_scene.dart' show ProjectionType;
 export '../models/math_3d_tool.dart' show ConstructionTool;
 
+// ScaleGestureRecognizer accepts pan/zoom even when supportedDevices excludes
+// trackpads. Only the canvas Listener should handle these navigation gestures.
+class _CanvasScaleRecognizer extends ScaleGestureRecognizer {
+  _CanvasScaleRecognizer() : super(dragStartBehavior: DragStartBehavior.start);
+
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) => false;
+}
+
 typedef _CircleInfo = ({
   Point3D center,
   double radius,
@@ -8025,12 +8034,22 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                     onPointerPanZoomStart: _onPointerPanZoomStart,
                     onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
                     onPointerPanZoomEnd: _onPointerPanZoomEnd,
-                    child: GestureDetector(
+                    child: RawGestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      supportedDevices: supportedDevices,
-                      onScaleStart: _onScaleStart,
-                      onScaleUpdate: _onScaleUpdate,
-                      onScaleEnd: _onScaleEnd,
+                      gestures: {
+                        _CanvasScaleRecognizer:
+                            GestureRecognizerFactoryWithHandlers<
+                              _CanvasScaleRecognizer
+                            >(_CanvasScaleRecognizer.new, (recognizer) {
+                              recognizer
+                                ..supportedDevices = supportedDevices
+                                ..gestureSettings =
+                                    MediaQuery.maybeGestureSettingsOf(context)
+                                ..onStart = _onScaleStart
+                                ..onUpdate = _onScaleUpdate
+                                ..onEnd = _onScaleEnd;
+                            }),
+                      },
                       child: CustomPaint(
                         painter: MathCanvas3DPainter(
                           cameraDistance: _cameraDistance,
