@@ -1163,6 +1163,32 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('short landscape keyboards expose keys across page changes', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    for (final size in [const Size(568, 320), const Size(740, 360)]) {
+      await _pumpKeyboard(
+        tester,
+        commands,
+        width: size.width,
+        height: mathKeyboardHeightForViewport(size.height),
+      );
+      for (final page in ['1/2', '2/2']) {
+        expect(find.text(page), findsOneWidget);
+        final key = find.byTooltip('7');
+        expect(
+          find.byTooltip('4').hitTestable(at: const Alignment(0, 0.99)),
+          findsOneWidget,
+        );
+        await tester.tap(key);
+        await tester.tap(find.byTooltip(page == '1/2' ? '下一页' : '上一页'));
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(commands, List.filled(4, 'insert:7'));
+  });
+
   testWidgets(
     'very short keyboard scrolls controls and keys without hiding arrows',
     (tester) async {

@@ -54,8 +54,11 @@ class MathKeyboard extends StatefulWidget {
 }
 
 /// Gives built-in math keyboards one viewport-based host height across pages.
-double mathKeyboardHeightForViewport(double viewportHeight) =>
-    (viewportHeight * 0.32).clamp(0.0, 340.0).toDouble();
+double mathKeyboardHeightForViewport(double viewportHeight) {
+  // Two compact control rows and two key rows, including their padding.
+  final minimum = viewportHeight.clamp(0.0, 132.0);
+  return (viewportHeight * 0.32).clamp(minimum, 340.0).toDouble();
+}
 
 class _MathKeyboardState extends State<MathKeyboard>
     with SingleTickerProviderStateMixin {
@@ -646,7 +649,11 @@ class _MathKeyboardState extends State<MathKeyboard>
                 ((availableSlack - bottomSafeInset) / 2)
                     .clamp(0.0, double.infinity)
                     .toDouble();
-            if (constraints.hasBoundedHeight && constraints.maxHeight < 180) {
+            final inlinePager =
+                constraints.maxWidth >= 360 &&
+                constraints.maxHeight >= toolbarHeight + headingHeight + 30 &&
+                constraints.maxHeight < 180;
+            if (constraints.maxHeight < 180 && !inlinePager) {
               // Below one toolbar plus pager, let both scroll together.
               final pinPager =
                   constraints.maxHeight >= pagerHeight + toolbarHeight;
@@ -676,7 +683,15 @@ class _MathKeyboardState extends State<MathKeyboard>
                   : MainAxisSize.min,
               children: [
                 toolbar,
-                categoryHeading,
+                if (inlinePager)
+                  Row(
+                    children: [
+                      Expanded(child: categoryHeading),
+                      _pageNavigation(height: headingHeight),
+                    ],
+                  )
+                else
+                  categoryHeading,
                 if (constraints.hasBoundedHeight)
                   Expanded(
                     child: SingleChildScrollView(
@@ -686,7 +701,7 @@ class _MathKeyboardState extends State<MathKeyboard>
                   )
                 else
                   _keyArea(),
-                _pageNavigation(height: pagerHeight),
+                if (!inlinePager) _pageNavigation(height: pagerHeight),
                 if (balancedNavigationGap > 0)
                   SizedBox(height: balancedNavigationGap),
               ],
