@@ -390,12 +390,6 @@ void main() {
       );
       Future<List<(double, double, Color)>> zeros(String expression) async {
         await key.currentState!.setExpression(expression, null);
-        // Isolate zeros from the independently visible Y intercept.
-        key.currentState!.setFormulaCharacteristicForTesting(
-          key.currentState!.formulaIdentitiesForTesting.single,
-          'Y轴交点',
-          false,
-        );
         await tester.pump();
         return tester
             .widgetList<CustomPaint>(find.byType(CustomPaint))

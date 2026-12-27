@@ -41,7 +41,10 @@ void main() {
 
     final target =
         tester.getCenter(find.byType(MathCanvas)) - const Offset(0, 32);
-    for (final visible in [true, false, true]) {
+    expect(key.currentState!.showZeros, isFalse);
+    expect(key.currentState!.showExtrema, isFalse);
+    expect(painter(tester).characteristicPoints, isEmpty);
+    for (final visible in [false, true, false]) {
       expect(
         painter(tester).characteristicPoints
             .any((point) => point.$1 == 0 && (point.$2 - 1).abs() < 1e-6),
@@ -64,6 +67,8 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await toggleCategory(tester, 'X轴交点');
+    await toggleCategory(tester, 'Y轴交点');
     await key.currentState!.setExpression('x+0.3', null);
     await tester.pumpAndSettle();
 
@@ -80,6 +85,38 @@ void main() {
     }
   });
 
+  testWidgets('coincident markers inspect the last painted intercept', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(app(key));
+    await tester.pumpAndSettle();
+    await key.currentState!.setFormulas([
+      FormulaEntry(
+        rawExpression: 'x',
+        parsed: MathExpression.fromInput('x'),
+        identity: 'blue',
+        color: Colors.blue,
+      ),
+      FormulaEntry(
+        rawExpression: '-x',
+        parsed: MathExpression.fromInput('-x'),
+        identity: 'red',
+        color: Colors.red,
+      ),
+    ]);
+    key.currentState!.setFormulaCharacteristicForTesting('blue', 'X轴交点', true);
+    key.currentState!.setFormulaCharacteristicForTesting('red', 'Y轴交点', true);
+    await tester.pumpAndSettle();
+    expect(painter(tester).characteristicPoints.map((point) => point.$3), [
+      Colors.blue,
+      Colors.red,
+    ]);
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas)));
+    await tester.pumpAndSettle();
+    expect(find.text('Y轴交点'), findsOneWidget);
+  });
+
   testWidgets('large viewport preserves the visible X intercept', (
     tester,
   ) async {
@@ -89,7 +126,7 @@ void main() {
     await key.currentState!.setViewport(-1e200, -1, 1e200, 1);
     await key.currentState!.setExpression('x', null);
     await tester.pumpAndSettle();
-    await toggleCategory(tester, 'Y轴交点');
+    await toggleCategory(tester, 'X轴交点');
     expect(painter(tester).characteristicPoints.single.$1, closeTo(0, 1e185));
     await tester.tapAt(tester.getCenter(find.byType(MathCanvas)));
     await tester.pumpAndSettle();
@@ -167,6 +204,16 @@ void main() {
     expect(find.text('X轴交点'), findsOneWidget);
   });
 
+  Future<void> enableMarkers(WidgetTester tester) async {
+    await openSettings(tester);
+    for (final kind in ['极值点', 'X轴交点', 'Y轴交点', '图像交点']) {
+      await tester.tap(find.text(kind).first);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('initial expressions receive enabled characteristic markers', (
     tester,
   ) async {
@@ -184,6 +231,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await enableMarkers(tester);
     final kinds = key.currentState!.characteristicPointsForTesting
         .map((point) => point.$3)
         .toSet();
@@ -196,6 +244,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setFormulas([
       FormulaEntry(
         rawExpression: '(x-2)^2-3',
@@ -218,6 +267,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setFormulas([
       FormulaEntry(
         rawExpression: '1e-200*((x-0.03337041156840925)^2+1)',
@@ -273,6 +323,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setViewport(-1e-200, -1, 1e-200, 1);
     await key.currentState!.setFormulas([
       FormulaEntry(
@@ -305,6 +356,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setFormulas([
       FormulaEntry(
         rawExpression: '(x-0.023)^2',
@@ -366,6 +418,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setViewport(-1e-9, -1e-9, 1e-9, 1e-9);
     await key.currentState!.setFormulas([
       FormulaEntry(
@@ -396,6 +449,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setFormulas([
       FormulaEntry(
         rawExpression: 'x^2-4*x+3',
@@ -515,6 +569,7 @@ void main() {
     final key = GlobalKey<MathCanvasState>();
     await tester.pumpWidget(app(key));
     await tester.pumpAndSettle();
+    await enableMarkers(tester);
     await key.currentState!.setFormulas([
       FormulaEntry(
         rawExpression: 'x',

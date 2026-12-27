@@ -146,7 +146,7 @@ class MathCanvasState extends State<MathCanvas> {
   final List<_FormulaCurve> _formulaCurves = [];
   final List<FormulaEntry> _formulaEntries = [];
   static const _categories = ['极值点', 'X轴交点', 'Y轴交点', '图像交点'];
-  final _enabledCategories = _categories.toSet();
+  final _enabledCategories = <String>{};
   final _categoryOverrides = <(String, String), bool>{};
   List<_GraphPoint> _characteristicPoints = [];
 
@@ -3228,13 +3228,14 @@ class MathCanvasState extends State<MathCanvas> {
   void _inspectCharacteristicPoint(Offset position) {
     final bounds = _effectiveYBounds();
     _GraphPoint? nearest;
-    var distance = 16.0;
+    var distance = double.infinity;
     for (final point in _visibleCharacteristicPoints) {
       final sx = (point.x - _xMin) / (_xMax - _xMin) * _canvasWidth;
       final sy =
           (bounds.$2 - point.y) / (bounds.$2 - bounds.$1) * _canvasHeight;
       final candidateDistance = (Offset(sx, sy) - position).distance;
-      if (candidateDistance < distance) {
+      // The last painted marker is on top when targets coincide.
+      if (candidateDistance < 16 && candidateDistance <= distance) {
         nearest = point;
         distance = candidateDistance;
       }
