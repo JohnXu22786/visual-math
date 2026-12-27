@@ -112,6 +112,56 @@ void main() {
     expect(sceneChanges, beforeAction + 1);
   });
 
+  testWidgets('delete ignores a hidden point until it is shown again', (
+    tester,
+  ) async {
+    var sceneChanges = 0;
+    final state = await setup(tester, onSceneChanged: () => sceneChanges++);
+    state.setObjects([const Object3D.point(Point3D.origin)]);
+
+    Future<void> tapPoint(ConstructionTool tool) async {
+      state.setTool(tool);
+      await tester.pump();
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+    }
+
+    await tapPoint(ConstructionTool.showHideObject);
+    expect(state.objects.single.visible, isFalse);
+    final afterHide = sceneChanges;
+
+    await tapPoint(ConstructionTool.deleteObject);
+    expect(state.objects.single.visible, isFalse);
+    expect(sceneChanges, afterHide);
+
+    await tapPoint(ConstructionTool.showHideObject);
+    expect(state.objects.single.visible, isTrue);
+    await tapPoint(ConstructionTool.deleteObject);
+    expect(state.objects, isEmpty);
+    expect(sceneChanges, afterHide + 2);
+  });
+
+  testWidgets('delete skips transparent points over a visible point', (
+    tester,
+  ) async {
+    final state = await setup(tester, onSceneChanged: () {});
+    state.setObjects(const [
+      Object3D.point(Point3D.origin, label: 'Visible'),
+      Object3D.point(Point3D.origin, label: 'Zero opacity', opacity: 0),
+      Object3D.point(Point3D.origin, label: 'Zero alpha', color: 0x00000000),
+    ]);
+    state.setTool(ConstructionTool.deleteObject);
+    await tester.pump();
+
+    await tester.tapAt(const Offset(400, 300));
+    await tester.pump();
+
+    expect(state.objects.map((object) => object.label), [
+      'Zero opacity',
+      'Zero alpha',
+    ]);
+  });
+
   testWidgets('tool commands notify only when scene state changes', (
     tester,
   ) async {
