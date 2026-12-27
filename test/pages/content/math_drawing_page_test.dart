@@ -384,6 +384,55 @@ void main() {
     );
   }
 
+  testWidgets('integral keyboard actions advance, validate and calculate', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialExpression: 'x',
+        controller: controller,
+        options: const MathWorkspaceOptions(
+          show3D: false,
+          showFormulaEditor: false,
+          showKeyboard: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.plot();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('绘图工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('定积分与面积'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final fields = find.descendant(
+      of: dialog,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.first, '0');
+    expect(
+      tester.testTextInput.setClientArgs!['inputAction'],
+      'TextInputAction.next',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pumpAndSettle();
+    final upper = find.descendant(
+      of: fields.last,
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(upper).focusNode.hasFocus, isTrue);
+    tester.testTextInput.enterText('-1');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入有限数值，且下限必须小于上限。'), findsOneWidget);
+    await tester.enterText(fields.last, '2');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('结果：2.000000000'), findsOneWidget);
+  });
+
   testWidgets('short integral choices stay compact in a wide dialog', (
     tester,
   ) async {
