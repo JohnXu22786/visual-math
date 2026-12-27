@@ -2347,6 +2347,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _tabController.index = view == ViewMode.mode2D ? 0 : 1;
     });
     _syncController();
+    if (view == ViewMode.mode2D) _restoreHiddenCurves();
     widget.controller?.onViewChanged?.call(view);
   }
 
@@ -2502,8 +2503,38 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _plotAll3D(skipInvalid: true, preserveInvalidSavedObjects: true);
         _publish3DChange();
       }
+    } else {
+      _restoreHiddenCurves();
     }
     widget.controller?.onViewChanged?.call(target);
+  }
+
+  void _restoreHiddenCurves() {
+    // A row shown in 3D may still have a committed 2D curve. Reuse its
+    // expression and domain without submitting any pending editor drafts.
+    final curves = {for (final entry in _plottedFormulas) entry.id: entry};
+    var restored = false;
+    for (final formula in _formulas) {
+      final hidden = formula.hiddenPlot2D;
+      if (!formula.visible || hidden == null) continue;
+      formula.hiddenPlot2D = null;
+      formula.committedText2D = hidden.rawExpression;
+      curves[formula.id] = hidden.copyWith(
+        color: formula.color,
+        autoColor: formula.autoColor,
+      );
+      restored = true;
+    }
+    if (restored) {
+      _plottedFormulas = [
+        for (final formula in _formulas)
+          if (curves[formula.id] case final curve?) curve,
+      ];
+      _refreshActiveParameterNames();
+      _refreshParameterCurves();
+      _syncController();
+      widget.controller?.onPlotted?.call(_makeSnapshot());
+    }
   }
 
   // ==================================================================
@@ -2592,6 +2623,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         formula.removedPlotStyle3D = formula.hiddenPlot3D;
       }
       formula.hiddenPlot3D = null;
+      formula.hiddenPlot2D = null;
       formula.committedText3D = '';
     }
 
@@ -2708,6 +2740,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
             validFormulaIds.contains(f.id) ||
             !f.visible ||
             f.controller.text.trim().isEmpty) {
+          if (f.visible || f.controller.text.trim().isEmpty) {
+            f.hiddenPlot2D = null;
+          }
           f.committedText2D = f.controller.text.trim();
         }
       }
@@ -2790,6 +2825,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
             object,
       ]);
     }
+    _refreshActiveParameterNames();
+  }
+
+  void _refreshActiveParameterNames() {
     setState(() {
       _activeParameterNames = {
         ..._current3DParameterNames(),
@@ -3024,6 +3063,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
           f.hiddenPlot3D = null;
         } else if (removeEmptyFormulaCache &&
             f.controller.text.trim().isEmpty) {
+          f.hiddenPlot2D = null;
           // Keep style for later re-entry, without retaining geometry that
           // could bring the explicitly removed surface back after reopening.
           final previous = current.where(
@@ -3257,6 +3297,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _invalidatePlots();
     });
     if (!formula.visible) {
+      final curve = _plottedFormulas.where((entry) => entry.id == formula.id);
+      if (curve.isNotEmpty) formula.hiddenPlot2D = curve.first;
       final plots = _canvas3DKey.currentState?.objects.where(
         (object) => object.formulaRowId == formula.id,
       );
@@ -5739,6 +5781,7 @@ class _FormulaState {
   bool autoColor;
   String committedText2D = '';
   String committedText3D = '';
+  FormulaEntry? hiddenPlot2D;
   Object3D? hiddenPlot3D;
   Object3D? removedPlotStyle3D;
 

@@ -2583,6 +2583,67 @@ void main() {
       expect(find.byIcon(Icons.add), findsOneWidget);
     });
 
+    testWidgets('showing a formula in 3D restores only committed 2D curves', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_buildTestApp(initialExpression: 'x+1'));
+      await tester.pumpAndSettle();
+      await _plotWithKeyboard(tester, 0);
+      final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+      final committed = canvas.curvePoints;
+      expect(committed, isNotEmpty);
+
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      await _chooseFormulaAction(tester, 0, '隐藏公式');
+      expect(canvas.curvePoints, isEmpty);
+      await _chooseFormulaAction(tester, 0, '显示公式');
+      await tester.tap(find.byTooltip('添加公式'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).at(1), 'x+3');
+      await tester.tap(find.text('2D'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('x+3'), findsOneWidget);
+      expect(canvas.curvePoints, committed);
+    });
+
+    testWidgets(
+      'region view changes restore the 2D curve under a blank draft',
+      (tester) async {
+        late MathWorkspaceRegionActions actions;
+        await tester.pumpWidget(
+          _buildTestApp(
+            initialExpression: 'x^2',
+            options: MathWorkspaceOptions(
+              formulaEditorBuilder: (_, content, regionActions) {
+                actions = regionActions;
+                return content;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _plotWithKeyboard(tester, 0);
+        final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+        final committed = canvas.curvePoints;
+        expect(committed, isNotEmpty);
+
+        await actions.setActiveView(ViewMode.mode3D);
+        await tester.pumpAndSettle();
+        await _chooseFormulaAction(tester, 0, '隐藏公式');
+        await _chooseFormulaAction(tester, 0, '显示公式');
+        await tester.enterText(find.byType(TextField).first, '');
+        await actions.setActiveView(ViewMode.mode2D);
+        await tester.pumpAndSettle();
+        await _chooseFormulaAction(tester, 0, '打开数学键盘');
+        await tester.tap(find.byTooltip('丢弃未提交更改'));
+        await tester.pumpAndSettle();
+
+        expect(canvas.curvePoints, committed);
+      },
+    );
+
     testWidgets('eye toggle hides formula', (tester) async {
       await tester.pumpWidget(_buildTestApp());
       await tester.pump();
