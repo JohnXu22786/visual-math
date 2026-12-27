@@ -1414,6 +1414,7 @@ String englishWorkspaceLabel(String source) =>
       '附着关系不能形成循环': 'Attachments cannot form a cycle',
       '这两个对象没有可显示的离散交点':
           'These objects have no discrete intersections to display.',
+      '这两个对象没有可显示的交线': 'These objects have no intersection curve to display.',
       '该对象不是封闭立体，无法测量体积': 'This object is not a closed solid, so its volume cannot be measured.',
       '再点击圆或圆锥曲线': 'Tap a circle or conic section',
       '再点击圆锥曲线生成共轭径线': 'Tap a conic section to create a conjugate diameter',
