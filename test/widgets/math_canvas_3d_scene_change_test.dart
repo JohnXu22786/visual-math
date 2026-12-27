@@ -61,6 +61,42 @@ void main() {
     expect(state.objects, hasLength(1));
   });
 
+  testWidgets(
+    'disjoint spheres explain the missing curve without a scene change',
+    (tester) async {
+      var sceneChanges = 0;
+      final state = await setup(tester, onSceneChanged: () => sceneChanges++);
+      const spheres = [
+        Object3D.sphere(center: Point3D(0, 0, -2), radius: 1),
+        Object3D.sphere(center: Point3D(0, 0, 2), radius: 1),
+      ];
+      state.setObjects(spheres);
+      state.setTool(ConstructionTool.intersectionCurve);
+      await tester.pump();
+      final beforeAction = sceneChanges;
+      final projection = Projection3D.parallel(
+        width: 800,
+        height: 600,
+        scale: state.camera.distance * 0.6,
+      );
+
+      for (final sphere in spheres) {
+        expect(find.byType(SnackBar), findsNothing);
+        final center = worldToScreen(
+          sphere.sphereCenter,
+          state.camera,
+          projection,
+        );
+        await tester.tapAt(Offset(center.x, center.y));
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('这两个对象没有可显示的交线'), findsOneWidget);
+      expect(state.objects, spheres);
+      expect(sceneChanges, beforeAction);
+    },
+  );
+
   testWidgets('visibility mutation notifies exactly once', (tester) async {
     var sceneChanges = 0;
     final state = await setup(tester, onSceneChanged: () => sceneChanges++);

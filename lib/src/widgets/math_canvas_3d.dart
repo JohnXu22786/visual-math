@@ -3512,6 +3512,9 @@ class MathCanvas3DState extends State<MathCanvas3D> {
           _intersectionSourceIndex = null;
           if (intersection != null) {
             sceneChanged = _appendCreatedObject(intersection, notify: false);
+          } else {
+            ScaffoldMessenger.maybeOf(context)
+                ?.showSnackBar(SnackBar(content: _error('这两个对象没有可显示的交线')));
           }
           instruction(
             ToolInfo.all[tool]!.tooltip,
