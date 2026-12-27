@@ -3309,8 +3309,36 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _plotAll();
   }
 
+  void _setFormulaColor(_FormulaState formula, Color color) {
+    if (!_formulas.contains(formula)) return;
+    final argb = color.toARGB32();
+    final index = _plottedFormulas.indexWhere(
+      (entry) => entry.id == formula.id,
+    );
+    setState(() {
+      _invalidatePlots();
+      formula.color = color;
+      formula.autoColor = false;
+      formula.hiddenPlot3D = formula.hiddenPlot3D?.copyWith(color: argb);
+      formula.removedPlotStyle3D = formula.removedPlotStyle3D?.copyWith(
+        color: argb,
+      );
+      // A style change must not submit pending expression or domain edits.
+      if (index >= 0) {
+        _plottedFormulas[index] = _plottedFormulas[index].copyWith(
+          color: color,
+          autoColor: false,
+        );
+      }
+    });
+    if (index >= 0) _canvasKey.currentState?.setFormulas(_plottedFormulas);
+    _canvas3DKey.currentState?.setFormulaColor(formula.id, argb, notify: false);
+    _publish3DChange();
+  }
+
   void _showColorPicker(int formulaIndex) {
-    final currentColor = _formulas[formulaIndex].color;
+    final formula = _formulas[formulaIndex];
+    final currentColor = formula.color;
     _showWorkspaceDialog(
       builder: (ctx) => widget.options.presentation.buildDialog(
         ctx,
@@ -3346,30 +3374,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
                         child: InkWell(
                           customBorder: const CircleBorder(),
                           onTap: () {
-                            setState(() {
-                              _invalidatePlots();
-                              _formulas[formulaIndex].color = color;
-                              _formulas[formulaIndex].autoColor = false;
-                              final hidden =
-                                  _formulas[formulaIndex].hiddenPlot3D;
-                              if (hidden != null) {
-                                _formulas[formulaIndex].hiddenPlot3D = hidden
-                                    .copyWith(color: color.toARGB32());
-                              }
-                              final removed =
-                                  _formulas[formulaIndex].removedPlotStyle3D;
-                              if (removed != null) {
-                                _formulas[formulaIndex].removedPlotStyle3D =
-                                    removed.copyWith(color: color.toARGB32());
-                              }
-                            });
-                            _canvas3DKey.currentState?.setFormulaColor(
-                              _formulas[formulaIndex].id,
-                              color.toARGB32(),
-                              notify: _currentView == ViewMode.mode2D,
-                            );
                             Navigator.pop(ctx);
-                            _plotAll();
+                            _setFormulaColor(formula, color);
                           },
                           child: Center(
                             child: Container(

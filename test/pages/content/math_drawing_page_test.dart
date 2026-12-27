@@ -3183,6 +3183,46 @@ void main() {
   });
 
   testWidgets(
+    'formula color picker keeps the committed 2D curve in sync across views',
+    (tester) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(
+        _buildTestApp(initialExpression: 'x^2', controller: controller),
+      );
+      await tester.pumpAndSettle();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+      GraphPainter graph() => tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((paint) => paint.painter)
+          .whereType<GraphPainter>()
+          .single;
+      expect(graph().curveColors, [formulaPalette.first]);
+      await tester.tap(find.text('3D'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'x+100');
+      await tester.pump();
+      var plots = 0;
+      controller.onPlotted = (_) => plots++;
+
+      for (final index in [1, 2]) {
+        await tester.tap(_rowColorButton('公式颜色 1'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('公式颜色 ${index + 1}'));
+        await tester.pumpAndSettle();
+        if (index == 1) {
+          await tester.tap(find.text('2D'));
+          await tester.pumpAndSettle();
+        }
+        expect(controller.formulas.single.color, formulaPalette[index]);
+        expect(graph().curveColors, [formulaPalette[index]]);
+        expect(controller.formulas.single.rawExpression, 'x+100');
+        expect(plots, 0);
+      }
+    },
+  );
+
+  testWidgets(
     'formula color picker updates existing 3D plot from either view',
     (tester) async {
       final controller = MathDrawingController();
