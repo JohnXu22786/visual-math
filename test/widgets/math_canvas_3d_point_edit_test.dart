@@ -816,6 +816,34 @@ void main() {
     expect(publishedAttachments, 1);
   });
 
+  testWidgets('point drag controls follow the active editing tool', (
+    tester,
+  ) async {
+    final state = await setup(tester);
+    state.setObjects([const Object3D.plane(c: 1, d: 0)]);
+    state.setTool(ConstructionTool.pointOnObject);
+    await tester.pump();
+    await tester.tapAt(const Offset(400, 300));
+    await tester.pump();
+
+    final mode = find.byKey(const ValueKey('point-drag-mode'));
+    final attached = state.objects.last;
+    expect(state.selectedPoint, same(attached));
+    expect(state.documentPointAttachments, hasLength(1));
+    expect(mode, findsNothing);
+
+    for (final tool in [ConstructionTool.move, ConstructionTool.point]) {
+      state.setTool(tool);
+      await tester.pump();
+      await tester.tapAt(screen(state, attached.point));
+      await tester.pump();
+      expect(state.selectedPoint, same(attached));
+      await tester.tap(mode);
+      await tester.pump();
+      expect(state.pointDragMode, PointDragMode.height);
+    }
+  });
+
   testWidgets('free point starts on z=0 even over an elevated surface', (
     tester,
   ) async {

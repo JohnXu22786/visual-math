@@ -2422,6 +2422,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   // Gesture handling
   // ==================================================================
 
+  bool get _toolSupportsPointEditing =>
+      _currentTool == ConstructionTool.move ||
+      _currentTool == ConstructionTool.point;
+
   bool get _panModifierPressed {
     final keys = HardwareKeyboard.instance.logicalKeysPressed;
     return keys.contains(LogicalKeyboardKey.shiftLeft) ||
@@ -6404,10 +6408,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     final primary = event.buttons & kPrimaryMouseButton != 0;
     final mayEditPoint =
         event.kind != PointerDeviceKind.mouse || (primary && !secondary);
-    if (mayEditPoint &&
-        !_panModifierPressed &&
-        (_currentTool == ConstructionTool.move ||
-            _currentTool == ConstructionTool.point)) {
+    if (mayEditPoint && !_panModifierPressed && _toolSupportsPointEditing) {
       final hit = _hitPoint(event.localPosition);
       final objectHit = hit == null && _currentTool == ConstructionTool.move
           ? _hitObjectIndex(event.localPosition)
@@ -7994,9 +7995,10 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _canvasHeight = constraints.maxHeight;
         // Leave the middle of a very short canvas free for orbit gestures.
         final horizontalControls = constraints.maxHeight < 200;
+        final editablePoint = _toolSupportsPointEditing ? selectedPoint : null;
         // Selection panels reserve space for a single column of controls.
         final hasSelectionPanel =
-            selectedPoint != null ||
+            editablePoint != null ||
             (_currentTool == ConstructionTool.move && selectedObject != null);
         final zoomInMenu =
             constraints.maxHeight < 104 ||
@@ -8069,7 +8071,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                                   ? null
                                   : _displayLabel(object),
                           ],
-                          selectedPoint: selectedPoint,
+                          selectedPoint: editablePoint,
                           pointDragMode: _pointDragMode,
                           constructionPreview: _constructionPreview,
                           objectsVersion: _objectsVersion,
@@ -8083,7 +8085,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                       ),
                     ),
                   ),
-                  if (selectedPoint != null)
+                  if (editablePoint != null)
                     Positioned(
                       left: 8,
                       bottom: 8,
@@ -8122,11 +8124,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '${_displayLabel(selectedPoint!) ?? _label('点')} · ${_label(_pointDragMode == PointDragMode.height ? '高度移动' : '平面移动')} · ${_label('点击切换')}',
+                                '${_displayLabel(editablePoint) ?? _label('点')} · ${_label(_pointDragMode == PointDragMode.height ? '高度移动' : '平面移动')} · ${_label('点击切换')}',
                                 style: const TextStyle(fontSize: 12),
                               ),
                               Text(
-                                'x ${selectedPoint!.point.x.toStringAsFixed(2)}  y ${selectedPoint!.point.y.toStringAsFixed(2)}  z ${selectedPoint!.point.z.toStringAsFixed(2)}',
+                                'x ${editablePoint.point.x.toStringAsFixed(2)}  y ${editablePoint.point.y.toStringAsFixed(2)}  z ${editablePoint.point.z.toStringAsFixed(2)}',
                                 style: const TextStyle(fontSize: 12),
                               ),
                             ],
