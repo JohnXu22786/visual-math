@@ -15,6 +15,14 @@ import 'math_ui_tokens.dart';
 import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
 
+class _CanvasScaleGestureRecognizer extends ScaleGestureRecognizer {
+  // Flutter's scale recognizer bypasses supportedDevices for native pan/zoom.
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) =>
+      (supportedDevices?.contains(event.kind) ?? true) &&
+      super.isPointerPanZoomAllowed(event);
+}
+
 /// Callback types for canvas → parent communication.
 typedef OnCoordinateUpdate = void Function(List<Map<String, double>> points);
 typedef OnViewportChange = void Function(
@@ -3321,13 +3329,32 @@ class MathCanvasState extends State<MathCanvas> {
                 if (widget.allowMouseGestures) PointerDeviceKind.mouse,
                 if (widget.allowMouseGestures) PointerDeviceKind.trackpad,
               };
-        return GestureDetector(
-          supportedDevices: supportedDevices,
-          onTapUp: (details) =>
-              _inspectCharacteristicPoint(details.localPosition),
-          onScaleStart: _onScaleStart,
-          onScaleUpdate: _onScaleUpdate,
-          onScaleEnd: _onScaleEnd,
+        final settings = MediaQuery.maybeGestureSettingsOf(context);
+        return RawGestureDetector(
+          gestures: {
+            TapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  TapGestureRecognizer.new,
+                  (recognizer) {
+                    recognizer
+                      ..supportedDevices = supportedDevices
+                      ..gestureSettings = settings
+                      ..onTapUp = (details) =>
+                          _inspectCharacteristicPoint(details.localPosition);
+                  },
+                ),
+            _CanvasScaleGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                  _CanvasScaleGestureRecognizer
+                >(_CanvasScaleGestureRecognizer.new, (recognizer) {
+                  recognizer
+                    ..supportedDevices = supportedDevices
+                    ..gestureSettings = settings
+                    ..onStart = _onScaleStart
+                    ..onUpdate = _onScaleUpdate
+                    ..onEnd = _onScaleEnd;
+                }),
+          },
           child: Listener(
             onPointerSignal: widget.allowMouseGestures
                 ? _onPointerSignal

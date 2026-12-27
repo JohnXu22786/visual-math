@@ -7,6 +7,23 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
+ScaleGestureRecognizer canvasScaleRecognizer(WidgetTester tester) {
+  final factory = tester
+      .widgetList<RawGestureDetector>(
+        find.descendant(
+          of: find.byType(MathCanvas),
+          matching: find.byType(RawGestureDetector),
+        ),
+      )
+      .expand((widget) => widget.gestures.values)
+      .whereType<GestureRecognizerFactory<ScaleGestureRecognizer>>()
+      .single;
+  final recognizer = factory.constructor();
+  factory.initializer(recognizer);
+  addTearDown(recognizer.dispose);
+  return recognizer;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -1154,23 +1171,13 @@ void main() {
       expect(deep.$3, greaterThan(deep.$1));
       expect(deep.$4, greaterThan(deep.$2));
       await key.currentState!.setViewport(100, -1, 100 + 1e-13, 1);
-      final detector = tester.widget<GestureDetector>(
-        find
-            .descendant(
-              of: find.byType(MathCanvas),
-              matching: find.byWidgetPredicate(
-                (widget) =>
-                    widget is GestureDetector && widget.onScaleUpdate != null,
-              ),
-            )
-            .first,
-      );
-      detector.onScaleStart!(
+      final detector = canvasScaleRecognizer(tester);
+      detector.onStart!(
         ScaleStartDetails(localFocalPoint: const Offset(150, 75)),
       );
       final pinchPanStart = key.currentState!.viewport;
       for (var i = 1; i <= 60; i++) {
-        detector.onScaleUpdate!(
+        detector.onUpdate!(
           ScaleUpdateDetails(
             localFocalPoint: Offset(150 + i.toDouble(), 75),
             scale: 1,
@@ -1178,7 +1185,7 @@ void main() {
           ),
         );
       }
-      detector.onScaleEnd!(ScaleEndDetails());
+      detector.onEnd!(ScaleEndDetails());
       expect(key.currentState!.viewport.$1, lessThan(pinchPanStart.$1));
 
       await key.currentState!.setViewport(90, 90, 110, 110);
@@ -2078,6 +2085,66 @@ void main() {
     });
   });
 
+  testWidgets('trackpad pinch follows the mouse navigation setting', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    Future<void> pinch({required bool enabled}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathCanvas(key: key, allowMouseGestures: enabled),
+          ),
+        ),
+      );
+      final center = tester.getCenter(find.byType(MathCanvas));
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await pad.panZoomStart(center);
+      await pad.panZoomUpdate(center, scale: 1.5);
+      await pad.panZoomUpdate(center, scale: 2);
+      await pad.panZoomEnd();
+      await tester.pump();
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MathCanvas(key: key)),
+      ),
+    );
+    final before = key.currentState!.viewport;
+    await pinch(enabled: true);
+    final zoomed = key.currentState!.viewport;
+    expect(zoomed.$3 - zoomed.$1, lessThan(before.$3 - before.$1));
+    await pinch(enabled: false);
+    expect(key.currentState!.viewport, zoomed);
+
+    await tester.drag(find.byType(MathCanvas), const Offset(80, 0));
+    await tester.pump();
+    expect(key.currentState!.viewport.$1, lessThan(zoomed.$1));
+  });
+
+  testWidgets('resting touch cannot enable disabled trackpad zoom', (
+    tester,
+  ) async {
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MathCanvas(key: key, allowMouseGestures: false)),
+      ),
+    );
+    final center = tester.getCenter(find.byType(MathCanvas));
+    final before = key.currentState!.viewport;
+    final finger = await tester.startGesture(center);
+    final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await pad.panZoomStart(center);
+    await pad.panZoomUpdate(center, scale: 1.5);
+    await pad.panZoomUpdate(center, scale: 2);
+    await pad.panZoomEnd();
+    await finger.up();
+    await tester.pump();
+    expect(key.currentState!.viewport, before);
+  });
+
   testWidgets('moving pinch keeps the original focal point under the fingers', (
     tester,
   ) async {
@@ -2096,17 +2163,7 @@ void main() {
       ),
     );
     await tester.pump();
-    final detector = tester.widget<GestureDetector>(
-      find
-          .descendant(
-            of: find.byType(MathCanvas),
-            matching: find.byWidgetPredicate(
-              (widget) =>
-                  widget is GestureDetector && widget.onScaleUpdate != null,
-            ),
-          )
-          .first,
-    );
+    final detector = canvasScaleRecognizer(tester);
     final before = key.currentState!.viewport;
     const oldFocal = Offset(170, 120);
     const newFocal = Offset(210, 140);
@@ -2114,8 +2171,8 @@ void main() {
     final oldY =
         (before.$2 + before.$4) / 2 +
         (150 - oldFocal.dy) / 400 * (before.$3 - before.$1);
-    detector.onScaleStart!(ScaleStartDetails(localFocalPoint: oldFocal));
-    detector.onScaleUpdate!(
+    detector.onStart!(ScaleStartDetails(localFocalPoint: oldFocal));
+    detector.onUpdate!(
       ScaleUpdateDetails(
         localFocalPoint: newFocal,
         scale: 1.5,
@@ -2131,7 +2188,7 @@ void main() {
     expect(after.$3 - after.$1, closeTo((before.$3 - before.$1) / 1.5, 1e-9));
 
     await key.currentState!.setViewport(0, -10, 20, 10);
-    detector.onScaleStart!(
+    detector.onStart!(
       ScaleStartDetails(localFocalPoint: const Offset(200, 150)),
     );
     final update = ScaleUpdateDetails(
@@ -2139,9 +2196,9 @@ void main() {
       scale: 2,
       pointerCount: 2,
     );
-    detector.onScaleUpdate!(update);
+    detector.onUpdate!(update);
     final firstZoom = key.currentState!.viewport;
-    detector.onScaleUpdate!(update);
+    detector.onUpdate!(update);
     expect(key.currentState!.viewport, firstZoom);
   });
 }
