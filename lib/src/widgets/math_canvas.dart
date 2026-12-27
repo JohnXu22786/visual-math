@@ -2545,7 +2545,7 @@ class MathCanvasState extends State<MathCanvas> {
     if (event is! PointerScrollEvent) return;
 
     // Scroll up zooms in; scroll down zooms out.
-    final zoomFactor = 1.0 + event.scrollDelta.dy * 0.001;
+    final zoomFactor = dart_math.exp(event.scrollDelta.dy * 0.001);
     final clampedFactor = zoomFactor.clamp(0.1, 10.0).toDouble();
     _zoomByRangeFactor(clampedFactor, focalPoint: event.localPosition);
   }

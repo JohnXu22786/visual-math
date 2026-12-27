@@ -1101,6 +1101,38 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('opposite wheel steps restore the viewport', (tester) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox.square(dimension: 300, child: MathCanvas(key: key)),
+          ),
+        ),
+      );
+      final start = key.currentState!.viewport;
+      final point =
+          tester.getCenter(find.byType(MathCanvas)) + const Offset(75, -75);
+      Future<void> scroll(double delta) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(position: point, scrollDelta: Offset(0, delta)),
+        );
+        await tester.pump();
+      }
+
+      for (var i = 0; i < 10; i++) {
+        await scroll(-120);
+        final zoomed = key.currentState!.viewport;
+        expect(zoomed.$3 - zoomed.$1, lessThan(start.$3 - start.$1));
+        await scroll(120);
+      }
+      final end = key.currentState!.viewport;
+      expect(end.$1, closeTo(start.$1, 1e-10));
+      expect(end.$2, closeTo(start.$2, 1e-10));
+      expect(end.$3, closeTo(start.$3, 1e-10));
+      expect(end.$4, closeTo(start.$4, 1e-10));
+    });
+
     testWidgets('deep zoom keeps a recoverable viewport', (tester) async {
       final key = GlobalKey<MathCanvasState>();
       await tester.pumpWidget(
