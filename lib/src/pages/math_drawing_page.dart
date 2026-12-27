@@ -3641,15 +3641,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             viewportLandscape &&
             constraints.maxWidth >= 620 &&
             !hostOwnedFormulaComposition;
-        final panel = _buildFormulaPanel(cs);
-        final formulaPanel = kIsWeb
-            ? Focus(
-                focusNode: _loadingFocus,
-                skipTraversal: true,
-                onKeyEvent: _handleLoadingKey,
-                child: panel,
-              )
-            : panel;
+        final formulaPanel = _buildFormulaPanel(cs);
         final keyboardOpen =
             _keyboardVisible &&
             (widget.options.showKeyboard ||
@@ -3818,6 +3810,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
   ) => builder?.call(context, defaultContent, _regionActions) ?? defaultContent;
 
   Widget _buildFormulaPanel(ColorScheme cs) {
+    final panel = _buildFormulaPanelContent(cs);
+    if (!kIsWeb) return panel;
+    return Focus(
+      focusNode: _loadingFocus,
+      skipTraversal: true,
+      onKeyEvent: _handleLoadingKey,
+      child: panel,
+    );
+  }
+
+  Widget _buildFormulaPanelContent(ColorScheme cs) {
     final formulaBuilder = widget.options.formulaEditorBuilder;
     if (formulaBuilder == null) return _buildFormulaList(cs);
 
