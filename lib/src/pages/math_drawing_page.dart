@@ -3116,12 +3116,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
         !_keyboardVisible ||
         !_mathMode ||
         !_isWorkspaceRouteCurrent ||
-        row.editorKey.currentState?.inputPausedForOpen != false ||
+        row.editorKey.currentState?.inputPausedForOpen == true ||
         event is KeyUpEvent ||
         keyboard.isControlPressed ||
         keyboard.isAltPressed ||
         keyboard.isMetaPressed) {
       return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      // Plot flushes the buffered source before reading the drawing. Avoid a
+      // deferred submit that could fire after the user changes rows or routes.
+      if (event is KeyDownEvent) unawaited(_plotExplicitly());
+      return KeyEventResult.handled;
     }
     // A snapshot may have already transferred the prefix to the controller.
     final stored = row.controller.text.isNotEmpty;
@@ -3153,6 +3160,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _appendFormula({required bool focus}) {
     _addFormula();
     final row = _formulas.last;
+    // Release the previous iframe before a slow first layout can swallow
+    // keys. The new editor is registered and focused after layout below.
+    if (kIsWeb &&
+        focus &&
+        _mathMode &&
+        widget.initialShowWebView &&
+        _formulaScroll.hasClients &&
+        _isWorkspaceRouteCurrent) {
+      _activateFormula(row);
+      _focusAfterLoad = row;
+      if (_keyboardVisible) _loadingFocus.requestFocus();
+    }
     final activation = _editorActivation;
     final request = ++_focusRequest;
     bool current() =>
