@@ -1309,6 +1309,135 @@ void main() {
     source.dispose();
   });
 
+  testWidgets('fallback keyboard separates TeX commands from letters', (
+    tester,
+  ) async {
+    final source = TextEditingController();
+    final key = GlobalKey<MathFormulaFieldState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              MathFormulaField(
+                key: key,
+                controller: source,
+                showWebView: false,
+                mathematical: true,
+                onModeChanged: (_) {},
+                onActivate: () {},
+                onChanged: () {},
+                onSubmitted: () {},
+                label: '公式 1',
+              ),
+              SizedBox(
+                width: 320,
+                height: 400,
+                child: MathKeyboard(
+                  activeLabel: '公式 1',
+                  persistenceEnabled: false,
+                  supportsStructuredEditing: false,
+                  onDismiss: () {},
+                  onPlot: () {},
+                  onCommand: (kind, value) =>
+                      key.currentState!.command(kind, value),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    for (final label in ['2', '乘法', 'x']) {
+      await tester.tap(find.byTooltip(label));
+      await tester.pump();
+    }
+    expect(source.text, r'2\times x');
+    expect(MathExpression.fromInput(source.text).evaluator(3), 6);
+    final editor = key.currentState!;
+    await editor.command('command', 'undo');
+    expect(source.text, r'2\times');
+    await editor.command('insert', '3');
+    expect(source.text, r'2\times3');
+
+    source.value = const TextEditingValue(
+      text: '2+x',
+      selection: TextSelection(baseOffset: 1, extentOffset: 2),
+    );
+    await tester.tap(find.byTooltip('除法'));
+    await tester.pump();
+    expect(source.text, r'2\div x');
+    expect(MathExpression.fromInput(source.text).evaluator(4), 0.5);
+
+    for (final symbol in [r'\pi', r'\alpha']) {
+      source.text = symbol;
+      await editor.command('insert', 'x');
+      expect(source.text, '$symbol x');
+    }
+    source.text = r'\pi';
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 'i');
+    expect(source.text, r'\pi');
+
+    source.value = const TextEditingValue(
+      text: r'\infty',
+      selection: TextSelection.collapsed(offset: 4),
+    );
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 'f');
+    expect(source.text, r'\infty');
+
+    source.text = r'\pi';
+    await editor.clipboard('paste', clipboardReader: () async => 'x');
+    expect(source.text, r'\pix');
+
+    source.text = '2';
+    await editor.command('insert', r'\cdot');
+    await editor.command('insert', 's');
+    expect(source.text, r'2\cdot s');
+
+    source.text = r'\cdots';
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 's');
+    expect(source.text, r'\cdots');
+
+    source.text = r'\subseteq';
+    await editor.command('command', 'deleteBackward');
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 'e');
+    await editor.command('insert', 'q');
+    expect(source.text, r'\subseteq');
+
+    source.selection = const TextSelection(baseOffset: 7, extentOffset: 9);
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 'e');
+    await editor.command('insert', 'q');
+    expect(source.text, r'\subseteq');
+
+    source.value = const TextEditingValue(
+      text: r'2\cdots+3',
+      selection: TextSelection(baseOffset: 1, extentOffset: 9),
+    );
+    await editor.command('insert', r'\cdot');
+    await editor.command('insert', 's');
+    expect(source.text, r'2\cdot s');
+
+    source.value = const TextEditingValue(
+      text: r'\int_{0}^{1}x',
+      selection: TextSelection.collapsed(offset: 4),
+    );
+    await editor.command('command', 'deleteBackward');
+    await editor.command('insert', 't');
+    expect(source.text, r'\int_{0}^{1}x');
+
+    source.text = r'\al';
+    await editor.clipboard('paste', clipboardReader: () async => 'pha');
+    expect(source.text, r'\alpha');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
   testWidgets('formula fallback copies only a nonempty selection', (
     tester,
   ) async {
