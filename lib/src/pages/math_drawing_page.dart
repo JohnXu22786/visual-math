@@ -115,6 +115,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
   int _focusRequest = 0;
   bool _mathMode = true;
   bool _keyboardVisible = false;
+  bool get _keyboardOpen =>
+      _keyboardVisible &&
+      (widget.options.showKeyboard || widget.options.keyboardBuilder != null) &&
+      _activeFormula != null;
   bool? _reportedKeyboardVisibility;
   bool _keyboardDismissalRequested = false;
   int _editorActivation = 0;
@@ -131,6 +135,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   String? _plotError;
+  final _keyboardNotice = ValueNotifier<String?>(null);
+  Timer? _noticeTimer;
   List<Object3D> _lastReportedScene = const [];
   MathDrawingSnapshot? _restoredSnapshot;
   MathDrawingDocument? _currentDocument;
@@ -385,6 +391,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _workspaceDialogs.clear();
     _route?.unregisterPopEntry(this);
     _dirtyRecheck?.cancel();
+    _noticeTimer?.cancel();
+    _keyboardNotice.dispose();
     canPopNotifier.dispose();
     for (final f in _formulas) {
       f.controller.dispose();
@@ -2577,6 +2585,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     VoidCallback? beforePublish,
   }) {
     final view = _currentView;
+    _keyboardNotice.value = null;
     _plotError = null;
     var removedBlank3DPlots = false;
     if (view == ViewMode.mode2D) {
@@ -2666,13 +2675,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
       );
       if (!parsed.isValid) {
         if (skipInvalid) continue;
+        final reason = parsed.parseError?.replaceFirst('FormatException: ', '');
         _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
               : '此公式暂不能绘图，编辑内容已保留。{error}',
-          detail: text.contains(r'\placeholder') || parsed.parseError == null
+          detail: text.contains(r'\placeholder')
               ? null
-              : parsed.parseError,
+              : reason != null && RegExp(r'^[\u4e00-\u9fff]').hasMatch(reason)
+              ? reason
+              : '请检查公式语法。',
           unresolvedDetailFallback: 'Check the formula syntax.',
         );
         return;
@@ -3449,6 +3461,14 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _plotError = message;
     _notifyHost(() => widget.controller?.onError?.call(message));
     if (!mounted) return;
+    if (_keyboardOpen) {
+      _noticeTimer?.cancel();
+      _keyboardNotice.value = message;
+      _noticeTimer = Timer(const Duration(seconds: 2), () {
+        _keyboardNotice.value = null;
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: presentation.buildError(context, message),
@@ -3578,11 +3598,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             constraints.maxWidth >= 620 &&
             !hostOwnedFormulaComposition;
         final formulaPanel = _buildFormulaPanel(cs);
-        final keyboardOpen =
-            _keyboardVisible &&
-            (widget.options.showKeyboard ||
-                widget.options.keyboardBuilder != null) &&
-            _activeFormula != null;
+        final keyboardOpen = _keyboardOpen;
         final shortWideLandscape =
             !compact && viewport.width >= 600 && constraints.maxHeight <= 400;
         final keyboardPreferredHeight = shortWideLandscape
@@ -3773,7 +3789,40 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Widget _buildAvailableCanvases(ColorScheme cs) {
+  Widget _buildAvailableCanvases(ColorScheme cs) => Stack(
+    fit: StackFit.expand,
+    children: [
+      _buildCanvasContent(cs),
+      Center(
+        child: ValueListenableBuilder<String?>(
+          valueListenable: _keyboardNotice,
+          builder: (context, message, _) => message == null
+              ? const SizedBox.shrink()
+              : Semantics(
+                  liveRegion: true,
+                  child: Material(
+                    color: cs.errorContainer,
+                    borderRadius: BorderRadius.circular(
+                      MathUiTokens.cornerRadius,
+                    ),
+                    textStyle: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(color: cs.onErrorContainer),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.all(8),
+                      child: widget.options.presentation.buildError(
+                        context,
+                        message,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildCanvasContent(ColorScheme cs) {
     if (widget.options.show2D && widget.options.show3D) {
       return IndexedStack(
         index: _currentView == ViewMode.mode2D ? 0 : 1,

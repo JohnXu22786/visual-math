@@ -3977,10 +3977,29 @@ void main() {
     });
 
     testWidgets('shows error for invalid expression', (tester) async {
-      await tester.pumpWidget(_buildTestApp());
+      tester.view.physicalSize = const Size(1050, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final errors = <String>[];
+      final controller = MathDrawingController()..onError = errors.add;
+      var noticeTapped = false;
+      await tester.pumpWidget(
+        _buildTestApp(
+          controller: controller,
+          options: MathWorkspaceOptions(
+            presentation: MathWorkspacePresentation(
+              errorBuilder: (_, message) => GestureDetector(
+                onTap: () => noticeTapped = true,
+                child: Text(message),
+              ),
+            ),
+          ),
+        ),
+      );
       await tester.pump();
 
-      await tester.enterText(find.byType(TextField), 'x ^^ 2');
+      await tester.enterText(find.byType(TextField), 'y=x=');
       await tester.pump();
       await tester.tap(find.byTooltip('公式操作').first);
       await tester.pumpAndSettle();
@@ -3990,7 +4009,23 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(find.textContaining('此公式暂不能绘图'), findsOneWidget);
+      final notice = find.textContaining('此公式暂不能绘图');
+      expect(
+        tester
+            .getRect(notice)
+            .overlaps(tester.getRect(find.byType(MathKeyboard))),
+        isFalse,
+      );
+      expect(errors.single, contains('请检查公式语法'));
+      expect(errors.single, isNot(contains('FormatException')));
+      expect(find.text(errors.single), findsOneWidget);
+      await tester.tap(notice);
+      expect(noticeTapped, isTrue);
+      await tester.tap(find.byIcon(Icons.backspace_outlined));
+      await tester.pump();
+      expect(controller.formulas.single.rawExpression, 'y=x');
+      await tester.pump(const Duration(seconds: 3));
+      expect(notice, findsNothing);
       expect(tester.takeException(), isNull);
     });
 
