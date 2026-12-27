@@ -381,6 +381,42 @@ void main() {
     await tap(find.byTooltip('More'));
     expect(find.text('Save as'), findsOneWidget);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  testWidgets('Back cancels Files selection before exiting the app', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'visual_math_app_language': 'en',
+      'math_drawing_mathematical_input': false,
+    });
+    setScreen(tester, const Size(390, 844));
+    final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
+    var exits = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemNavigator.pop') exits++;
+        return null;
+      },
+    );
+    await tester.pumpWidget(await buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(exits, 0);
+    expect(find.byTooltip('New drawing').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Cancel selection'), findsNothing);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(exits, 1);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
   testWidgets('Back waits for current drawing deletion before allowing exit', (
     tester,
   ) async {

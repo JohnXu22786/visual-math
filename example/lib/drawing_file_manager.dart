@@ -398,6 +398,8 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
     _selectedNames.clear();
   }
 
+  void _cancelSelection() => setState(_clearSelection);
+
   void _startSelecting(String name) => setState(() {
     _selecting = true;
     _selectedNames.add(name);
@@ -535,7 +537,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
             if (_selecting) ...[
               IconButton(
                 tooltip: _text('取消选择', 'Cancel selection'),
-                onPressed: _busy ? null : () => setState(_clearSelection),
+                onPressed: _busy ? null : _cancelSelection,
                 icon: const Icon(Icons.close),
               ),
               Expanded(
