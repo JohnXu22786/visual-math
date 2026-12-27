@@ -1346,6 +1346,13 @@ const _inverseFunctionLabels = {
   'artanh': 'atanh',
 };
 
+// Only standalone keyboard commands need separators in the source editor.
+final mathKeyboardControlWords = Set<String>.unmodifiable({
+  for (final group in [..._groups.values, _MathKeyboardState._greekUpperKeys])
+    for (final key in group)
+      if (RegExp(r'^\\[a-zA-Z]+$').hasMatch(key.value)) key.value,
+});
+
 final Map<String, List<_MathKey>> _groups = {
   '常用': const [
     _MathKey(r'\frac{a}{b}', r'\frac{#0}{#?}', description: '分数：选区放入分子'),

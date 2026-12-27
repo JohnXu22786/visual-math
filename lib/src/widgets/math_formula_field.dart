@@ -13,6 +13,7 @@ import 'math_editor_host.dart'
     if (dart.library.js_interop) 'math_editor_host_web.dart';
 import 'linux_webkit_runtime_stub.dart'
     if (dart.library.io) 'linux_webkit_runtime.dart';
+import 'math_keyboard.dart' show mathKeyboardControlWords;
 import 'math_ui_tokens.dart';
 
 class _RetiredNativeReply implements Exception {
@@ -715,7 +716,29 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
 
     if (kind == 'insert') {
-      _replaceFallbackText(text, start, end, value);
+      // A letter touching a TeX control word becomes part of its name.
+      final letters = RegExp(r'[a-zA-Z]+');
+      final slash = start > 0 ? text.lastIndexOf(r'\', start - 1) : -1;
+      final prefix = slash < 0 ? '' : text.substring(slash, start);
+      var insertion = value;
+      if (value.startsWith(letters) &&
+          mathKeyboardControlWords.contains(prefix)) {
+        // Allow repairing a longer command such as \in[f]ty after backspace.
+        final previous = _fallbackUndo.lastOrNull;
+        final restoresDeletion =
+            previous != null &&
+            previous.text.length > text.length &&
+            (previous.selection.isCollapsed ||
+                previous.selection.start == start) &&
+            previous.text.startsWith('${text.substring(0, start)}$value') &&
+            previous.text.endsWith(text.substring(start));
+        final retypesSelection = start != end && text.startsWith(value, start);
+        if (!restoresDeletion && !retypesSelection) insertion = ' $value';
+      } else if (text.startsWith(letters, end) &&
+          mathKeyboardControlWords.contains(value)) {
+        insertion = '$value ';
+      }
+      _replaceFallbackText(text, start, end, insertion);
       return;
     }
     if (kind != 'command') return;
@@ -862,7 +885,12 @@ class MathFormulaFieldState extends State<MathFormulaField>
             clipboardText != null &&
             identical(widget.controller, controller) &&
             controller.value == value) {
-          _fallbackCommand('insert', clipboardText);
+          _replaceFallbackText(
+            text,
+            selection.isValid ? start : end,
+            end,
+            clipboardText,
+          );
         }
       } else if (action == 'copy' && selection.isValid && start != end) {
         final selectedText = text.substring(start, end);
