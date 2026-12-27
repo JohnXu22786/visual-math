@@ -648,6 +648,37 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     ),
   );
 
+  Widget _preferenceSelector<T extends Object>({
+    required List<ButtonSegment<T>> segments,
+    required T selected,
+    required ValueChanged<T> onChanged,
+    required double labelWidth,
+  }) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // The first web layout can measure fallback fonts before CJK
+          // glyphs load. Reserve room for the label, checkmark and padding.
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final segmentWidth = constraints.maxWidth / segments.length;
+          return SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<T>(
+              direction: segmentWidth >= 54 + labelWidth * scale
+                  ? Axis.horizontal
+                  : Axis.vertical,
+              segments: segments,
+              selected: {selected},
+              onSelectionChanged: (selection) => onChanged(selection.first),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final isEnglish = widget.isEnglish;
@@ -666,18 +697,15 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 isEnglish ? 'Select display language' : '选择显示语言',
                 theme,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('中文')),
-                    ButtonSegment(value: true, label: Text('English')),
-                  ],
-                  selected: {isEnglish},
-                  onSelectionChanged: (selection) => _savePreference(
-                    () => widget.onLanguageChanged(selection.first),
-                  ),
-                ),
+              _preferenceSelector<bool>(
+                labelWidth: 64,
+                segments: const [
+                  ButtonSegment(value: false, label: Text('中文')),
+                  ButtonSegment(value: true, label: Text('English')),
+                ],
+                selected: isEnglish,
+                onChanged: (value) =>
+                    _savePreference(() => widget.onLanguageChanged(value)),
               ),
               const Divider(height: 1),
               _settingHeader(
@@ -686,28 +714,25 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 isEnglish ? 'Choose a theme' : '选择主题',
                 theme,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SegmentedButton<ThemeMode>(
-                  segments: [
-                    ButtonSegment(
-                      value: ThemeMode.system,
-                      label: Text(isEnglish ? 'System' : '跟随系统'),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.light,
-                      label: Text(isEnglish ? 'Light' : '浅色'),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.dark,
-                      label: Text(isEnglish ? 'Dark' : '深色'),
-                    ),
-                  ],
-                  selected: {widget.themeMode},
-                  onSelectionChanged: (selection) => _savePreference(
-                    () => widget.onThemeModeChanged(selection.first),
+              _preferenceSelector<ThemeMode>(
+                labelWidth: 58,
+                segments: [
+                  ButtonSegment(
+                    value: ThemeMode.system,
+                    label: Text(isEnglish ? 'System' : '跟随系统'),
                   ),
-                ),
+                  ButtonSegment(
+                    value: ThemeMode.light,
+                    label: Text(isEnglish ? 'Light' : '浅色'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.dark,
+                    label: Text(isEnglish ? 'Dark' : '深色'),
+                  ),
+                ],
+                selected: widget.themeMode,
+                onChanged: (value) =>
+                    _savePreference(() => widget.onThemeModeChanged(value)),
               ),
             ],
           ),
@@ -724,23 +749,21 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
                 isEnglish ? 'Choose the formula editing mode' : '选择公式编辑方式',
                 theme,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: SegmentedButton<bool>(
-                  segments: [
-                    ButtonSegment(
-                      value: true,
-                      label: Text(isEnglish ? 'Math editor' : '数学编辑器'),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      label: Text(isEnglish ? 'Text input' : '文本输入'),
-                    ),
-                  ],
-                  selected: {widget.mathematicalMode},
-                  onSelectionChanged: (selection) => _savePreference(
-                    () => widget.onMathematicalModeChanged(selection.first),
+              _preferenceSelector<bool>(
+                labelWidth: 84,
+                segments: [
+                  ButtonSegment(
+                    value: true,
+                    label: Text(isEnglish ? 'Math editor' : '数学编辑器'),
                   ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text(isEnglish ? 'Text input' : '文本输入'),
+                  ),
+                ],
+                selected: widget.mathematicalMode,
+                onChanged: (value) => _savePreference(
+                  () => widget.onMathematicalModeChanged(value),
                 ),
               ),
             ],
