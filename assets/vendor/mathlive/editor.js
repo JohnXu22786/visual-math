@@ -460,7 +460,17 @@
       return openPaused && latestPauseToken === token && !pauseRetired;
     },
     setOpenPaused,
-    activate() { if (!field.inert) focusFromHost(); return snapshot(); },
+    activate() {
+      if (!field.inert) {
+        focusFromHost();
+        // MathLive can defer DOM focus past the next physical keystroke.
+        // Finish the browser handoff before Flutter stops accepting keys.
+        if (webBridge && !webBridge.setHostFocus) {
+          field.shadowRoot?.querySelector('[part=keyboard-sink]')?.focus({preventScroll:true});
+        }
+      }
+      return snapshot();
+    },
     blur(forOpen = false) {
       if (forOpen) blurForOpen();
       else blurFromHost();
