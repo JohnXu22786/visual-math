@@ -817,6 +817,25 @@ void main() {
     expect(find.byTooltip(r'\det'), findsNothing);
   });
 
+  testWidgets('parenthesis keys insert individual literal delimiters', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    await _pumpKeyboard(tester, commands);
+    await _selectCategory(tester, '括号/区间');
+
+    final left = find.byTooltip('左圆括号');
+    final right = find.byTooltip('右圆括号');
+    expect(find.text('1/2'), findsOneWidget);
+    expect(left, findsOneWidget);
+    expect(right, findsOneWidget);
+    expect(find.byTooltip(r'\left(x\right)'), findsOneWidget);
+
+    await tester.tap(left);
+    await tester.tap(right);
+    expect(commands, ['insert:(', 'insert:)']);
+  });
+
   for (final width in [320.0, 390.0]) {
     testWidgets(
       'Latin QWERTY shows all letters at $width with persistent Shift and pinned navigation',

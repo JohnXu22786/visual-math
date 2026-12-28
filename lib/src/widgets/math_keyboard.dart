@@ -1595,6 +1595,8 @@ final Map<String, List<_MathKey>> _groups = {
   ],
   '括号/区间': const [
     _MathKey(r'\left(x\right)', r'\left(#0\right)'),
+    _MathKey('(', '(', description: '左圆括号'),
+    _MathKey(')', ')', description: '右圆括号'),
     _MathKey(r'\left[x\right]', r'\left[#0\right]'),
     _MathKey(r'\left\{x\right\}', r'\left\{#0\right\}'),
     _MathKey(r'\langle x\rangle', r'\left\langle#0\right\rangle'),
