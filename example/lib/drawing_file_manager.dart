@@ -59,6 +59,8 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   bool _descending = false;
   bool _selecting = false;
   final _search = TextEditingController();
+  String? _revealedName;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _result;
   String get _query => _search.text.toLowerCase();
   final _searchFocus = FocusNode();
   final Set<String> _selectedNames = {};
@@ -66,6 +68,13 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   @override
   void initState() {
     super.initState();
+    var previousText = _search.text;
+    _search.addListener(() {
+      if (_search.text == previousText) return;
+      previousText = _search.text;
+      _revealedName = null;
+      _dismissResult();
+    });
     if (widget.isActive) _refresh();
   }
 
@@ -73,6 +82,10 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   void didUpdateWidget(_DrawingFileManager oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.isActive) _searchFocus.unfocus();
+    if (!widget.isActive ||
+        oldWidget.documentStorage != widget.documentStorage) {
+      _dismissResult();
+    }
     if (oldWidget.documentStorage != widget.documentStorage) {
       _names = null;
       _clearSelection();
@@ -82,8 +95,17 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
     }
   }
 
+  void _dismissResult() {
+    final result = _result;
+    if (result == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_result == result) result.close();
+    });
+  }
+
   @override
   void dispose() {
+    _dismissResult();
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -275,6 +297,40 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
       setState(_refresh);
       if (!found) {
         _showError(_text('找不到此绘图文件。', 'This drawing could not be found.'));
+      } else if (widget.isActive && !_matchesSearch(next)) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.removeCurrentSnackBar();
+        final filter = _search.text;
+        final result = messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              rename
+                  ? _text('已重命名为“$next”', 'Renamed to $next')
+                  : _text('已复制为“$next”', 'Copied as $next'),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            action: SnackBarAction(
+              label: _text('显示', 'Show'),
+              onPressed: () {
+                if (!mounted ||
+                    !widget.isActive ||
+                    filter != _search.text ||
+                    storage != widget.documentStorage) {
+                  return;
+                }
+                _result = null;
+                _search.text = next;
+                _revealedName = next;
+                setState(_clearSelection);
+              },
+            ),
+          ),
+        );
+        _result = result;
+        result.closed.then((_) {
+          if (_result == result) _result = null;
+        });
       }
     }
 
@@ -456,9 +512,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
             snapshot.connectionState == ConnectionState.done &&
             !snapshot.hasError;
         final visible =
-            (snapshot.data ?? const <String>[])
-                .where((name) => name.toLowerCase().contains(_query))
-                .toList()
+            (snapshot.data ?? const <String>[]).where(_matchesSearch).toList()
               ..sort((a, b) => _descending ? b.compareTo(a) : a.compareTo(b));
         return CustomScrollView(
           primary: false,
@@ -488,6 +542,10 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
       },
     );
   }
+
+  bool _matchesSearch(String name) => _revealedName != null
+      ? name == _revealedName
+      : name.toLowerCase().contains(_query);
 
   void _clearSearch() {
     _search.clear();
