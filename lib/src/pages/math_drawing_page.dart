@@ -1189,10 +1189,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       if (restoredView == ViewMode.mode2D) {
         // The restored source is already in the Dart controllers. Normalize
         // the drawing before the saved fingerprint is captured this frame.
-        _plotCurrentView(
-          removeEmptyFormulaCache: false,
-          beforePublish: finishBaseline,
-        );
+        _plotCurrentView(explicitPlot: false, beforePublish: finishBaseline);
       } else {
         // Rebuild formula geometry from its source in the saved view. Parsing
         // a valid 3D parametric formula as a 2D expression can fail, so only
@@ -2585,27 +2582,27 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   /// Plot all visible formulas that have changes.
-  Future<void> _plotAll({bool removeEmptyFormulaCache = false}) async {
+  Future<void> _plotAll({bool explicitPlot = false}) async {
     final document = _drawingDocumentGeneration;
     await _flushEditors();
     if (!mounted || document != _drawingDocumentGeneration) return;
-    _plotCurrentView(removeEmptyFormulaCache: removeEmptyFormulaCache);
+    _plotCurrentView(explicitPlot: explicitPlot);
   }
 
   void _plotCurrentView({
-    required bool removeEmptyFormulaCache,
+    required bool explicitPlot,
     VoidCallback? beforePublish,
   }) {
     final view = _currentView;
     _plotError = null;
     var removedBlank3DPlots = false;
     if (view == ViewMode.mode2D) {
-      _plotAll2D();
-      if (removeEmptyFormulaCache) {
+      _plotAll2D(keepInvalidCurves: explicitPlot);
+      if (explicitPlot) {
         removedBlank3DPlots = _removeBlankFormulaPlots3D();
       }
     } else {
-      _plotAll3D(removeEmptyFormulaCache: removeEmptyFormulaCache);
+      _plotAll3D(removeEmptyFormulaCache: explicitPlot);
     }
     beforePublish?.call();
     if (view == ViewMode.mode3D) {
@@ -2620,7 +2617,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
-  Future<void> _plotExplicitly() => _plotAll(removeEmptyFormulaCache: true);
+  Future<void> _plotExplicitly() => _plotAll(explicitPlot: true);
 
   bool _removeBlankFormulaPlots3D() {
     final canvas = _canvas3DKey.currentState;
@@ -2661,9 +2658,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return true;
   }
 
-  void _plotAll2D({bool skipInvalid = false}) {
+  void _plotAll2D({bool skipInvalid = false, bool keepInvalidCurves = false}) {
     final entries = <FormulaEntry>[];
     final validFormulaIds = <String>{};
+    final previous = {
+      if (keepInvalidCurves)
+        for (final entry in _plottedFormulas) entry.id: entry,
+    };
+
+    // A host error callback can replace the rows synchronously.
+    VoidCallback? reportError;
+
     for (final f in _formulas) {
       final text = f.controller.text.trim();
       if (text.isEmpty) continue;
@@ -2686,7 +2691,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       );
       if (!parsed.isValid) {
         if (skipInvalid) continue;
-        _showError(
+        reportError ??= () => _showError(
           text.contains(r'\placeholder')
               ? '公式仍有空槽，请填写后再绘图。'
               : '此公式暂不能绘图，编辑内容已保留。{error}',
@@ -2695,7 +2700,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
               : parsed.parseError,
           unresolvedDetailFallback: 'Check the formula syntax.',
         );
-        return;
+        if (!keepInvalidCurves) {
+          reportError();
+          return;
+        }
+        if (previous[f.id] case final entry?) entries.add(entry);
+        continue;
       }
       final domainStart = _parseDomainBound(
         f.domainStartExpression,
@@ -2711,8 +2721,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
               domainEnd != null &&
               domainStart >= domainEnd)) {
         if (skipInvalid) continue;
-        _showError('定义域表达式无效或下界不小于上界，公式已保留。');
-        return;
+        reportError ??= () => _showError('定义域表达式无效或下界不小于上界，公式已保留。');
+        if (!keepInvalidCurves) {
+          reportError();
+          return;
+        }
+        if (previous[f.id] case final entry?) entries.add(entry);
+        continue;
       }
       entries.add(
         FormulaEntry(
@@ -2737,7 +2752,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       );
       validFormulaIds.add(f.id);
     }
-    // Mark all rows as committed
+    // Keep invalid drafts separate from their last committed curves.
     setState(() {
       _activeParameterNames = {
         ..._current3DParameterNames(),
@@ -2756,8 +2771,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       }
       _plottedFormulas = entries;
       for (final f in _formulas) {
-        if (!skipInvalid ||
-            validFormulaIds.contains(f.id) ||
+        if (validFormulaIds.contains(f.id) ||
             !f.visible ||
             f.controller.text.trim().isEmpty) {
           if (f.visible || f.controller.text.trim().isEmpty) {
@@ -2769,7 +2783,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
     });
 
     _refreshParameterCurves();
-    if (_hasInvalidDomainOrder()) {
+    if (reportError != null) {
+      reportError();
+    } else if (_hasInvalidDomainOrder()) {
       _showError('参数当前值使定义域无效，请调整参数范围。');
     }
   }
