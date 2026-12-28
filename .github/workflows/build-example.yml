@@ -17,6 +17,11 @@ on:
         required: false
         default: false
         type: boolean
+      upload_release_assets:
+        description: Upload each successful platform build directly to the GitHub Release
+        required: false
+        default: false
+        type: boolean
     secrets:
       KEYSTORE:
         required: false
@@ -28,7 +33,7 @@ on:
         required: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -806,3 +811,43 @@ jobs:
           path: ${{ matrix.target == 'apk' && format('visual-math-android-apk-arm64-v8a-release-{0}.apk', inputs.ref || github.ref_name) || format('visual-math-{0}-release-{1}.*', matrix.artifact, inputs.ref || github.ref_name) }}
           if-no-files-found: error
           retention-days: 7
+      - if: inputs.upload_release_assets
+        id: release-assets
+        name: Select this platform's release files
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          case "$TARGET" in
+            linux)
+              files=(
+                "visual-math-linux-x64-release-${RELEASE_TAG}.zip"
+                "visual-math-linux-x64-release-${RELEASE_TAG}.deb"
+                "visual-math-linux-x64-release-${RELEASE_TAG}.flatpak"
+                "visual-math-linux-x64-system-webkit-release-${RELEASE_TAG}.AppImage"
+              )
+              ;;
+            apk) files=("visual-math-android-apk-arm64-v8a-release-${RELEASE_TAG}.apk") ;;
+            ios) files=("visual-math-ios-unsigned-release-${RELEASE_TAG}.ipa") ;;
+            macos|windows|web) files=("visual-math-${ARTIFACT}-release-${RELEASE_TAG}.*") ;;
+            *) echo "Unsupported release target: $TARGET" >&2; exit 1 ;;
+          esac
+          for file in "${files[@]}"; do
+            compgen -G "$file" >/dev/null || { echo "Missing release asset: $file" >&2; exit 1; }
+          done
+          {
+            echo 'files<<EOF'
+            printf '%s\n' "${files[@]}"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - if: inputs.upload_release_assets
+        name: Upload this platform's release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.ref || github.ref_name }}
+          draft: false
+          files: ${{ steps.release-assets.outputs.files }}
+          fail_on_unmatched_files: true
+          overwrite_files: false
