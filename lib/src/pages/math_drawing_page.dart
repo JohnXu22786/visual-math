@@ -4887,6 +4887,50 @@ class MathDrawingPageState extends State<MathDrawingPage>
               },
             );
 
+            void calculate() {
+              final lower = double.tryParse(lowerController.text.trim());
+              final upper = double.tryParse(upperController.text.trim());
+              if (lower == null ||
+                  upper == null ||
+                  !lower.isFinite ||
+                  !upper.isFinite ||
+                  upper <= lower) {
+                setDialogState(() {
+                  inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
+                  result = null;
+                });
+                return;
+              }
+              final first = functions[firstIndex];
+              final second = kind == DefiniteIntegralKind.areaBetweenCurves
+                  ? functions[secondIndex]
+                  : null;
+              final domainMessage =
+                  _integralDomainError(first, lower, upper) ??
+                  (second == null
+                      ? null
+                      : _integralDomainError(second, lower, upper));
+              if (domainMessage != null) {
+                setDialogState(() {
+                  inputError = domainMessage;
+                  result = null;
+                });
+                return;
+              }
+              setDialogState(() {
+                inputError = null;
+                result = calculateDefiniteIntegral(
+                  function: first.parsed!,
+                  secondFunction: second?.parsed,
+                  parameterValues: first.parameterValues,
+                  secondParameterValues: second?.parameterValues ?? const {},
+                  kind: kind,
+                  lowerBound: lower,
+                  upperBound: upper,
+                );
+              });
+            }
+
             return widget.options.presentation.buildDialog(
               dialogContext,
               AlertDialog(
@@ -4944,6 +4988,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           Expanded(
                             child: TextField(
                               controller: lowerController,
+                              textInputAction: TextInputAction.next,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                     decimal: true,
@@ -4962,6 +5007,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           Expanded(
                             child: TextField(
                               controller: upperController,
+                              onSubmitted: (_) => calculate(),
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                     decimal: true,
@@ -5000,55 +5046,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                     child: Text(labels.resolve(labels.cancel)),
                   ),
                   FilledButton(
-                    onPressed: () {
-                      final lower = double.tryParse(
-                        lowerController.text.trim(),
-                      );
-                      final upper = double.tryParse(
-                        upperController.text.trim(),
-                      );
-                      if (lower == null ||
-                          upper == null ||
-                          !lower.isFinite ||
-                          !upper.isFinite ||
-                          upper <= lower) {
-                        setDialogState(() {
-                          inputError = labels.resolve('请输入有限数值，且下限必须小于上限。');
-                          result = null;
-                        });
-                        return;
-                      }
-                      final first = functions[firstIndex];
-                      final second =
-                          kind == DefiniteIntegralKind.areaBetweenCurves
-                          ? functions[secondIndex]
-                          : null;
-                      final domainMessage =
-                          _integralDomainError(first, lower, upper) ??
-                          (second == null
-                              ? null
-                              : _integralDomainError(second, lower, upper));
-                      if (domainMessage != null) {
-                        setDialogState(() {
-                          inputError = domainMessage;
-                          result = null;
-                        });
-                        return;
-                      }
-                      setDialogState(() {
-                        inputError = null;
-                        result = calculateDefiniteIntegral(
-                          function: first.parsed!,
-                          secondFunction: second?.parsed,
-                          parameterValues: first.parameterValues,
-                          secondParameterValues:
-                              second?.parameterValues ?? const {},
-                          kind: kind,
-                          lowerBound: lower,
-                          upperBound: upper,
-                        );
-                      });
-                    },
+                    onPressed: calculate,
                     child: Text(resolve('计算')),
                   ),
                 ],
