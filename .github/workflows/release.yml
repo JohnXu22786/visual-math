@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   verify-release-tag:
-    if: ${{ github.event_name == 'release' || (github.ref == 'refs/heads/main' && !inputs.rename_legacy_assets) }}
+    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.rename_legacy_assets) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,39 +43,19 @@ jobs:
 
   build-example:
     needs: verify-release-tag
-    if: ${{ github.event_name == 'release' || (github.ref == 'refs/heads/main' && !inputs.rename_legacy_assets) }}
+    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.rename_legacy_assets) }}
     uses: ./.github/workflows/build-example.yml
     permissions:
-      contents: read
+      contents: write
     with:
       ref: ${{ github.event.release.tag_name || inputs.tag }}
       require_android_signing: true
+      upload_release_assets: true
     secrets:
       KEYSTORE: ${{ secrets.KEYSTORE }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-
-  upload-release-assets:
-    name: Upload example builds to GitHub Release
-    if: ${{ github.event_name == 'release' || (github.ref == 'refs/heads/main' && !inputs.rename_legacy_assets) }}
-    needs: build-example
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: visual-math-*-release-*
-          path: release-assets
-          merge-multiple: true
-      - name: Verify target release
-        run: gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
-      - name: Upload build assets
-        run: gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY"
 
   rename-legacy-assets:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.rename_legacy_assets }}
