@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
@@ -335,6 +337,39 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Enter plots pending web input before the new frame loads', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    final plots = <MathDrawingSnapshot>[];
+    controller.onPlotted = plots.add;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialMathematicalMode: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    final page = tester.state<MathDrawingPageState>(
+      find.byType(MathDrawingPage),
+    );
+    page.addAndFocusFormula();
+    await tester.idle();
+    plots.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyX, character: 'x');
+    await tester.pump();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.equal, character: '+');
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit3, character: '3');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(plots.single.formulas.last.rawExpression, 'x+3');
+    expect(plots.single.formulas.last.parsed, isNotNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !kIsWeb);
 
   testWidgets('app bar add redirects an open keyboard to the visible new row', (
     tester,

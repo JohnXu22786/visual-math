@@ -112,6 +112,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   );
   _FormulaState? _activeFormula;
   _FormulaState? _focusAfterLoad;
+  final _loadingFocus = FocusNode(skipTraversal: true);
   int _focusRequest = 0;
   bool _mathMode = true;
   bool _keyboardVisible = false;
@@ -391,6 +392,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       f.domainMinController.dispose();
       f.domainMaxController.dispose();
     }
+    _loadingFocus.dispose();
     _formulaScroll.dispose();
     _analysisXController.dispose();
     _analysisViewportRevision.dispose();
@@ -413,7 +415,21 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
+  void _storeLoadingText(_FormulaState formula) {
+    if (formula.loadingText.isEmpty) return;
+    final text = formula.loadingText;
+    formula.loadingText = '';
+    if (formula.controller.text.isEmpty) {
+      _setFormulaExpression(_formulas.indexOf(formula), text);
+    }
+  }
+
   void _setMode(bool mathematical, _FormulaState formula) {
+    if (!mathematical) {
+      for (final row in _formulas) {
+        _storeLoadingText(row);
+      }
+    }
     _activeFormula?.cancelPendingClipboardCommands();
     _focusRequest++;
     _focusAfterLoad = null;
@@ -544,6 +560,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
     var synced = true;
     for (final formula in List<_FormulaState>.of(rows ?? _formulas)) {
       if (isCurrent?.call() == false) break;
+      // Include accepted keys in snapshots even before the first import.
+      _storeLoadingText(formula);
       final activation = formula.webActivationAwaitingFlush;
       final editor = formula.editorKey.currentState;
       final nativeEditor = editor?.supportsStructuredEditing == true;
@@ -2366,6 +2384,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _setFormulaExpression(int index, String expression) {
     if (index < 0 || index >= _formulas.length) return;
     final formula = _formulas[index];
+    formula.loadingText = '';
     if (formula.controller.text == expression) return;
     setState(() {
       formula.replaceSource(
@@ -3087,12 +3106,86 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _canvas3DKey.currentState?.replaceFormulaObjects(objects);
   }
 
+  // The new iframe cannot receive physical keys until MathLive has mounted.
+  // Only buffer keys delivered directly to this temporary focus target.
+  KeyEventResult _handleLoadingKey(FocusNode node, KeyEvent event) {
+    final row = _focusAfterLoad;
+    final keyboard = HardwareKeyboard.instance;
+    if (!node.hasPrimaryFocus ||
+        row == null ||
+        row != _activeFormula ||
+        !_keyboardVisible ||
+        !_mathMode ||
+        !_isWorkspaceRouteCurrent ||
+        row.editorKey.currentState?.inputPausedForOpen == true ||
+        event is KeyUpEvent ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      // Plot flushes the buffered source before reading the drawing. Avoid a
+      // deferred submit that could fire after the user changes rows or routes.
+      if (event is KeyDownEvent) unawaited(_plotExplicitly());
+      return KeyEventResult.handled;
+    }
+    // Once the initial buffer is queued, Flutter can still receive keys
+    // while focusInput is waiting for the browser to activate the iframe.
+    final editor = row.editorKey.currentState;
+    final handingOff =
+        editor != null && editor.ready && editor.supportsStructuredEditing;
+    // A snapshot may have already transferred the prefix to the controller.
+    final stored = row.controller.text.isNotEmpty;
+    var text = stored ? row.controller.text : row.loadingText;
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (handingOff) {
+        unawaited(editor.command('command', 'deleteBackward'));
+        return KeyEventResult.handled;
+      }
+      if (text.isNotEmpty) {
+        text = text.characters.skipLast(1).toString();
+      }
+    } else {
+      final character = event.character;
+      if (character == null ||
+          character.isEmpty ||
+          character.codeUnitAt(0) < 32) {
+        return KeyEventResult.ignored;
+      }
+      if (handingOff) {
+        unawaited(editor.command('type', character));
+        return KeyEventResult.handled;
+      }
+      text += character;
+    }
+    if (stored) {
+      _setFormulaExpression(_formulas.indexOf(row), text);
+    } else {
+      row.loadingText = text;
+    }
+    return KeyEventResult.handled;
+  }
+
   /// Append a row, mounting it first when the list is scrolled away.
   void addAndFocusFormula() => _appendFormula(focus: true);
 
   void _appendFormula({required bool focus}) {
     _addFormula();
     final row = _formulas.last;
+    // Release the previous iframe before a slow first layout can swallow
+    // keys. The new editor is registered and focused after layout below.
+    if (kIsWeb &&
+        focus &&
+        _mathMode &&
+        widget.initialShowWebView &&
+        _formulaScroll.hasClients &&
+        _isWorkspaceRouteCurrent) {
+      _activateFormula(row);
+      _focusAfterLoad = row;
+      if (_keyboardVisible) _loadingFocus.requestFocus();
+    }
     final activation = _editorActivation;
     final request = ++_focusRequest;
     bool current() =>
@@ -3131,6 +3224,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
         if (_mathMode && editor != null && !editor.ready) {
           _activateFormula(row);
           _focusAfterLoad = row;
+          if (kIsWeb && _keyboardVisible) {
+            _loadingFocus.requestFocus();
+          }
         } else {
           await editor?.focusInput(isCurrent: current);
         }
@@ -3747,6 +3843,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
   ) => builder?.call(context, defaultContent, _regionActions) ?? defaultContent;
 
   Widget _buildFormulaPanel(ColorScheme cs) {
+    final panel = _buildFormulaPanelContent(cs);
+    if (!kIsWeb) return panel;
+    return Focus(
+      focusNode: _loadingFocus,
+      skipTraversal: true,
+      onKeyEvent: _handleLoadingKey,
+      child: panel,
+    );
+  }
+
+  Widget _buildFormulaPanelContent(ColorScheme cs) {
     final formulaBuilder = widget.options.formulaEditorBuilder;
     if (formulaBuilder == null) return _buildFormulaList(cs);
 
@@ -4177,8 +4284,23 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 if (!mounted) return;
                 setState(f.forgetRetiredNativeActivation);
                 final editor = f.editorKey.currentState;
+                // Keep accepted text with this row even if another row has
+                // claimed focus. Replaying it must not activate this editor.
+                if (f.loadingText.isNotEmpty &&
+                    editor != null &&
+                    editor.ready) {
+                  final text = f.loadingText;
+                  f.loadingText = '';
+                  if (f.controller.text.isEmpty) {
+                    if (editor.supportsStructuredEditing &&
+                        !editor.inputPausedForOpen) {
+                      unawaited(editor.command('type', text));
+                    } else {
+                      _setFormulaExpression(_formulas.indexOf(f), text);
+                    }
+                  }
+                }
                 if (_focusAfterLoad == f && editor != null && editor.ready) {
-                  _focusAfterLoad = null;
                   if (_keyboardVisible &&
                       _mathMode &&
                       _activeFormula == f &&
@@ -4186,15 +4308,25 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       _isWorkspaceRouteCurrent) {
                     final request = _focusRequest;
                     unawaited(
-                      editor.focusInput(
-                        isCurrent: () =>
-                            mounted &&
-                            request == _focusRequest &&
-                            _keyboardVisible &&
-                            _activeFormula == f &&
-                            _isWorkspaceRouteCurrent,
-                      ),
+                      editor
+                          .focusInput(
+                            isCurrent: () =>
+                                mounted &&
+                                request == _focusRequest &&
+                                _keyboardVisible &&
+                                _activeFormula == f &&
+                                _isWorkspaceRouteCurrent,
+                          )
+                          .whenComplete(() {
+                            if (mounted &&
+                                request == _focusRequest &&
+                                _focusAfterLoad == f) {
+                              _focusAfterLoad = null;
+                            }
+                          }),
                     );
+                  } else {
+                    _focusAfterLoad = null;
                   }
                 }
                 _recheckOpenAfterInputSettles?.call();
@@ -5765,6 +5897,7 @@ class _FormulaState {
   final TextEditingController domainMaxController = TextEditingController();
   final GlobalKey rowKey = GlobalKey();
   final GlobalKey<MathFormulaFieldState> editorKey = GlobalKey();
+  String loadingText = '';
   bool webEditorActive = false;
   int? webActivationAwaitingFlush;
   (MathFormulaFieldState, int)? _activatedNativeEditor;
