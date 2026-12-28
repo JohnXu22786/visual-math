@@ -793,7 +793,7 @@ test('legacy identifier namespaces survive rendered edits without splitting lite
     bridge.setSource('sin(xa_{12})',3);
     field.position=field.lastOffset;
     bridge.command('insert','+1');
-    assert.equal(bridge.snapshot().latex,'\\sin\\left(x a_{12}\\right)+1');
+    assert.equal(bridge.snapshot().latex,'\\sin(x a_{12})+1');
     bridge.setSource('unknown(x)',4);
     field.position=field.lastOffset;
     bridge.command('insert','+1');
@@ -854,10 +854,10 @@ test('legacy functions and constants retain their structures after editing', asy
       ['log(2,x)', /\\log_2|\\log_\{2\}/],
       ['x%2', /\\bmod/],
       ['1e-3*x', /10\^\{-3\}/],
-      ['ln2', /\\ln\\left\(2\\right\)/],
-      ['ln10', /\\ln\\left\(10\\right\)/],
-      ['log2e', /\\log_(?:2|\{2\})\\left\(e\\right\)/],
-      ['log10e', /\\log_\{10\}\\left\(e\\right\)/],
+      ['ln2', /\\ln\(2\)/],
+      ['ln10', /\\ln\(10\)/],
+      ['log2e', /\\log_(?:2|\{2\})\(e\)/],
+      ['log10e', /\\log_\{10\}\(e\)/],
       ['sqrt2', /\\sqrt\{2\}/],
       ['sqrt1_2', /\\frac\{1\}\{\\sqrt\{2\}\}/],
       ['SQRT1_2', /\\frac\{1\}\{\\sqrt\{2\}\}/],
@@ -865,7 +865,7 @@ test('legacy functions and constants retain their structures after editing', asy
       ['pi', /\\pi/],
       ['e', /^e/],
       ['E', /^e/],
-      ['2ln2', /2\\ln\\left\(2\\right\)/],
+      ['2ln2', /2\\ln\(2\)/],
       ['2sqrt1_2', /2\\frac\{1\}\{\\sqrt\{2\}\}/],
       ['a2ln2', /^\\mathrm\{a2ln2\}/],
       ['constructor*x', /^\\mathrm\{constructor\}\\cdot x/],
@@ -1011,5 +1011,49 @@ test('WebKitGTK leaves Escape, shortcuts and composition with MathLive', async (
       }));
     }
     assert.equal(received, 5);
+  } finally { dom.window.close(); }
+});
+
+test('round delimiters from imports and templates remain independently editable', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('\\sin\\left(\\frac{x^2}{1+x}\\right)', 1);
+    assert.equal(field.getValue('latex'), '\\sin(\\frac{x^2}{1+x})');
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '\\sin(\\frac{x^2}{1+x}');
+    bridge.command('insert', ')');
+    assert.equal(bridge.snapshot().latex, '\\sin(\\frac{x^2}{1+x})');
+
+    bridge.setSource('', 2);
+    bridge.command('insert', '\\left(x+1\\right)');
+    assert.equal(field.getValue('latex'), '(x+1)');
+    field.position = 0;
+    bridge.command('command', 'deleteForward');
+    assert.equal(field.getValue('latex'), 'x+1)');
+    bridge.command('insert', '(');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('\\left[0,1)+\\left|x\\right|', 3);
+    assert.equal(field.getValue('latex'), '\\left[0,1)+\\left|x\\right|');
+    bridge.setSource('\\left(x+1\\right.', 31);
+    assert.equal(field.getValue('latex'), '(x+1');
+    bridge.setSource('\\left.x+1\\right)', 32);
+    assert.equal(field.getValue('latex'), 'x+1)');
+    bridge.setSource(')(x', 33);
+    assert.equal(field.getValue('latex'), ')(x');
+
+    bridge.setSource('', 4);
+    bridge.setSource('\\left(x+1\\right)', 5);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    const partial = bridge.snapshot().latex;
+    assert.equal(partial, '(x+1');
+    bridge.setSource('', 6);
+    bridge.setSource(partial, 7);
+    assert.equal(field.getValue('latex'), '(x+1');
+    field.position = field.lastOffset;
+    bridge.command('insert', ')');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
   } finally { dom.window.close(); }
 });

@@ -43,6 +43,38 @@
     return mapMath(latex, source => source.replace(/_\{\w+\}|\\[a-zA-Z]+|\\.|_[0-9]/g,
       token => /^_[0-9]$/.test(token) ? '_{' + token[1] + '}' : token));
   }
+  function independentRoundDelimiters(latex) {
+    const token = /\\(left|right)\s*(\\[a-zA-Z]+|[()[\].|])/g;
+    const delimiters = [];
+    let match;
+    while ((match = token.exec(latex))) {
+      delimiters.push({side:match[1], value:match[2], start:match.index, end:token.lastIndex});
+    }
+    const stack = [];
+    const replacements = new Map();
+    for (const item of delimiters) {
+      if (item.side === 'left') {
+        stack.push(item);
+      } else if (stack.length) {
+        const left = stack.pop();
+        if (left.value === '(' && item.value === ')') {
+          replacements.set(left.start, {item:left, value:'('});
+          replacements.set(item.start, {item, value:')'});
+        } else if (left.value === '(' && item.value === '.') {
+          replacements.set(left.start, {item:left, value:'('});
+          replacements.set(item.start, {item, value:''});
+        } else if (left.value === '.' && item.value === ')') {
+          replacements.set(left.start, {item:left, value:''});
+          replacements.set(item.start, {item, value:')'});
+        }
+      }
+    }
+    let result = latex;
+    for (const {item, value} of [...replacements.values()].sort((a,b) => b.item.start-a.item.start)) {
+      result = result.slice(0,item.start) + value + result.slice(item.end);
+    }
+    return result;
+  }
   function editedLatex(latex) {
     // MathLive compacts consecutive letter atoms (A then x becomes Ax).
     // Spaces keep those mathematical atoms distinct for the graph tokenizer.
@@ -100,7 +132,18 @@
     source = source.replace(/(?<!\\)%/g, '\\bmod ');
     const calls = /(?<!\\)\b(sqrt|abs|floor|ceil|round|fact|pow|nrt|sin|cos|tan|arcsin|arccos|arctan|cot|sec|csc|sinh|cosh|tanh|coth|sech|csch|ln|log|exp)\s*\(/g;
     // Multi-character legacy identifiers need namespace preservation.
-    if (!/[\\{}]/.test(source) && !/[a-zA-Z]\w+/.test(source) && !calls.test(source)) return MathLive.convertAsciiMathToLatex(source);
+    if (!/[\\{}]/.test(source) && !/[a-zA-Z]\w+/.test(source) && !calls.test(source)) {
+      let depth = 0, unbalanced = false;
+      for (let i=0; i<source.length; i++) {
+        if (source[i-1] === '\\') continue;
+        if (source[i] === '(') depth++;
+        else if (source[i] === ')') {
+          if (depth === 0) unbalanced = true;
+          else depth--;
+        }
+      }
+      return !unbalanced && depth === 0 ? MathLive.convertAsciiMathToLatex(source) : source;
+    }
     calls.lastIndex = 0;
     // Convert balanced legacy calls even when they are mixed with TeX. The
     // ASCII converter does not preserve floor/fact/nrt and other graph calls.
@@ -395,7 +438,7 @@
       if (openPaused && revisionChanged) notifyOpenInputChanged();
       if (!unchanged) {
         edited = false;
-        field.setValue(plainToLatex(source), {silenceNotifications:true});
+        field.setValue(independentRoundDelimiters(plainToLatex(source)), {silenceNotifications:true});
         canonical = field.getValue('latex');
         if (version === 0) field.resetUndo();
       }
@@ -445,7 +488,7 @@
         return snapshot();
       }
       focusFromHost();
-      field.insert(value, {format:'latex', selectionMode:'placeholder'});
+      field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
       return snapshot();
     },
     acceptOpenPause(token, paused) {
@@ -473,7 +516,7 @@
     command(kind, value) {
       if (field.readOnly) return snapshot();
       focusFromHost();
-      if (kind === 'insert') field.insert(value, {format:'latex', selectionMode:'placeholder'});
+      if (kind === 'insert') field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
       else field.executeCommand(value);
