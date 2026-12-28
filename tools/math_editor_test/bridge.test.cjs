@@ -1053,7 +1053,7 @@ test('round delimiters from imports and templates remain independently editable'
     bridge.setSource(partial, 7);
     assert.equal(field.getValue('latex'), '(x+1');
     field.position = field.lastOffset;
-    bridge.command('insert', ')');
+    bridge.command('insert', '\\left(#0\\right)');
     assert.equal(bridge.snapshot().latex, '(x+1)');
 
     bridge.setSource('', 40);
@@ -1085,6 +1085,45 @@ test('round delimiters from imports and templates remain independently editable'
     bridge.command('navigate', 'right');
     assert.equal(field.position, 2);
 
+    bridge.setSource('(x', 43);
+    field.position = 0;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()(x');
+    assert.equal(field.position, 1);
+    bridge.setSource('(x', 44);
+    field.position = field.lastOffset;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x)');
+    bridge.setSource('x)', 44);
+    field.position = 0;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x)');
+    assert.equal(field.position, 1);
+    bridge.setSource('((x', 45);
+    field.position = field.lastOffset;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '((x)');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '((x))');
+
+    bridge.setSource('', 46);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('navigate', 'right');
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '(');
+    bridge.command('navigate', 'left');
+    bridge.command('navigate', 'right');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    bridge.setSource('', 47);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('navigate', 'right');
+    bridge.command('command', 'deleteBackward');
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+
     bridge.setSource('x+1', 42);
     field.selection = {ranges:[[0,field.lastOffset]],direction:'forward'};
     bridge.command('insert', '\\left(#0\\right)');
@@ -1115,8 +1154,11 @@ test('delimiter replacement undo restores the one-sided edit without adding norm
     field.position = field.lastOffset;
     bridge.command('command', 'deleteBackward');
     assert.equal(bridge.snapshot().latex, '(x+1');
+    const origSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const reasons = []; field._mathfield.snapshot = reason => { reasons.push(reason); return origSnapshot(reason); };
     bridge.command('insert', ')');
     assert.equal(bridge.snapshot().latex, '(x+1)');
+    assert.ok(reasons.includes('delimiter'), reasons.join(','));
     bridge.command('command', 'undo');
     assert.equal(bridge.snapshot().latex, '(x+1');
     bridge.command('command', 'redo');

@@ -223,12 +223,40 @@
     return (removed === '(' || removed === ')') && before.slice(index + 1) === after.slice(index)
       ? removed : null;
   }
+  function missingRoundDelimiterAtCaret() {
+    const model = field._mathfield?.model;
+    if (!model) return null;
+    const current = model.at(field.position);
+    const previous = field.position > 0 ? model.at(field.position - 1) : null;
+    const anchor = current || previous;
+    if (!anchor) return {missing:null, open:false, close:false};
+    const parent = anchor.parent, branch = anchor.parentBranch;
+    const siblings = anchor.siblings;
+    if (!Array.isArray(siblings)) return {missing:null, open:false, close:false};
+    const anchorIndex = siblings.indexOf(anchor);
+    if (anchorIndex < 0) return {missing:null, open:false, close:false};
+    const caret = anchorIndex + 1;
+    const opens = [], closes = [];
+    for (let i=0; i<siblings.length; i++) {
+      const atom = siblings[i];
+      if (atom.parent !== parent || atom.parentBranch !== branch) continue;
+      if (atom.command === '(') opens.push(i);
+      else if (atom.command === ')') {
+        if (opens.length) opens.pop();
+        else closes.push(i);
+      }
+    }
+    const missingClose = opens.some(index => index < caret);
+    const missingOpen = closes.some(index => index >= caret);
+    return {missing:missingClose === missingOpen ? null : missingClose ? ')' : '(',
+      open:opens.length > 0, close:closes.length > 0};
+  }
   function savePendingDelimiterHistory(value) {
     const pending = pendingDelimiterHistory;
     pendingDelimiterHistory = null;
     if (
       pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
-      pending.position === field.position && field.selectionIsCollapsed && value === pending.value &&
+      field.selectionIsCollapsed && value === pending.value &&
       typeof field._mathfield?.snapshot === 'function'
     ) {
       field._mathfield.snapshot('delimiter');
@@ -555,15 +583,29 @@
       if (kind !== 'type') focusFromHost();
       if (kind === 'insert') {
         const insertion = independentRoundDelimiters(value);
-        savePendingDelimiterHistory(insertion);
         const emptyPlaceholder = !field.selectionIsCollapsed &&
           field.getValue(field.selection, 'latex') === '\\placeholder{}';
+        const delimiterInsert = insertion === '(#0)' || insertion === '(' || insertion === ')';
+        const context = delimiterInsert && field.selectionIsCollapsed
+          ? missingRoundDelimiterAtCaret() : null;
+        const pending = pendingDelimiterHistory;
+        const pendingSide = pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
+          pending.position === field.position && field.selectionIsCollapsed &&
+          ((pending.value === ')' && context?.open) || (pending.value === '(' && context?.close))
+          ? pending.value : null;
+        const missingSide = pendingSide || context?.missing || null;
+        if (missingSide) {
+          if (!savePendingDelimiterHistory(missingSide)) field._mathfield?.snapshot?.('delimiter');
+        } else if (delimiterInsert) savePendingDelimiterHistory(insertion);
         if (insertion === '(#0)' && (field.selectionIsCollapsed || emptyPlaceholder)) {
           const position = field.position;
-          field.insert('()', {format:'latex', selectionMode:'after'});
-          field.position = emptyPlaceholder
-            ? Math.max(0, field.position - 1)
-            : Math.min(position + 1, field.lastOffset);
+          const inserted = missingSide || '()';
+          field.insert(inserted, {format:'latex', selectionMode:'after'});
+          field.position = missingSide
+            ? Math.min(position + 1, field.lastOffset)
+            : emptyPlaceholder
+              ? Math.max(0, field.position - 1)
+              : Math.min(position + 1, field.lastOffset);
           field._mathfield?.stopCoalescingUndo?.();
         } else {
           field.insert(insertion, {format:'latex', selectionMode:'placeholder'});
