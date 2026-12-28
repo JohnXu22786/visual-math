@@ -135,6 +135,37 @@ void setScreen(WidgetTester tester, Size size) {
 }
 
 void main() {
+  testWidgets('Selection actions stay reachable deep in Files', (tester) async {
+    setScreen(tester, const Size(390, 640));
+    final storage = MemoryDrawings();
+    for (var i = 0; i < 40; i++) {
+      final name = 'Drawing ${i + 10}';
+      storage.items[name] = document(name);
+    }
+    await tester.pumpWidget(
+      MaterialApp(home: FilesPage(documentStorage: storage, isEnglish: true)),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('Drawing 12'), const Offset(0, -1200));
+    await tester.pumpAndSettle();
+    final drawings = find
+        .textContaining(RegExp(r'^Drawing [0-9]+$'))
+        .hitTestable();
+    await tester.longPress(drawings.at(2));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    await tester.drag(drawings.last, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(find.text('40 selected').hitTestable(), findsOneWidget);
+    expect(find.text('Delete selected').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel selection'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('File actions').hitTestable(), findsWidgets);
+    expect(find.text('Drawing 10').hitTestable(), findsNothing);
+  });
+
   testWidgets(
     'Files restores creation after the last selected drawing disappears',
     (tester) async {

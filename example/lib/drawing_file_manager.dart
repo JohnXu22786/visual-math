@@ -493,6 +493,7 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
   void _cancelSelection() => setState(_clearSelection);
 
   void _startSelecting(String name) => setState(() {
+    _searchFocus.unfocus();
     _selecting = true;
     _selectedNames.add(name);
   });
@@ -514,28 +515,20 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
         final visible =
             (snapshot.data ?? const <String>[]).where(_matchesSearch).toList()
               ..sort((a, b) => _descending ? b.compareTo(a) : a.compareTo(b));
+        final controls = _controls(ready ? visible : const []);
         return CustomScrollView(
           primary: false,
           slivers: [
-            SliverToBoxAdapter(child: _controls(ready ? visible : const [])),
             if (_selecting)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Center(
-                    child: FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        foregroundColor: theme.colorScheme.error,
-                      ),
-                      onPressed: _selectedNames.isEmpty || _busy || !ready
-                          ? null
-                          : () => _delete(_selectedNames.toList()),
-                      icon: const Icon(Icons.delete_outline),
-                      label: Text(_text('删除所选', 'Delete selected')),
-                    ),
-                  ),
+              PinnedHeaderSliver(
+                child: Material(
+                  color: theme.colorScheme.surface,
+                  child: controls,
                 ),
-              ),
+              )
+            else
+              SliverToBoxAdapter(child: controls),
+            SliverToBoxAdapter(child: _searchBar()),
             _fileList(snapshot, visible),
           ],
         );
@@ -681,26 +674,43 @@ class _DrawingFileManagerState extends State<_DrawingFileManager> {
           ],
         ),
       ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        child: SearchBar(
-          controller: _search,
-          focusNode: _searchFocus,
-          trailing: [
-            if (_query.isNotEmpty)
-              IconButton(
-                tooltip: _text('清除搜索', 'Clear search'),
-                onPressed: _clearSearch,
-                icon: const Icon(Icons.clear),
+      if (_selecting)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Center(
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
               ),
-          ],
-          leading: const Icon(Icons.search),
-          hintText: _text('搜索绘图', 'Search drawings'),
-          elevation: const WidgetStatePropertyAll(0),
-          onChanged: (_) => setState(_clearSelection),
+              onPressed: _selectedNames.isEmpty || _busy || visible.isEmpty
+                  ? null
+                  : () => _delete(_selectedNames.toList()),
+              icon: const Icon(Icons.delete_outline),
+              label: Text(_text('删除所选', 'Delete selected')),
+            ),
+          ),
         ),
-      ),
     ],
+  );
+
+  Widget _searchBar() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+    child: SearchBar(
+      controller: _search,
+      focusNode: _searchFocus,
+      trailing: [
+        if (_query.isNotEmpty)
+          IconButton(
+            tooltip: _text('清除搜索', 'Clear search'),
+            onPressed: _clearSearch,
+            icon: const Icon(Icons.clear),
+          ),
+      ],
+      leading: const Icon(Icons.search),
+      hintText: _text('搜索绘图', 'Search drawings'),
+      elevation: const WidgetStatePropertyAll(0),
+      onChanged: (_) => setState(_clearSelection),
+    ),
   );
 
   Widget _fileList(AsyncSnapshot<List<String>> snapshot, List<String> visible) {
