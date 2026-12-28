@@ -1151,6 +1151,31 @@ test('delimiter replacement undo restores the one-sided edit without adding norm
   } finally { dom.window.close(); }
 });
 
+test('physical delimiter reinsertion checkpoints a deleted side exactly once', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('(x+1)', 0);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    const originalSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const delimiterSnapshots = [];
+    field._mathfield.snapshot = reason => {
+      if (reason === 'delimiter') delimiterSnapshots.push(reason);
+      return originalSnapshot(reason);
+    };
+    const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    const keydown = new w.KeyboardEvent('keydown', {key:')', bubbles:true, composed:true});
+    sink.dispatchEvent(keydown);
+    assert.equal(keydown.defaultPrevented, false);
+    assert.equal(delimiterSnapshots.length, 1);
+    field.executeCommand(['typedText', ')']);
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+  } finally { dom.window.close(); }
+});
+
 test('typing while a new row loads precedes subsequent MathLive input', async () => {
   const {dom, field, bridge} = await editor();
   try {

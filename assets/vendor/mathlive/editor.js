@@ -223,6 +223,19 @@
     return (removed === '(' || removed === ')') && before.slice(index + 1) === after.slice(index)
       ? removed : null;
   }
+  function savePendingDelimiterHistory(value) {
+    const pending = pendingDelimiterHistory;
+    pendingDelimiterHistory = null;
+    if (
+      pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
+      pending.position === field.position && field.selectionIsCollapsed && value === pending.value &&
+      typeof field._mathfield?.snapshot === 'function'
+    ) {
+      field._mathfield.snapshot('delimiter');
+      return true;
+    }
+    return false;
+  }
   function snapshot() {
     // MathLive's input event is deferred. Read the model synchronously so a
     // Plot/toggle immediately after an insertion still sees that insertion.
@@ -542,13 +555,7 @@
       if (kind !== 'type') focusFromHost();
       if (kind === 'insert') {
         const insertion = independentRoundDelimiters(value);
-        const pending = pendingDelimiterHistory;
-        if (
-          pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
-          pending.position === field.position && field.selectionIsCollapsed && insertion === pending.value &&
-          typeof field._mathfield?.snapshot === 'function'
-        ) field._mathfield.snapshot('delimiter');
-        pendingDelimiterHistory = null;
+        savePendingDelimiterHistory(insertion);
         const emptyPlaceholder = !field.selectionIsCollapsed &&
           field.getValue(field.selection, 'latex') === '\\placeholder{}';
         if (insertion === '(#0)' && (field.selectionIsCollapsed || emptyPlaceholder)) {
@@ -568,6 +575,12 @@
       return snapshot();
     }
   };
+  field.addEventListener('keydown', event => {
+    if (
+      (event.key === '(' || event.key === ')') && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !event.isComposing && !field.readOnly && !field.inert
+    ) savePendingDelimiterHistory(event.key);
+  }, true);
   field.addEventListener('beforeinput', event => {
     if (field.inert && !importing) event.preventDefault();
   });
