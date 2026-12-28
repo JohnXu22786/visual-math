@@ -21,6 +21,7 @@
   const pendingInputs = new Map();
   let inputVersion = 0;
   let formattingDeadline = 0;
+  let pendingDelimiterHistory = null;
   // Literal names and roman identifier namespaces are not ordinary math runs.
   function mapMath(source, transform, literal = text => text,
     groups = /\\(?:text[a-zA-Z]*|operatorname|mathrm|begin|end)\*?\s*\{/g) {
@@ -202,6 +203,8 @@
   function observeChanges() {
     const current = field.getValue('latex');
     if (!importing && current !== canonical) {
+      const removed = singleDeletedRoundDelimiter(canonical, current);
+      pendingDelimiterHistory = removed ? {value:removed, latex:current, position:field.position, revision} : null;
       canonical = current;
       edited = true;
       sequence++;
@@ -211,6 +214,14 @@
       selection = caret;
       sequence++;
     }
+  }
+  function singleDeletedRoundDelimiter(before, after) {
+    if (before.length !== after.length + 1) return null;
+    let index = 0;
+    while (index < after.length && before[index] === after[index]) index++;
+    const removed = before[index];
+    return (removed === '(' || removed === ')') && before.slice(index + 1) === after.slice(index)
+      ? removed : null;
   }
   function snapshot() {
     // MathLive's input event is deferred. Read the model synchronously so a
@@ -431,6 +442,7 @@
     },
     setSource(source, version, onlyIfNewer = false) {
       if (onlyIfNewer && revision >= version) return snapshot();
+      pendingDelimiterHistory = null;
       importing = true;
       const unchanged = source === snapshot().latex;
       const revisionChanged = revision !== version;
@@ -487,6 +499,7 @@
       ) {
         return snapshot();
       }
+      pendingDelimiterHistory = null;
       focusFromHost();
       field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
       return snapshot();
@@ -525,9 +538,19 @@
     },
     command(kind, value) {
       if (field.readOnly) return snapshot();
+      if (kind !== 'insert') pendingDelimiterHistory = null;
       if (kind !== 'type') focusFromHost();
-      if (kind === 'insert') field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
-      else if (kind === 'type') field.executeCommand(['typedText', value]);
+      if (kind === 'insert') {
+        const insertion = independentRoundDelimiters(value);
+        const pending = pendingDelimiterHistory;
+        if (
+          pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
+          pending.position === field.position && field.selectionIsCollapsed && insertion === pending.value &&
+          typeof field._mathfield?.snapshot === 'function'
+        ) field._mathfield.snapshot('delimiter');
+        pendingDelimiterHistory = null;
+        field.insert(insertion, {format:'latex', selectionMode:'placeholder'});
+      } else if (kind === 'type') field.executeCommand(['typedText', value]);
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
       else field.executeCommand(value);

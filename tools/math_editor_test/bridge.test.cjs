@@ -1034,8 +1034,8 @@ test('round delimiters from imports and templates remain independently editable'
     bridge.command('insert', '(');
     assert.equal(bridge.snapshot().latex, '(x+1)');
 
-    bridge.setSource('\\left[0,1)+\\left|x\\right|', 3);
-    assert.equal(field.getValue('latex'), '\\left[0,1)+\\left|x\\right|');
+    bridge.setSource('\\left[0,1\\right)+\\left|x\\right|', 3);
+    assert.equal(field.getValue('latex'), '\\left[0,1\\right)+\\left|x\\right|');
     bridge.setSource('\\left(x+1\\right.', 31);
     assert.equal(field.getValue('latex'), '(x+1');
     bridge.setSource('\\left.x+1\\right)', 32);
@@ -1055,6 +1055,49 @@ test('round delimiters from imports and templates remain independently editable'
     field.position = field.lastOffset;
     bridge.command('insert', ')');
     assert.equal(bridge.snapshot().latex, '(x+1)');
+  } finally { dom.window.close(); }
+});
+
+test('delimiter replacement undo restores the one-sided edit without adding normal insert history', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('(x+1)', 0);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    bridge.command('insert', ')');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('(x+1)', 0);
+    field.position = 0;
+    bridge.command('command', 'deleteForward');
+    assert.equal(bridge.snapshot().latex, 'x+1)');
+    bridge.command('insert', '(');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, 'x+1)');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('x', 0);
+    const originalSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const snapshotReasons = [];
+    field._mathfield.snapshot = reason => {
+      snapshotReasons.push(reason);
+      return originalSnapshot(reason);
+    };
+    originalSnapshot('baseline');
+    bridge.command('insert', '+1');
+    assert.equal(bridge.snapshot().latex, 'x+1');
+    assert.equal(snapshotReasons.includes('delimiter'), false);
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, 'x');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, 'x+1');
   } finally { dom.window.close(); }
 });
 
