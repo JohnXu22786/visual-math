@@ -549,7 +549,18 @@
           typeof field._mathfield?.snapshot === 'function'
         ) field._mathfield.snapshot('delimiter');
         pendingDelimiterHistory = null;
-        field.insert(insertion, {format:'latex', selectionMode:'placeholder'});
+        const emptyPlaceholder = !field.selectionIsCollapsed &&
+          field.getValue(field.selection, 'latex') === '\\placeholder{}';
+        if (insertion === '(#0)' && (field.selectionIsCollapsed || emptyPlaceholder)) {
+          const position = field.position;
+          field.insert('()', {format:'latex', selectionMode:'after'});
+          field.position = emptyPlaceholder
+            ? Math.max(0, field.position - 1)
+            : Math.min(position + 1, field.lastOffset);
+          field._mathfield?.stopCoalescingUndo?.();
+        } else {
+          field.insert(insertion, {format:'latex', selectionMode:'placeholder'});
+        }
       } else if (kind === 'type') field.executeCommand(['typedText', value]);
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);

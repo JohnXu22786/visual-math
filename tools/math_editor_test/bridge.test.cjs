@@ -1055,6 +1055,56 @@ test('round delimiters from imports and templates remain independently editable'
     field.position = field.lastOffset;
     bridge.command('insert', ')');
     assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('', 40);
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('command', 'undo');
+    assert.equal(field.getValue('latex'), '');
+    bridge.command('command', 'redo');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('insert', 'x');
+    assert.equal(field.getValue('latex'), '(x)');
+
+    bridge.setSource('', 40);
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), ')');
+
+    bridge.setSource('', 41);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(())');
+    assert.equal(field.position, 2);
+    bridge.command('navigate', 'left');
+    assert.equal(field.position, 1);
+    bridge.command('navigate', 'right');
+    assert.equal(field.position, 2);
+
+    bridge.setSource('x+1', 42);
+    field.selection = {ranges:[[0,field.lastOffset]],direction:'forward'};
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x+1)');
+
+    for (const [source, fence] of [
+      ['\\frac{#0}{#?}', '\\frac{)}'],
+      ['\\sqrt{#0}', '\\sqrt{)}'],
+      ['\\sin\\left(#0\\right)', '\\sin())'],
+      ['x^{#?}', 'x^{)}'],
+    ]) {
+      bridge.setSource('', 50);
+      bridge.command('insert', source);
+      assert.equal(field.getValue(field.selection, 'latex'), '\\placeholder{}');
+      bridge.command('insert', '\\left(#0\\right)');
+      assert.equal(field.selectionIsCollapsed, true);
+      assert.equal(field.getValue('latex').includes('\\placeholder{}'), source.startsWith('\\frac'), field.getValue('latex'));
+      bridge.command('command', 'deleteBackward');
+      assert.ok(field.getValue('latex').includes(fence), field.getValue('latex'));
+    }
   } finally { dom.window.close(); }
 });
 
