@@ -503,7 +503,17 @@
       return openPaused && latestPauseToken === token && !pauseRetired;
     },
     setOpenPaused,
-    activate() { if (!field.inert) focusFromHost(); return snapshot(); },
+    activate() {
+      if (!field.inert) {
+        focusFromHost();
+        // MathLive can defer DOM focus past the next physical keystroke.
+        // Finish the browser handoff before Flutter stops accepting keys.
+        if (webBridge && !webBridge.setHostFocus) {
+          field.shadowRoot?.querySelector('[part=keyboard-sink]')?.focus({preventScroll:true});
+        }
+      }
+      return snapshot();
+    },
     blur(forOpen = false) {
       if (forOpen) blurForOpen();
       else blurFromHost();
@@ -515,8 +525,9 @@
     },
     command(kind, value) {
       if (field.readOnly) return snapshot();
-      focusFromHost();
+      if (kind !== 'type') focusFromHost();
       if (kind === 'insert') field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
+      else if (kind === 'type') field.executeCommand(['typedText', value]);
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
       else field.executeCommand(value);
@@ -546,6 +557,8 @@
   function blurFromHost() {
     webBridge?.setHostFocus?.(false);
     field.blur();
+    // Chromium can keep routing keys to the old iframe body after field.blur().
+    if (webBridge && document.hasFocus()) window.frameElement?.blur();
     pendingFocusAction = field.hasFocus() ? 'blur' : null;
   }
   field.addEventListener('focus', () => {

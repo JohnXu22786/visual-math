@@ -1057,3 +1057,24 @@ test('round delimiters from imports and templates remain independently editable'
     assert.equal(bridge.snapshot().latex, '(x+1)');
   } finally { dom.window.close(); }
 });
+
+test('typing while a new row loads precedes subsequent MathLive input', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    const focusRequests = [];
+    bridge.connectWeb(() => {}, active => focusRequests.push(active));
+    bridge.setSource('', 0);
+    bridge.command('type', 'y=x+');
+    assert.deepEqual(focusRequests, []);
+    // MathLive may defer the sink focus until a later browser task.
+    bridge.connectWeb(() => {});
+    const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    let focused = false;
+    sink.focus = () => { focused = true; };
+    field.focus = () => {};
+    bridge.activate();
+    assert.equal(focused, true);
+    field.executeCommand(['typedText', '3']);
+    assert.equal(bridge.snapshot().latex, 'y=x+3');
+  } finally { dom.window.close(); }
+});

@@ -135,6 +135,37 @@ void setScreen(WidgetTester tester, Size size) {
 }
 
 void main() {
+  testWidgets('Selection actions stay reachable deep in Files', (tester) async {
+    setScreen(tester, const Size(390, 640));
+    final storage = MemoryDrawings();
+    for (var i = 0; i < 40; i++) {
+      final name = 'Drawing ${i + 10}';
+      storage.items[name] = document(name);
+    }
+    await tester.pumpWidget(
+      MaterialApp(home: FilesPage(documentStorage: storage, isEnglish: true)),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('Drawing 12'), const Offset(0, -1200));
+    await tester.pumpAndSettle();
+    final drawings = find
+        .textContaining(RegExp(r'^Drawing [0-9]+$'))
+        .hitTestable();
+    await tester.longPress(drawings.at(2));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    await tester.drag(drawings.last, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(find.text('40 selected').hitTestable(), findsOneWidget);
+    expect(find.text('Delete selected').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel selection'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('File actions').hitTestable(), findsWidgets);
+    expect(find.text('Drawing 10').hitTestable(), findsNothing);
+  });
+
   testWidgets(
     'Files restores creation after the last selected drawing disappears',
     (tester) async {
@@ -1346,6 +1377,78 @@ void main() {
     expect(storage.items, isEmpty);
     expect(find.text('No saved drawings yet'), findsOneWidget);
     expect(find.byTooltip('Cancel selection'), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('Files can reveal filtered-out copy and rename results', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    setScreen(tester, const Size(1100, 780));
+    final storage = MemoryDrawings()..items['Alpha'] = document('Alpha');
+    for (var i = 0; i < 30; i++) {
+      storage.items['$i Beta'] = document('$i Beta');
+    }
+    await tester.pumpWidget(await buildTestExampleApp(storage));
+    await pumpStartupToWorkspace(tester);
+
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Files'),
+      ),
+    );
+    await tester.enterText(find.byType(SearchBar), 'ALP');
+    await tester.pumpAndSettle();
+    for (final (action, name, message) in [
+      ('Copy', 'Beta', 'Copied as Beta'),
+      ('Rename', 'Gamma', 'Renamed to Gamma'),
+    ]) {
+      await tap(find.byTooltip('File actions'));
+      await tap(find.text(action));
+      await tester.enterText(find.byType(TextFormField), name);
+      await tap(find.text('OK'));
+      expect(find.text(message), findsOneWidget);
+      expect(find.text(name), findsNothing);
+      await tap(find.text('Show'));
+      expect(find.widgetWithText(Card, name), findsOneWidget);
+      expect(find.text('Alpha'), findsNothing);
+    }
+    await tester.enterText(find.byType(SearchBar), 'bet');
+    await tester.pumpAndSettle();
+    expect(find.text('0 Beta'), findsOneWidget);
+    await tap(find.byTooltip('File actions').first);
+    await tap(find.text('Copy'));
+    await tester.enterText(find.byType(TextFormField), 'Epsilon');
+    await tap(find.text('OK'));
+    expect(find.text('Copied as Epsilon'), findsOneWidget);
+    await tap(find.byTooltip('Clear search'));
+    expect(find.text('Copied as Epsilon'), findsNothing);
+
+    await tester.enterText(find.byType(SearchBar), 'bet');
+    await tester.pumpAndSettle();
+    await tap(find.byTooltip('File actions').first);
+    await tap(find.text('Copy'));
+    await tester.enterText(find.byType(TextFormField), 'Delta');
+    ScaffoldMessenger.of(tester.element(find.byType(SearchBar)))
+        .showSnackBar(const SnackBar(content: Text('Previous message')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Copied as Delta'), findsOneWidget);
+    await tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Settings'),
+      ),
+    );
+    expect(find.text('Copied as Delta'), findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 
   testWidgets('wide production Files sorts, copies, renames and deletes', (
