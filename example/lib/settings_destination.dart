@@ -1449,9 +1449,12 @@ class _SettingsDestinationState extends State<_SettingsDestination> {
     final preferenceSettled = _previewWrites;
     setState(() => _checkingForUpdates = true);
     try {
-      final release = _acceptPreviewUpdates
-          ? await fetchLatestRelease(includePrereleases: true)
-          : await (widget.releaseFetcher ?? fetchLatestRelease)();
+      final releaseFetcher = widget.releaseFetcher;
+      final release = releaseFetcher != null
+          ? await releaseFetcher()
+          : await fetchLatestRelease(
+              includePrereleases: _acceptPreviewUpdates,
+            );
       if (!isCurrent()) return;
       await preferenceSettled;
       if (!isCurrent()) return;

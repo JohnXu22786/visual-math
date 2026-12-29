@@ -16,8 +16,6 @@ const visualMathVersion = String.fromEnvironment(
   defaultValue: '0.0.0',
 );
 
-const _latestReleaseUri =
-    'https://api.github.com/repos/JohnXu22786/visual-math/releases/latest';
 const _releasesUri =
     'https://api.github.com/repos/JohnXu22786/visual-math/releases?per_page=100';
 
@@ -128,7 +126,7 @@ Future<GithubReleaseInfo> fetchLatestRelease({
   try {
     final response = await requestClient
         .get(
-          Uri.parse(includePrereleases ? _releasesUri : _latestReleaseUri),
+          Uri.parse(_releasesUri),
           headers: const {'Accept': 'application/vnd.github+json'},
         )
         .timeout(const Duration(seconds: 12));
@@ -137,7 +135,6 @@ Future<GithubReleaseInfo> fetchLatestRelease({
     }
     try {
       final decoded = jsonDecode(response.body);
-      if (!includePrereleases) return GithubReleaseInfo.parse(decoded);
       if (decoded is! List) {
         throw const FormatException('GitHub release list must be an array.');
       }
@@ -146,6 +143,8 @@ Future<GithubReleaseInfo> fetchLatestRelease({
         if (item is! Map) continue;
         if (item['draft'] == true) continue;
         try {
+          final isPrerelease = item['prerelease'] == true;
+          if (isPrerelease && !includePrereleases) continue;
           final release = GithubReleaseInfo.parse(
             Map<String, dynamic>.from(item),
           );
@@ -158,7 +157,11 @@ Future<GithubReleaseInfo> fetchLatestRelease({
         }
       }
       if (latest != null) return latest;
-      throw const FormatException('GitHub has no published releases.');
+      throw FormatException(
+        includePrereleases
+            ? 'GitHub has no published releases.'
+            : 'GitHub has no published stable releases.',
+      );
     } on FormatException {
       rethrow;
     } catch (_) {
