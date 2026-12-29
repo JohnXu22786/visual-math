@@ -123,7 +123,12 @@ class MathCanvas extends StatefulWidget {
 class _FormulaCurve {
   final FormulaEntry formula;
   final List<List<Map<String, double>>> polylines;
-  const _FormulaCurve({required this.formula, this.polylines = const []});
+  final (double, double, double, double, double, double, double) samplingBounds;
+  const _FormulaCurve({
+    required this.formula,
+    required this.polylines,
+    required this.samplingBounds,
+  });
 }
 
 class _GraphPoint {
@@ -141,6 +146,7 @@ class MathCanvasState extends State<MathCanvas> {
   bool _initialSetupCompleted = false;
   String? _initialExpression;
   int _formulaStateVersion = 0;
+  int _curveSamplingCountForTesting = 0;
   String _label(String source) => widget.labelResolver?.call(source) ?? source;
   // Viewport state (math coordinates)
   double _xMin = -10;
@@ -375,9 +381,7 @@ class MathCanvasState extends State<MathCanvas> {
           _formulaEntries
             ..clear()
             ..add(formula);
-          _formulaCurves.add(
-            _FormulaCurve(formula: formula, polylines: _sampleCurve(formula)),
-          );
+          _formulaCurves.add(_sampledFormulaCurve(formula));
           _boundController?.markExpressionRendered(
             initialExpression,
             canSkipEqualWrite: true,
@@ -1298,14 +1302,24 @@ class MathCanvasState extends State<MathCanvas> {
       _formulaEntries
         ..clear()
         ..addAll(formulas);
+      final previousCurves = {
+        for (final curve in _formulaCurves)
+          _formulaSettingsKey(curve.formula): curve,
+      };
       _formulaCurves
         ..clear()
         ..addAll(
-          formulas
-              .where((formula) => formula.visible)
-              .map(
-                (f) => _FormulaCurve(formula: f, polylines: _sampleCurve(f)),
-              ),
+          formulas.where((formula) => formula.visible).map((formula) {
+            final previous = previousCurves[_formulaSettingsKey(formula)];
+            if (previous != null && _canReuseSample(previous, formula)) {
+              return _FormulaCurve(
+                formula: formula,
+                polylines: previous.polylines,
+                samplingBounds: previous.samplingBounds,
+              );
+            }
+            return _sampledFormulaCurve(formula);
+          }),
         );
       _characteristicPoints = _findCharacteristicPoints();
     });
@@ -1479,10 +1493,7 @@ class MathCanvasState extends State<MathCanvas> {
       _xMax = 10;
       _yMax = 10;
       for (int i = 0; i < _formulaCurves.length; i++) {
-        _formulaCurves[i] = _FormulaCurve(
-          formula: _formulaCurves[i].formula,
-          polylines: _sampleCurve(_formulaCurves[i].formula),
-        );
+        _formulaCurves[i] = _sampledFormulaCurve(_formulaCurves[i].formula);
       }
       _characteristicPoints = _findCharacteristicPoints();
     });
@@ -1539,10 +1550,8 @@ class MathCanvasState extends State<MathCanvas> {
     // Keep fitting to this finite domain, since expressions can be unbounded.
     final fittedCurves = _formulaCurves
         .map(
-          (curve) => _FormulaCurve(
-            formula: curve.formula,
-            polylines: _sampleCurve(curve.formula, includePanMargin: false),
-          ),
+          (curve) =>
+              _sampledFormulaCurve(curve.formula, includePanMargin: false),
         )
         .toList();
     final points = fittedCurves
@@ -1831,10 +1840,7 @@ class MathCanvasState extends State<MathCanvas> {
       _xMax = xMax;
       _yMax = yMax;
       for (int i = 0; i < _formulaCurves.length; i++) {
-        _formulaCurves[i] = _FormulaCurve(
-          formula: _formulaCurves[i].formula,
-          polylines: _sampleCurve(_formulaCurves[i].formula),
-        );
+        _formulaCurves[i] = _sampledFormulaCurve(_formulaCurves[i].formula);
       }
       _characteristicPoints = _findCharacteristicPoints();
     });
@@ -2152,6 +2158,74 @@ class MathCanvasState extends State<MathCanvas> {
       parsed = parsed.withParameters(parameterValues);
     }
     return parsed;
+  }
+
+  (double, double, double, double, double, double, double)
+  get _currentSamplingBounds => (
+    _xMin,
+    _xMax,
+    _yMin,
+    _yMax,
+    _canvasWidth,
+    _canvasHeight,
+    _renderMarginScale,
+  );
+
+  _FormulaCurve _sampledFormulaCurve(
+    FormulaEntry formula, {
+    bool includePanMargin = true,
+  }) {
+    _curveSamplingCountForTesting++;
+    return _FormulaCurve(
+      formula: formula,
+      polylines: _sampleCurve(formula, includePanMargin: includePanMargin),
+      samplingBounds: (
+        _xMin,
+        _xMax,
+        _yMin,
+        _yMax,
+        _canvasWidth,
+        _canvasHeight,
+        includePanMargin ? _renderMarginScale : 0,
+      ),
+    );
+  }
+
+  bool _canReuseSample(_FormulaCurve previous, FormulaEntry formula) {
+    final old = previous.formula;
+    if (previous.samplingBounds != _currentSamplingBounds ||
+        !old.visible ||
+        !formula.visible ||
+        old.identity != formula.identity ||
+        old.rawExpression != formula.rawExpression ||
+        old.parsed?.type != formula.parsed?.type ||
+        old.isValid != formula.isValid ||
+        old.hasInvalidDomain ||
+        formula.hasInvalidDomain ||
+        old.domainMin != formula.domainMin ||
+        old.domainMax != formula.domainMax ||
+        old.domainMinExpression != formula.domainMinExpression ||
+        old.domainMaxExpression != formula.domainMaxExpression ||
+        old.domainStartExpression != formula.domainStartExpression ||
+        old.domainEndExpression != formula.domainEndExpression ||
+        old.includeDomainMin != formula.includeDomainMin ||
+        old.includeDomainMax != formula.includeDomainMax ||
+        old.includeDomainStart != formula.includeDomainStart ||
+        old.includeDomainEnd != formula.includeDomainEnd) {
+      return false;
+    }
+    final oldParameters = _currentParameterValues(old);
+    final newParameters = _currentParameterValues(formula);
+    final oldRelevantNames = old.parsed!.parameters.toSet();
+    final newRelevantNames = formula.parsed!.parameters.toSet();
+    if (oldRelevantNames.length != newRelevantNames.length ||
+        !oldRelevantNames.containsAll(newRelevantNames)) {
+      return false;
+    }
+    for (final name in oldRelevantNames) {
+      if (oldParameters[name] != newParameters[name]) return false;
+    }
+    return true;
   }
 
   /// Sample a formula at the current viewport, optionally extending it by
@@ -2497,10 +2571,7 @@ class MathCanvasState extends State<MathCanvas> {
   /// Resample all formulas at the current viewport (updates _formulaCurves).
   void _resampleAll() {
     for (int i = 0; i < _formulaCurves.length; i++) {
-      _formulaCurves[i] = _FormulaCurve(
-        formula: _formulaCurves[i].formula,
-        polylines: _sampleCurve(_formulaCurves[i].formula),
-      );
+      _formulaCurves[i] = _sampledFormulaCurve(_formulaCurves[i].formula);
     }
     _characteristicPoints = _findCharacteristicPoints();
   }
@@ -2595,6 +2666,8 @@ class MathCanvasState extends State<MathCanvas> {
   List<String> get formulaIdentitiesForTesting => [
     for (final curve in _formulaCurves) _formulaSettingsKey(curve.formula),
   ];
+
+  int get curveSamplingCountForTesting => _curveSamplingCountForTesting;
 
   bool _valuesMatchForIntersection(
     double firstY,

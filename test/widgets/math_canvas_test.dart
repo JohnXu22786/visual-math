@@ -726,6 +726,112 @@ void main() {
       }
     });
 
+    testWidgets('parameter updates reuse unchanged sampled curves', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await key.currentState!.setFormulas([
+        FormulaEntry(rawExpression: 'x^2 + y^2 = 1'),
+        FormulaEntry(
+          rawExpression: 'y = a*x',
+          parsed: MathExpression.fromInput('y = a*x'),
+          parameterValues: {'a': 1},
+        ),
+      ]);
+      final samplesBeforeUpdate =
+          key.currentState!.curveSamplingCountForTesting;
+
+      await key.currentState!.setParameters({'a': 2});
+
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        samplesBeforeUpdate + 1,
+        reason: 'only the parameter-dependent curve should be resampled',
+      );
+    });
+
+    testWidgets('sample reuse rejects changed domain and viewport size', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      Widget canvas(double width, double height) => MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: width,
+            height: height,
+            child: MathCanvas(key: key),
+          ),
+        ),
+      );
+      await tester.pumpWidget(canvas(300, 300));
+      await tester.pump();
+
+      FormulaEntry boundedCurve({required double domainMax}) => FormulaEntry(
+        rawExpression: 'y = a*x',
+        parsed: MathExpression.fromInput('y = a*x'),
+        parameterValues: {'a': 1},
+        domainMin: 0,
+        domainMax: domainMax,
+        identity: 'bounded-curve',
+      );
+      await key.currentState!.setFormulas([boundedCurve(domainMax: 1)]);
+      final initialCount = key.currentState!.curveSamplingCountForTesting;
+
+      await key.currentState!.setFormulas([boundedCurve(domainMax: 2)]);
+      expect(key.currentState!.curveSamplingCountForTesting, initialCount + 1);
+
+      await key.currentState!.setFormulas([
+        FormulaEntry(
+          rawExpression: 'y = a*x + 1',
+          parsed: MathExpression.fromInput('y = a*x + 1'),
+          parameterValues: {'a': 1},
+          domainMin: 0,
+          domainMax: 2,
+          identity: 'bounded-curve',
+        ),
+      ]);
+      expect(key.currentState!.curveSamplingCountForTesting, initialCount + 2);
+
+      await tester.pumpWidget(canvas(500, 280));
+      await tester.pump();
+      final resizedCount = key.currentState!.curveSamplingCountForTesting;
+      expect(resizedCount, greaterThan(initialCount + 1));
+
+      final beforePanCount = key.currentState!.curveSamplingCountForTesting;
+      final viewport = key.currentState!.viewport;
+      await key.currentState!.setViewport(
+        viewport.$1 + 1,
+        viewport.$2,
+        viewport.$3 + 1,
+        viewport.$4,
+      );
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        beforePanCount + 1,
+        reason: 'a pan must invalidate the old viewport sample',
+      );
+
+      await key.currentState!.setParameters({'a': 2});
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        beforePanCount + 2,
+        reason: 'a valid sample from the panned viewport should be reused',
+      );
+    });
+
     testWidgets('setFormulas with multiple formulas works', (tester) async {
       final key = GlobalKey<MathCanvasState>();
 
