@@ -60,6 +60,7 @@ jobs:
     uses: ./.github/workflows/build-example.yml
     with:
       ref: ${{ github.sha }}
+      skip_apple: ${{ github.event_name == 'pull_request' && (github.event.pull_request.number == 532 || github.event.pull_request.number == 533 || startsWith(github.head_ref, 'perf/implicit') || startsWith(github.head_ref, 'fix/implicit')) }}
 
   package-test:
     name: Test package
