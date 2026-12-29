@@ -763,6 +763,145 @@ void main() {
       );
     });
 
+    testWidgets('implicit drag preview is resampled fully when settled', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      Future<void> update(double radius, {bool preview = false}) =>
+          key.currentState!.setFormulas([
+            FormulaEntry(
+              rawExpression: 'x^2 + y^2 = a^2 + 1',
+              parsed: MathExpression.fromInput('x^2 + y^2 = a^2 + 1'),
+              parameterValues: {'a': radius},
+              identity: 'moving-circle',
+            ),
+            const FormulaEntry(
+              rawExpression: 'x^2 + y^2 = 1',
+              identity: 'static-circle',
+            ),
+          ], isParameterDragPreview: preview);
+
+      await update(1);
+      final fullPoints = key.currentState!.curvePoints;
+      final fullSampleCount = key.currentState!.curveSamplingCountForTesting;
+      expect(fullPoints, isNotEmpty);
+
+      await update(2, preview: true);
+      final previewPoints = key.currentState!.curvePoints;
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        fullSampleCount + 1,
+        reason: 'the static implicit curve should keep its existing sample',
+      );
+      expect(previewPoints, isNotEmpty);
+
+      await update(2);
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        fullSampleCount + 2,
+        reason: 'the preview sample cannot stand in for the final contour',
+      );
+      await update(2);
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        fullSampleCount + 2,
+      );
+    });
+
+    testWidgets(
+      'implicit preview retains small contours and removes no roots',
+      (tester) async {
+        final key = GlobalKey<MathCanvasState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 300,
+                child: MathCanvas(key: key),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: '(x-k)^2+(y-0.2)^2=0.0225',
+            parsed: MathExpression.fromInput('(x-k)^2+(y-0.2)^2=0.0225'),
+            parameterValues: {'k': -1},
+            identity: 'small-moving-circle',
+          ),
+        ], isParameterDragPreview: true);
+        expect(key.currentState!.curvePoints, isNotEmpty);
+
+        await key.currentState!.setFormulas([
+          FormulaEntry(
+            rawExpression: 'x^2+y^2=k',
+            parsed: MathExpression.fromInput('x^2+y^2=k'),
+            parameterValues: {'k': -1},
+            identity: 'circle-with-no-real-root',
+          ),
+        ], isParameterDragPreview: true);
+        expect(key.currentState!.curvePoints, isEmpty);
+      },
+    );
+
+    testWidgets('implicit preview keeps settled density in a narrow domain', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      Future<void> sample(double radius, {bool preview = false}) =>
+          key.currentState!.setFormulas([
+            FormulaEntry(
+              rawExpression: 'x^2+y^2=a^2',
+              parsed: MathExpression.fromInput('x^2+y^2=a^2'),
+              parameterValues: {'a': radius},
+              domainMin: -0.1,
+              domainMax: 0.1,
+              identity: 'narrow-domain-circle',
+            ),
+          ], isParameterDragPreview: preview);
+
+      await sample(1);
+      final initialCount = key.currentState!.curveSamplingCountForTesting;
+      await sample(2, preview: true);
+      final previewPoints = key.currentState!.curvePoints;
+      expect(key.currentState!.curveSamplingCountForTesting, initialCount + 1);
+      expect(previewPoints, isNotEmpty);
+
+      await sample(2);
+      final settledPoints = key.currentState!.curvePoints;
+      expect(key.currentState!.curveSamplingCountForTesting, initialCount + 2);
+      expect(previewPoints.length, settledPoints.length);
+    });
+
     testWidgets('sample reuse rejects changed domain and viewport size', (
       tester,
     ) async {

@@ -126,6 +126,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   bool _modeTouched = false;
   static const _modePreference = 'math_drawing_mathematical_input';
   final Map<String, MathParameter> _parameters = {};
+  String? _draggingParameter;
   Set<String> _activeParameterNames = {};
   List<FormulaEntry> _plottedFormulas = [];
   String? _analysisFormulaIdentity;
@@ -1011,6 +1012,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setFormulas(List<FormulaEntry> formulas) {
+    _draggingParameter = null;
     setState(() {
       final removingExistingRows =
           formulas.isNotEmpty &&
@@ -1058,6 +1060,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _setParameters(Map<String, MathParameter> parameters) {
+    _draggingParameter = null;
     final wasInvalid = _hasInvalidDomainOrder();
     setState(() {
       _drawingRevision++;
@@ -2816,7 +2819,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   /// Keep slider redraws tied to the last plotted formulas, not editor drafts.
-  void _refreshParameterCurves() {
+  void _refreshParameterCurves({bool isParameterDragPreview = false}) {
     final entries = [
       for (final entry in _plottedFormulas)
         entry.copyWith(
@@ -2847,7 +2850,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     if (mounted) {
       setState(() => _plottedFormulas = entries);
     }
-    _canvasKey.currentState?.setFormulas(entries);
+    _canvasKey.currentState?.setFormulas(
+      entries,
+      isParameterDragPreview: isParameterDragPreview,
+    );
   }
 
   /// Remove a row's committed plots even when another draft cannot be plotted.
@@ -2891,18 +2897,41 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _parameters.putIfAbsent(name, MathParameter.new);
       }
     });
+    if (_draggingParameter != null &&
+        !_activeParameterNames.contains(_draggingParameter)) {
+      _draggingParameter = null;
+    }
   }
 
-  void _updateParameter(String name, MathParameter parameter) {
+  void _updateParameter(
+    String name,
+    MathParameter parameter, {
+    bool fromSliderDrag = false,
+  }) {
     if (!mounted || !_activeParameterNames.contains(name)) return;
     setState(() {
       _parameters[name] = parameter;
       _drawingRevision++;
     });
-    _refreshParameterCurves();
+    _refreshParameterCurves(
+      isParameterDragPreview: fromSliderDrag && _draggingParameter == name,
+    );
     _refreshParameterPlots3D();
     _syncController();
     widget.controller?.onParameterChanged?.call(name, parameter);
+  }
+
+  void _updateParameterFromSlider(String name, MathParameter parameter) =>
+      _updateParameter(name, parameter, fromSliderDrag: true);
+
+  void _startParameterDrag(String name) {
+    _draggingParameter = name;
+  }
+
+  void _endParameterDrag(String name) {
+    if (_draggingParameter != name) return;
+    _draggingParameter = null;
+    _refreshParameterCurves();
   }
 
   double? _parseDomainBound(
@@ -4229,6 +4258,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           name: _parameters[name]!,
                       },
                       onChanged: _updateParameter,
+                      onDragChanged: _updateParameterFromSlider,
+                      onChangeStart: _startParameterDrag,
+                      onChangeEnd: _endParameterDrag,
                       labelResolver: widget.options.presentation.labels.resolve,
                       dialogBuilder: widget.options.presentation.buildDialog,
                       errorBuilder: widget.options.presentation.errorBuilder,
@@ -4255,6 +4287,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 for (final name in parameterNames) name: _parameters[name]!,
               },
               onChanged: _updateParameter,
+              onDragChanged: _updateParameterFromSlider,
+              onChangeStart: _startParameterDrag,
+              onChangeEnd: _endParameterDrag,
               labelResolver: widget.options.presentation.labels.resolve,
               dialogBuilder: widget.options.presentation.buildDialog,
               errorBuilder: widget.options.presentation.errorBuilder,

@@ -1584,6 +1584,73 @@ void main() {
       },
     );
 
+    testWidgets('implicit slider drag previews then settles the contour', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestApp(initialExpression: 'x^2+y^2=a^2+1'),
+      );
+      await tester.pumpAndSettle();
+      await _plotWithKeyboard(tester, 0);
+      await tester.pumpAndSettle();
+
+      final graph = canvas(tester);
+      final initialCount = graph.curveSamplingCountForTesting;
+      final slider = find.byType(Slider).first;
+      await tester.ensureVisible(slider);
+      final gesture = await tester.startGesture(tester.getCenter(slider));
+      await gesture.moveBy(const Offset(32, 0));
+      await tester.pump();
+      final previewCount = graph.curveSamplingCountForTesting;
+      expect(previewCount, greaterThan(initialCount));
+
+      await gesture.up();
+      await tester.pump();
+      expect(graph.curveSamplingCountForTesting, previewCount + 1);
+
+      final secondGesture = await tester.startGesture(tester.getCenter(slider));
+      await secondGesture.moveBy(const Offset(-28, 0));
+      await tester.pump();
+      final cancelPreviewCount = graph.curveSamplingCountForTesting;
+      await secondGesture.cancel();
+      await tester.pump();
+      expect(graph.curveSamplingCountForTesting, cancelPreviewCount + 1);
+    });
+
+    testWidgets(
+      'replacing formulas during a slider drag does not settle stale state',
+      (tester) async {
+        final controller = MathDrawingController();
+        await tester.pumpWidget(
+          _buildTestApp(
+            initialExpression: '(x-k)^2+y^2=4',
+            controller: controller,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _plotWithKeyboard(tester, 0);
+        await tester.pumpAndSettle();
+
+        final slider = find.byType(Slider).first;
+        await tester.ensureVisible(slider);
+        final rect = tester.getRect(slider);
+        final gesture = await tester.startGesture(rect.center);
+        await gesture.moveBy(Offset(rect.width * 0.088, 0));
+        await tester.pump(const Duration(milliseconds: 20));
+
+        controller.setFormulas(const [
+          FormulaEntry(rawExpression: 'x^2+y^2=1'),
+        ]);
+        await controller.plot();
+        await tester.pumpAndSettle();
+        await gesture.cancel();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(Slider), findsNothing);
+      },
+    );
+
     testWidgets('implicit omitted products plot and follow the u slider', (
       tester,
     ) async {

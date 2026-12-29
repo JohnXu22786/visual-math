@@ -124,10 +124,12 @@ class _FormulaCurve {
   final FormulaEntry formula;
   final List<List<Map<String, double>>> polylines;
   final (double, double, double, double, double, double, double) samplingBounds;
+  final bool parameterDragPreview;
   const _FormulaCurve({
     required this.formula,
     required this.polylines,
     required this.samplingBounds,
+    this.parameterDragPreview = false,
   });
 }
 
@@ -1227,6 +1229,7 @@ class MathCanvasState extends State<MathCanvas> {
     List<FormulaEntry> newFormulas, {
     bool updateController = true,
     bool notifyCoordinateUpdate = true,
+    bool isParameterDragPreview = false,
   }) async {
     final validated = <FormulaEntry>[];
     for (var index = 0; index < newFormulas.length; index++) {
@@ -1311,14 +1314,24 @@ class MathCanvasState extends State<MathCanvas> {
         ..addAll(
           formulas.where((formula) => formula.visible).map((formula) {
             final previous = previousCurves[_formulaSettingsKey(formula)];
-            if (previous != null && _canReuseSample(previous, formula)) {
+            if (previous != null &&
+                (_canReuseSample(previous, formula) ||
+                    _canReuseSample(
+                      previous,
+                      formula,
+                      isParameterDragPreview: isParameterDragPreview,
+                    ))) {
               return _FormulaCurve(
                 formula: formula,
                 polylines: previous.polylines,
                 samplingBounds: previous.samplingBounds,
+                parameterDragPreview: previous.parameterDragPreview,
               );
             }
-            return _sampledFormulaCurve(formula);
+            return _sampledFormulaCurve(
+              formula,
+              isParameterDragPreview: isParameterDragPreview,
+            );
           }),
         );
       _characteristicPoints = _findCharacteristicPoints();
@@ -2174,11 +2187,20 @@ class MathCanvasState extends State<MathCanvas> {
   _FormulaCurve _sampledFormulaCurve(
     FormulaEntry formula, {
     bool includePanMargin = true,
+    bool isParameterDragPreview = false,
   }) {
+    final previewImplicit =
+        isParameterDragPreview &&
+        formula.parsed?.type == MathExpressionType.implicit;
     _curveSamplingCountForTesting++;
     return _FormulaCurve(
       formula: formula,
-      polylines: _sampleCurve(formula, includePanMargin: includePanMargin),
+      polylines: _sampleCurve(
+        formula,
+        includePanMargin: !previewImplicit && includePanMargin,
+        implicitPreviewMarginScale: previewImplicit ? 0.01 : null,
+        implicitGridCells: previewImplicit ? 68 : null,
+      ),
       samplingBounds: (
         _xMin,
         _xMax,
@@ -2188,12 +2210,21 @@ class MathCanvasState extends State<MathCanvas> {
         _canvasHeight,
         includePanMargin ? _renderMarginScale : 0,
       ),
+      parameterDragPreview: previewImplicit,
     );
   }
 
-  bool _canReuseSample(_FormulaCurve previous, FormulaEntry formula) {
+  bool _canReuseSample(
+    _FormulaCurve previous,
+    FormulaEntry formula, {
+    bool isParameterDragPreview = false,
+  }) {
     final old = previous.formula;
+    final previewImplicit =
+        isParameterDragPreview &&
+        formula.parsed?.type == MathExpressionType.implicit;
     if (previous.samplingBounds != _currentSamplingBounds ||
+        previous.parameterDragPreview != previewImplicit ||
         !old.visible ||
         !formula.visible ||
         old.identity != formula.identity ||
@@ -2236,11 +2267,15 @@ class MathCanvasState extends State<MathCanvas> {
   List<List<Map<String, double>>> _sampleCurve(
     FormulaEntry formula, {
     bool includePanMargin = true,
+    double? implicitPreviewMarginScale,
+    int? implicitGridCells,
   }) {
     if (!formula.isValid) return [];
     final parameterValues = _currentParameterValues(formula);
     final parsed = _expressionWithCurrentParameters(formula);
-    final marginScale = includePanMargin ? _renderMarginScale : 0.0;
+    final marginScale = includePanMargin
+        ? _renderMarginScale
+        : implicitPreviewMarginScale ?? 0.0;
     final marginX = (_xMax - _xMin) * marginScale;
     final domainStartExpression =
         formula.domainStartExpression?.trim().isNotEmpty == true
@@ -2289,13 +2324,34 @@ class MathCanvasState extends State<MathCanvas> {
       // Extend bounds and proportionally increase grid cells so that
       // contour detail remains consistent across the visible area.
       final scale = 1.0 + 2.0 * marginScale;
+      var gridX = implicitGridCells ?? (80 * scale).round().clamp(80, 200);
+      if (implicitGridCells != null) {
+        final fullSampleMin = dart_math.max(
+          _xMin - (_xMax - _xMin) * _renderMarginScale,
+          domainStart ?? double.negativeInfinity,
+        );
+        final fullSampleMax = dart_math.min(
+          _xMax + (_xMax - _xMin) * _renderMarginScale,
+          domainEnd ?? double.infinity,
+        );
+        final fullSampleWidth = fullSampleMax - fullSampleMin;
+        final previewSampleWidth = sampleMax - sampleMin;
+        if (fullSampleWidth.isFinite &&
+            fullSampleWidth > 0 &&
+            previewSampleWidth.isFinite) {
+          gridX = (200 * previewSampleWidth / fullSampleWidth).round().clamp(
+            implicitGridCells,
+            200,
+          );
+        }
+      }
       final contours = parsed.sampleContourSegments(
         xMin: sampleMin,
         xMax: sampleMax,
         yMin: effectiveYMin - marginY,
         yMax: effectiveYMax + marginY,
-        gridX: (80 * scale).round().clamp(80, 200),
-        gridY: (80 * scale).round().clamp(80, 200),
+        gridX: gridX,
+        gridY: implicitGridCells ?? (80 * scale).round().clamp(80, 200),
       );
       return [
         for (final segment in contours)

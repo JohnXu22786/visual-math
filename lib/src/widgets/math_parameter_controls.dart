@@ -9,6 +9,9 @@ import 'math_keyboard.dart';
 class MathParameterControls extends StatelessWidget {
   final Map<String, MathParameter> parameters;
   final void Function(String name, MathParameter parameter) onChanged;
+  final void Function(String name, MathParameter parameter)? onDragChanged;
+  final ValueChanged<String>? onChangeStart;
+  final ValueChanged<String>? onChangeEnd;
   final String Function(String sourceText)? labelResolver;
   final Widget Function(BuildContext context, Widget dialog)? dialogBuilder;
   final Widget Function(BuildContext context, String message)? errorBuilder;
@@ -17,6 +20,9 @@ class MathParameterControls extends StatelessWidget {
     super.key,
     required this.parameters,
     required this.onChanged,
+    this.onDragChanged,
+    this.onChangeStart,
+    this.onChangeEnd,
     this.labelResolver,
     this.dialogBuilder,
     this.errorBuilder,
@@ -78,6 +84,10 @@ class MathParameterControls extends StatelessWidget {
                   parameter: entry.value,
                   labelResolver: labelResolver,
                   onChanged: (parameter) => onChanged(entry.key, parameter),
+                  onDragChanged: (parameter) =>
+                      (onDragChanged ?? onChanged)(entry.key, parameter),
+                  onChangeStart: () => onChangeStart?.call(entry.key),
+                  onChangeEnd: () => onChangeEnd?.call(entry.key),
                 );
                 if (stacked) {
                   return Column(
@@ -111,6 +121,9 @@ class _ParameterSlider extends StatefulWidget {
   final String name;
   final MathParameter parameter;
   final ValueChanged<MathParameter> onChanged;
+  final ValueChanged<MathParameter>? onDragChanged;
+  final VoidCallback? onChangeStart;
+  final VoidCallback? onChangeEnd;
   final String Function(String sourceText)? labelResolver;
 
   const _ParameterSlider({
@@ -118,6 +131,9 @@ class _ParameterSlider extends StatefulWidget {
     required this.name,
     required this.parameter,
     required this.onChanged,
+    this.onDragChanged,
+    this.onChangeStart,
+    this.onChangeEnd,
     this.labelResolver,
   });
 
@@ -126,6 +142,7 @@ class _ParameterSlider extends StatefulWidget {
 }
 
 class _ParameterSliderState extends State<_ParameterSlider> {
+  bool _isDragging = false;
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleKeyEvent)
     ..addListener(_focusChanged);
 
@@ -140,6 +157,17 @@ class _ParameterSliderState extends State<_ParameterSlider> {
   void _changeValue(double value) {
     if (value != widget.parameter.value) {
       widget.onChanged(widget.parameter.withValue(value));
+    }
+  }
+
+  void _changeSliderValue(double value) {
+    final parameter = widget.parameter.snap(value);
+    if (parameter == widget.parameter.value) return;
+    final updated = widget.parameter.withValue(parameter);
+    if (_isDragging) {
+      (widget.onDragChanged ?? widget.onChanged)(updated);
+    } else {
+      widget.onChanged(updated);
     }
   }
 
@@ -199,7 +227,15 @@ class _ParameterSliderState extends State<_ParameterSlider> {
           min: parameter.min,
           max: parameter.max,
           label: parameter.formatValue(),
-          onChanged: (value) => _changeValue(parameter.snap(value)),
+          onChangeStart: (_) {
+            _isDragging = true;
+            widget.onChangeStart?.call();
+          },
+          onChangeEnd: (_) {
+            _isDragging = false;
+            widget.onChangeEnd?.call();
+          },
+          onChanged: _changeSliderValue,
         ),
       ),
     );
