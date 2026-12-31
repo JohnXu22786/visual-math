@@ -100,6 +100,20 @@ void main() {
       expect(explicit.parameters, {'yellow'});
     });
 
+    test('implicit evaluators keep their parameter bindings isolated', () {
+      final inputValues = {'a': 3.0, 'x': 100.0, 'y': 200.0};
+      final first = MathExpression.fromInput(
+        'a*x+y=0',
+        parameterValues: inputValues,
+      );
+      final second = first.withParameters({'a': 5});
+      inputValues['a'] = 9;
+
+      expect(first.implicitEvaluator!(2, 4), closeTo(10, 1e-10));
+      expect(second.implicitEvaluator!(2, 4), closeTo(14, 1e-10));
+      expect(first.implicitEvaluator!(1, 7), closeTo(10, 1e-10));
+    });
+
     test('evaluates expression with f(x)= prefix', () {
       final expr = MathExpression.fromInput('f(x) = x^2');
       expect(expr.isValid, isTrue);

@@ -1595,8 +1595,10 @@ class MathExpression {
       normalized,
       variables: variableNames,
     );
+    final args = <String, num>{
+      for (final entry in values.entries) entry.key: entry.value,
+    };
     return (double x, double y) {
-      final args = Map<String, num>.from(values);
       args['x'] = x;
       args['y'] = y;
       return evaluate(args);
