@@ -69,6 +69,33 @@ class WebAssetFilterTests(unittest.TestCase):
                 if path.is_file():
                     archive.write(path, path.relative_to(root).as_posix())
 
+    def test_invalid_utf8_bootstrap_preserves_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "web"
+            root.mkdir()
+            (root / "flutter_bootstrap.js").write_bytes(b"\xff\xfe")
+            asset = root / "canvaskit/skwasm.wasm"
+            asset.parent.mkdir()
+            asset.write_bytes(b"keep")
+            self.assertEqual(package_assets.filter_web_assets(root), [])
+            self.assertEqual(asset.read_bytes(), b"keep")
+
+    def test_symlinked_bootstrap_does_not_authorize_filtering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "web"
+            root.mkdir()
+            source = Path(temp) / "bootstrap.js"
+            source.write_text(
+                '_flutter.buildConfig = {"builds":[{"compileTarget":"dart2js","renderer":"canvaskit"}]};',
+                encoding="utf-8",
+            )
+            (root / "flutter_bootstrap.js").symlink_to(source)
+            asset = root / "canvaskit/skwasm.wasm"
+            asset.parent.mkdir()
+            asset.write_bytes(b"keep")
+            self.assertEqual(package_assets.filter_web_assets(root), [])
+            self.assertEqual(asset.read_bytes(), b"keep")
+
     def test_symlinked_target_fails_filter_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "web"

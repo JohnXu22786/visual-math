@@ -33,9 +33,13 @@ def _build_config_text(content: str) -> dict | None:
 
 def _build_config(root: Path) -> dict | None:
     bootstrap = root / "flutter_bootstrap.js"
-    if not bootstrap.is_file():
+    if not bootstrap.is_file() or bootstrap.is_symlink():
         return None
-    return _build_config_text(bootstrap.read_text(encoding="utf-8"))
+    try:
+        content = bootstrap.read_text(encoding="utf-8")
+    except UnicodeError:
+        return None
+    return _build_config_text(content)
 
 
 def is_canvas_kit_dart2js_build(root: Path) -> bool:
@@ -96,7 +100,7 @@ def verify_web_archive(archive_path: Path) -> int | None:
         bootstrap_name = "flutter_bootstrap.js"
         try:
             bootstrap = archive.read(bootstrap_name).decode("utf-8")
-        except KeyError:
+        except (KeyError, UnicodeError):
             return None
         config = _build_config_text(bootstrap)
         builds = config.get("builds") if config else None
