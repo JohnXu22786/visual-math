@@ -1628,6 +1628,13 @@ class MathExpression {
       } on FormatException {
         // Parsing below reports invalid input through the normal error path.
       }
+      // In a `y = ...` definition, a single-letter coefficient adjacent to x
+      // is conventional implicit multiplication (`y = kx`).
+      final coefficientTimesX = RegExp(r'^([a-zA-Z])\s*x$')
+          .firstMatch(rhs.trim());
+      if (coefficientTimesX != null) {
+        return '${coefficientTimesX[1]}*x';
+      }
       return rhs;
     }
     return expr;
@@ -1913,6 +1920,13 @@ class MathExpression {
     result = result.replaceAll(RegExp(r'\\cot\b'), 'cot');
     result = result.replaceAll(RegExp(r'\\sec\b'), 'sec');
     result = result.replaceAll(RegExp(r'\\csc\b'), 'csc');
+    // TeX control words end before digits, so `\sqrt2` means `\sqrt{2}`.
+    // Consume only that single digit here; following digits remain a product,
+    // matching TeX's single-token radicand rule (`\sqrt23` is `√2 * 3`).
+    result = result.replaceAllMapped(
+      RegExp(r'\\sqrt\s*([0-9])'),
+      (match) => 'sqrt(${match[1]})',
+    );
     result = result.replaceAll(RegExp(r'\\sqrt\b'), 'sqrt');
     result = result.replaceAll(RegExp(r'\\ln\b'), 'ln');
     result = result.replaceAll(RegExp(r'\\log\b'), 'log');
@@ -2061,7 +2075,20 @@ class MathExpression {
         groupStart++;
       }
       if (groupStart >= result.length || result[groupStart] != '(') {
-        throw const FormatException('根式请写完整括号，例如 √(x+1)');
+        // Pasted MathLive text can use the unambiguous numeric form `√2`.
+        // Keep alphabetic and compound radicands parenthesized.
+        final number = RegExp(r'(?:\d+(?:\.\d*)?|\.\d+)')
+            .matchAsPrefix(result, groupStart);
+        if (number == null) {
+          throw const FormatException('根式请写完整括号，例如 √(x+1)');
+        }
+        result = result.replaceRange(
+          rootStart,
+          number.end,
+          'sqrt(${result.substring(groupStart, number.end)})',
+        );
+        rootStart = result.indexOf('√', rootStart + 5);
+        continue;
       }
       if (_matchingParen(result, groupStart) == null) {
         throw const FormatException('根式括号未完成；例如 √(x+1)');

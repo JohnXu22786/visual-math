@@ -21,6 +21,7 @@
   const pendingInputs = new Map();
   let inputVersion = 0;
   let formattingDeadline = 0;
+  let pendingDelimiterHistory = null;
   // Literal names and roman identifier namespaces are not ordinary math runs.
   function mapMath(source, transform, literal = text => text,
     groups = /\\(?:text[a-zA-Z]*|operatorname|mathrm|begin|end)\*?\s*\{/g) {
@@ -42,6 +43,38 @@
   function explicitSubscripts(latex) {
     return mapMath(latex, source => source.replace(/_\{\w+\}|\\[a-zA-Z]+|\\.|_[0-9]/g,
       token => /^_[0-9]$/.test(token) ? '_{' + token[1] + '}' : token));
+  }
+  function independentRoundDelimiters(latex) {
+    const token = /\\(left|right)\s*(\\[a-zA-Z]+|[()[\].|])/g;
+    const delimiters = [];
+    let match;
+    while ((match = token.exec(latex))) {
+      delimiters.push({side:match[1], value:match[2], start:match.index, end:token.lastIndex});
+    }
+    const stack = [];
+    const replacements = new Map();
+    for (const item of delimiters) {
+      if (item.side === 'left') {
+        stack.push(item);
+      } else if (stack.length) {
+        const left = stack.pop();
+        if (left.value === '(' && item.value === ')') {
+          replacements.set(left.start, {item:left, value:'('});
+          replacements.set(item.start, {item, value:')'});
+        } else if (left.value === '(' && item.value === '.') {
+          replacements.set(left.start, {item:left, value:'('});
+          replacements.set(item.start, {item, value:''});
+        } else if (left.value === '.' && item.value === ')') {
+          replacements.set(left.start, {item:left, value:''});
+          replacements.set(item.start, {item, value:')'});
+        }
+      }
+    }
+    let result = latex;
+    for (const {item, value} of [...replacements.values()].sort((a,b) => b.item.start-a.item.start)) {
+      result = result.slice(0,item.start) + value + result.slice(item.end);
+    }
+    return result;
   }
   function editedLatex(latex) {
     // MathLive compacts consecutive letter atoms (A then x becomes Ax).
@@ -100,7 +133,18 @@
     source = source.replace(/(?<!\\)%/g, '\\bmod ');
     const calls = /(?<!\\)\b(sqrt|abs|floor|ceil|round|fact|pow|nrt|sin|cos|tan|arcsin|arccos|arctan|cot|sec|csc|sinh|cosh|tanh|coth|sech|csch|ln|log|exp)\s*\(/g;
     // Multi-character legacy identifiers need namespace preservation.
-    if (!/[\\{}]/.test(source) && !/[a-zA-Z]\w+/.test(source) && !calls.test(source)) return MathLive.convertAsciiMathToLatex(source);
+    if (!/[\\{}]/.test(source) && !/[a-zA-Z]\w+/.test(source) && !calls.test(source)) {
+      let depth = 0, unbalanced = false;
+      for (let i=0; i<source.length; i++) {
+        if (source[i-1] === '\\') continue;
+        if (source[i] === '(') depth++;
+        else if (source[i] === ')') {
+          if (depth === 0) unbalanced = true;
+          else depth--;
+        }
+      }
+      return !unbalanced && depth === 0 ? MathLive.convertAsciiMathToLatex(source) : source;
+    }
     calls.lastIndex = 0;
     // Convert balanced legacy calls even when they are mixed with TeX. The
     // ASCII converter does not preserve floor/fact/nrt and other graph calls.
@@ -159,6 +203,8 @@
   function observeChanges() {
     const current = field.getValue('latex');
     if (!importing && current !== canonical) {
+      const removed = singleDeletedRoundDelimiter(canonical, current);
+      pendingDelimiterHistory = removed ? {value:removed, latex:current, position:field.position, revision} : null;
       canonical = current;
       edited = true;
       sequence++;
@@ -168,6 +214,55 @@
       selection = caret;
       sequence++;
     }
+  }
+  function singleDeletedRoundDelimiter(before, after) {
+    if (before.length !== after.length + 1) return null;
+    let index = 0;
+    while (index < after.length && before[index] === after[index]) index++;
+    const removed = before[index];
+    return (removed === '(' || removed === ')') && before.slice(index + 1) === after.slice(index)
+      ? removed : null;
+  }
+  function missingRoundDelimiterAtCaret() {
+    const model = field._mathfield?.model;
+    if (!model) return null;
+    const current = model.at(field.position);
+    const previous = field.position > 0 ? model.at(field.position - 1) : null;
+    const anchor = current || previous;
+    if (!anchor) return {missing:null, open:false, close:false};
+    const parent = anchor.parent, branch = anchor.parentBranch;
+    const siblings = anchor.siblings;
+    if (!Array.isArray(siblings)) return {missing:null, open:false, close:false};
+    const anchorIndex = siblings.indexOf(anchor);
+    if (anchorIndex < 0) return {missing:null, open:false, close:false};
+    const caret = anchorIndex + 1;
+    const opens = [], closes = [];
+    for (let i=0; i<siblings.length; i++) {
+      const atom = siblings[i];
+      if (atom.parent !== parent || atom.parentBranch !== branch) continue;
+      if (atom.command === '(') opens.push(i);
+      else if (atom.command === ')') {
+        if (opens.length) opens.pop();
+        else closes.push(i);
+      }
+    }
+    const missingClose = opens.some(index => index < caret);
+    const missingOpen = closes.some(index => index >= caret);
+    return {missing:missingClose === missingOpen ? null : missingClose ? ')' : '(',
+      open:opens.length > 0, close:closes.length > 0};
+  }
+  function savePendingDelimiterHistory(value) {
+    const pending = pendingDelimiterHistory;
+    pendingDelimiterHistory = null;
+    if (
+      pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
+      field.selectionIsCollapsed && value === pending.value &&
+      typeof field._mathfield?.snapshot === 'function'
+    ) {
+      field._mathfield.snapshot('delimiter');
+      return true;
+    }
+    return false;
   }
   function snapshot() {
     // MathLive's input event is deferred. Read the model synchronously so a
@@ -388,6 +483,7 @@
     },
     setSource(source, version, onlyIfNewer = false) {
       if (onlyIfNewer && revision >= version) return snapshot();
+      pendingDelimiterHistory = null;
       importing = true;
       const unchanged = source === snapshot().latex;
       const revisionChanged = revision !== version;
@@ -395,7 +491,7 @@
       if (openPaused && revisionChanged) notifyOpenInputChanged();
       if (!unchanged) {
         edited = false;
-        field.setValue(plainToLatex(source), {silenceNotifications:true});
+        field.setValue(independentRoundDelimiters(plainToLatex(source)), {silenceNotifications:true});
         canonical = field.getValue('latex');
         if (version === 0) field.resetUndo();
       }
@@ -444,8 +540,9 @@
       ) {
         return snapshot();
       }
+      pendingDelimiterHistory = null;
       focusFromHost();
-      field.insert(value, {format:'latex', selectionMode:'placeholder'});
+      field.insert(independentRoundDelimiters(value), {format:'latex', selectionMode:'placeholder'});
       return snapshot();
     },
     acceptOpenPause(token, paused) {
@@ -482,15 +579,50 @@
     },
     command(kind, value) {
       if (field.readOnly) return snapshot();
+      if (kind !== 'insert') pendingDelimiterHistory = null;
       if (kind !== 'type') focusFromHost();
-      if (kind === 'insert') field.insert(value, {format:'latex', selectionMode:'placeholder'});
-      else if (kind === 'type') field.executeCommand(['typedText', value]);
+      if (kind === 'insert') {
+        const insertion = independentRoundDelimiters(value);
+        const emptyPlaceholder = !field.selectionIsCollapsed &&
+          field.getValue(field.selection, 'latex') === '\\placeholder{}';
+        const delimiterInsert = insertion === '(#0)' || insertion === '(' || insertion === ')';
+        const context = delimiterInsert && field.selectionIsCollapsed
+          ? missingRoundDelimiterAtCaret() : null;
+        const pending = pendingDelimiterHistory;
+        const pendingSide = pending && pending.revision === revision && pending.latex === field.getValue('latex') &&
+          pending.position === field.position && field.selectionIsCollapsed &&
+          ((pending.value === ')' && context?.open) || (pending.value === '(' && context?.close))
+          ? pending.value : null;
+        const missingSide = pendingSide || context?.missing || null;
+        if (missingSide) {
+          if (!savePendingDelimiterHistory(missingSide)) field._mathfield?.snapshot?.('delimiter');
+        } else if (delimiterInsert) savePendingDelimiterHistory(insertion);
+        if (insertion === '(#0)' && (field.selectionIsCollapsed || emptyPlaceholder)) {
+          const position = field.position;
+          const inserted = missingSide || '()';
+          field.insert(inserted, {format:'latex', selectionMode:'after'});
+          field.position = missingSide
+            ? Math.min(position + 1, field.lastOffset)
+            : emptyPlaceholder
+              ? Math.max(0, field.position - 1)
+              : Math.min(position + 1, field.lastOffset);
+          field._mathfield?.stopCoalescingUndo?.();
+        } else {
+          field.insert(insertion, {format:'latex', selectionMode:'placeholder'});
+        }
+      } else if (kind === 'type') field.executeCommand(['typedText', value]);
       else if (kind === 'navigate') navigation.move(value);
       else if (kind === 'next' || kind === 'previous') navigation.slot(kind);
       else field.executeCommand(value);
       return snapshot();
     }
   };
+  field.addEventListener('keydown', event => {
+    if (
+      (event.key === '(' || event.key === ')') && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !event.isComposing && !field.readOnly && !field.inert
+    ) savePendingDelimiterHistory(event.key);
+  }, true);
   field.addEventListener('beforeinput', event => {
     if (field.inert && !importing) event.preventDefault();
   });

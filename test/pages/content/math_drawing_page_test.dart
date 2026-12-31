@@ -4078,6 +4078,74 @@ void main() {
       expect(controller.formulas.single.id, 'host');
     });
 
+    testWidgets('a valid formula edit clears the stale plot warning', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(_buildTestApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).first, 'x+');
+      await tester.pump();
+      await controller.plot();
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsOneWidget);
+
+      await controller.plot();
+      await tester.pump();
+      await tester.enterText(find.byType(TextField).first, 'x-');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('此公式暂不能绘图'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).first, 'x^2');
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('clearing a plot warning preserves a host snackbar', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(_buildTestApp(controller: controller));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'x+');
+      await tester.pump();
+      await controller.plot();
+      await tester.pumpAndSettle();
+
+      ScaffoldMessenger.of(tester.element(find.byType(MathDrawingPage)))
+          .showSnackBar(const SnackBar(content: Text('host notice')));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField).first, 'x^2');
+      await tester.pumpAndSettle();
+
+      expect(find.text('host notice'), findsOneWidget);
+      expect(find.textContaining('此公式暂不能绘图'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('editing after a plot warning expires stays safe', (
+      tester,
+    ) async {
+      final controller = MathDrawingController();
+      await tester.pumpWidget(_buildTestApp(controller: controller));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'x+');
+      await tester.pump();
+      await controller.plot();
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'x^2');
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('shows error for invalid expression', (tester) async {
       tester.view.physicalSize = const Size(1050, 720);
       tester.view.devicePixelRatio = 1;

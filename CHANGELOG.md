@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.3.1
+
 - Enable bundled MathLive on Web and on Linux with optional WebKitGTK 4.1.
 - Bundle JSXGraph for the separate canvas and report `mathCanvasWebViewRequiresNetwork` as false.
 

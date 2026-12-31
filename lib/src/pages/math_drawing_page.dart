@@ -136,6 +136,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   String? _plotError;
+  bool _formulaPlotErrorVisible = false;
+  String? _formulaPlotErrorMessage;
+  final Set<Object> _formulaPlotSnackBarTokens = {};
+  Object? _visibleFormulaPlotSnackBarToken;
+  String? _formulaPlotKeyboardNotice;
+  Timer? _formulaPlotNoticeTimer;
   final _keyboardNotice = ValueNotifier<String?>(null);
   Timer? _noticeTimer;
   List<Object3D> _lastReportedScene = const [];
@@ -551,6 +557,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _changeActiveFormula(_FormulaState? formula) {
     final previous = _activeFormula;
     if (formula == previous) return;
+    _clearFormulaError();
     _focusAfterLoad = null;
     previous?.cancelPendingClipboardCommands();
     _activeFormula = formula;
@@ -2391,6 +2398,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final formula = _formulas[index];
     formula.loadingText = '';
     if (formula.controller.text == expression) return;
+    if (_formulaPlotErrorVisible &&
+        MathExpression.fromInput(expression).isValid) {
+      _clearFormulaError();
+    }
     setState(() {
       formula.replaceSource(
         keepActiveNativeEditor: _mathMode && formula.webEditorActive,
@@ -2602,7 +2613,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     VoidCallback? beforePublish,
   }) {
     final view = _currentView;
-    _keyboardNotice.value = null;
+    _clearFormulaError();
     _plotError = null;
     var removedBlank3DPlots = false;
     if (view == ViewMode.mode2D) {
@@ -2708,6 +2719,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
               ? null
               : _formulaErrorDetail(parsed.parseError),
           unresolvedDetailFallback: 'Check the formula syntax.',
+          formulaPlotError: true,
         );
         if (!keepInvalidCurves) {
           reportError();
@@ -3544,16 +3556,46 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   String _formulaErrorDetail(String? parseError) {
-    final reason = parseError?.replaceFirst('FormatException: ', '');
+    final reason = parseError?.replaceFirst(
+      RegExp(r'^(?:FormatException:\s*)+'),
+      '',
+    );
     return reason != null && RegExp(r'^[\u4e00-\u9fff]').hasMatch(reason)
         ? reason
         : '请检查公式语法。';
+  }
+
+  void _clearFormulaError() {
+    if (!_formulaPlotErrorVisible) return;
+    _formulaPlotErrorVisible = false;
+    if (_plotError == _formulaPlotErrorMessage) _plotError = null;
+    _formulaPlotErrorMessage = null;
+    if (_formulaPlotKeyboardNotice != null &&
+        _keyboardNotice.value == _formulaPlotKeyboardNotice) {
+      _keyboardNotice.value = null;
+    }
+    if (identical(_noticeTimer, _formulaPlotNoticeTimer)) {
+      _noticeTimer?.cancel();
+      _noticeTimer = null;
+    }
+    _formulaPlotNoticeTimer = null;
+    final visibleToken = _visibleFormulaPlotSnackBarToken;
+    final hideVisibleFormulaNotice =
+        visibleToken != null &&
+        _formulaPlotSnackBarTokens.contains(visibleToken);
+    _formulaPlotSnackBarTokens.clear();
+    _visibleFormulaPlotSnackBarToken = null;
+    if (hideVisibleFormulaNotice && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    }
+    _formulaPlotKeyboardNotice = null;
   }
 
   void _showError(
     String template, {
     Object? detail,
     String? unresolvedDetailFallback,
+    bool formulaPlotError = false,
   }) {
     final msg = detail == null
         ? template
@@ -3576,23 +3618,66 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ? presentation.labels.resolve(msg)
         : localized.replaceAll('{error}', detailText ?? '$detail');
     _plotError = message;
+    if (formulaPlotError) {
+      _formulaPlotErrorVisible = true;
+      _formulaPlotErrorMessage = message;
+    }
     _notifyHost(() => widget.controller?.onError?.call(message));
     if (!mounted) return;
     if (_keyboardOpen) {
       _noticeTimer?.cancel();
       _keyboardNotice.value = message;
-      _noticeTimer = Timer(const Duration(seconds: 2), () {
+      late final Timer timer;
+      timer = Timer(const Duration(seconds: 2), () {
         _keyboardNotice.value = null;
+        if (identical(_noticeTimer, timer)) _noticeTimer = null;
+        if (identical(_formulaPlotNoticeTimer, timer)) {
+          _formulaPlotNoticeTimer = null;
+          _formulaPlotKeyboardNotice = null;
+        }
       });
+      _noticeTimer = timer;
+      if (formulaPlotError) {
+        _formulaPlotKeyboardNotice = message;
+        _formulaPlotNoticeTimer = timer;
+      }
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: presentation.buildError(context, message),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ),
+    final token = formulaPlotError ? Object() : null;
+    if (token != null) _formulaPlotSnackBarTokens.add(token);
+    final snackBar = SnackBar(
+      content: presentation.buildError(context, message),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 2),
+      onVisible: token == null
+          ? null
+          : () {
+              if (!mounted) return;
+              if (_formulaPlotSnackBarTokens.contains(token)) {
+                _visibleFormulaPlotSnackBarToken = token;
+              } else {
+                _visibleFormulaPlotSnackBarToken = null;
+                ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+              }
+            },
     );
+    final messenger = ScaffoldMessenger.of(context);
+    final controller = messenger.showSnackBar(snackBar);
+    if (token != null) {
+      unawaited(
+        controller.closed.then((_) {
+          _formulaPlotSnackBarTokens.remove(token);
+          if (identical(_visibleFormulaPlotSnackBarToken, token)) {
+            _visibleFormulaPlotSnackBarToken = null;
+          }
+          if (_formulaPlotSnackBarTokens.isEmpty && _formulaPlotErrorVisible) {
+            _formulaPlotErrorVisible = false;
+            if (_plotError == _formulaPlotErrorMessage) _plotError = null;
+            _formulaPlotErrorMessage = null;
+          }
+        }),
+      );
+    }
   }
 
   void _showStorageError(String message, Object error) {
@@ -4008,6 +4093,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
         onActivate: () => _activateFormulaFromEditor(_activeFormula!),
         onActivationStarted: _markFormulaActivationStarted,
         onChanged: () {
+          final activeFormula = _activeFormula;
+          if (_formulaPlotErrorVisible &&
+              activeFormula != null &&
+              MathExpression.fromInput(activeFormula.controller.text).isValid) {
+            _clearFormulaError();
+          }
           if (mounted) setState(() {});
         },
         onSubmitted: _plotExplicitly,
@@ -4338,6 +4429,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
               onNativeInputSettled: () => _recheckOpenAfterInputSettles?.call(),
               onSourceEdited: f.replaceSource,
               onChanged: () {
+                if (_formulaPlotErrorVisible &&
+                    MathExpression.fromInput(f.controller.text).isValid) {
+                  _clearFormulaError();
+                }
                 setState(() {
                   _drawingRevision++;
                   f.draftUpdates++;
