@@ -95,6 +95,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: _package_tools
+      - name: Checkout release asset tooling from workflow revision
+        if: matrix.target == 'web' || matrix.target == 'apk'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: _release_tools
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.8
@@ -114,6 +120,10 @@ jobs:
         name: Generate ${{ matrix.platform }} host scaffolding
         working-directory: example
         run: flutter create --platforms=${{ matrix.platform }} .
+      - if: matrix.target == 'apk' && contains(matrix.build_args, '--target-platform android-arm64')
+        name: Restrict generated Android ABI
+        working-directory: example
+        run: python3 ../_release_tools/tools/release/package_assets.py android-config .
       - if: matrix.platform == 'android'
         name: Add Android release network permission
         working-directory: example
@@ -364,6 +374,9 @@ jobs:
           )
           PYTHON
           dart run flutter_launcher_icons -f launcher-icons.yaml
+      - if: matrix.platform == 'none' || matrix.platform == 'android'
+        name: Test release asset filters
+        run: python3 -m unittest discover -s _release_tools/tools/release -p 'test_*.py'
       - name: Build example
         id: build_example
         working-directory: example
@@ -739,7 +752,9 @@ jobs:
           RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
         run: |
           cd build/web
+          python3 ../../../_release_tools/tools/release/package_assets.py web .
           zip -r "$GITHUB_WORKSPACE/visual-math-web-release-${RELEASE_TAG}.zip" .
+          python3 ../../../_release_tools/tools/release/package_assets.py verify-web-zip "$GITHUB_WORKSPACE/visual-math-web-release-${RELEASE_TAG}.zip"
       - if: matrix.target == 'apk'
         name: Stage Android APK
         working-directory: example
@@ -753,6 +768,7 @@ jobs:
             ls -la "$apk_dir"
             exit 1
           fi
+          python3 ../_release_tools/tools/release/package_assets.py verify-apk "$apk"
           cp "$apk" "$GITHUB_WORKSPACE/visual-math-android-apk-arm64-v8a-release-${RELEASE_TAG}.apk"
       - if: matrix.target == 'windows'
         name: Archive Windows build
