@@ -4,6 +4,40 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  test('MathLive circle, hyperbola, and parameterized line inputs plot', () {
+    final circle = MathExpression.fromInput(
+      r'x^{2}+\left(y-\sqrt2\right)^{2}=2',
+    );
+    expect(circle.isValid, isTrue, reason: circle.parseError);
+    expect(circle.type, MathExpressionType.implicit);
+    expect(circle.implicitEvaluator!(0, math.sqrt2), closeTo(-2, 1e-12));
+
+    final unbracedRadicand = MathExpression.fromInput(r'\sqrt23');
+    expect(
+      unbracedRadicand.isValid,
+      isTrue,
+      reason: unbracedRadicand.parseError,
+    );
+    expect(unbracedRadicand.evaluator(0), closeTo(math.sqrt2 * 3, 1e-12));
+    final spacedRadicand = MathExpression.fromInput(r'\sqrt 2');
+    expect(spacedRadicand.isValid, isTrue, reason: spacedRadicand.parseError);
+    expect(spacedRadicand.evaluator(0), closeTo(math.sqrt2, 1e-12));
+    final unicodeRadicand = MathExpression.fromInput('√2');
+    expect(unicodeRadicand.isValid, isTrue, reason: unicodeRadicand.parseError);
+    expect(unicodeRadicand.evaluator(0), closeTo(math.sqrt2, 1e-12));
+    expect(MathExpression.fromInput(r'\sqrtfoo').isValid, isFalse);
+    expect(MathExpression.fromInput('√x').isValid, isFalse);
+
+    final hyperbola = MathExpression.fromInput(r'x^{2}-y^{2}=1');
+    expect(hyperbola.isValid, isTrue, reason: hyperbola.parseError);
+    expect(hyperbola.implicitEvaluator!(2, math.sqrt(3)), closeTo(0, 1e-12));
+
+    final line = MathExpression.fromInput('y=kx', parameterValues: {'k': 1.8});
+    expect(line.isValid, isTrue, reason: line.parseError);
+    expect(line.parameters, {'k'});
+    expect(line.evaluator(2), closeTo(3.6, 1e-12));
+  });
+
   test('rendered letter boundaries discover the coefficient and retain x', () {
     for (final entry in <String, (String, double)>{
       'A x': ('A', 6),
