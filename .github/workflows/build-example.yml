@@ -72,7 +72,7 @@ jobs:
             build_args: ''
           - label: macOS x64
             artifact: macos-x64
-            runner: macos-26
+            runner: macos-26-intel
             platform: macos
             target: macos
             arch: x86_64
