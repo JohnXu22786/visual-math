@@ -793,7 +793,7 @@ test('legacy identifier namespaces survive rendered edits without splitting lite
     bridge.setSource('sin(xa_{12})',3);
     field.position=field.lastOffset;
     bridge.command('insert','+1');
-    assert.equal(bridge.snapshot().latex,'\\sin\\left(x a_{12}\\right)+1');
+    assert.equal(bridge.snapshot().latex,'\\sin(x a_{12})+1');
     bridge.setSource('unknown(x)',4);
     field.position=field.lastOffset;
     bridge.command('insert','+1');
@@ -854,10 +854,10 @@ test('legacy functions and constants retain their structures after editing', asy
       ['log(2,x)', /\\log_2|\\log_\{2\}/],
       ['x%2', /\\bmod/],
       ['1e-3*x', /10\^\{-3\}/],
-      ['ln2', /\\ln\\left\(2\\right\)/],
-      ['ln10', /\\ln\\left\(10\\right\)/],
-      ['log2e', /\\log_(?:2|\{2\})\\left\(e\\right\)/],
-      ['log10e', /\\log_\{10\}\\left\(e\\right\)/],
+      ['ln2', /\\ln\(2\)/],
+      ['ln10', /\\ln\(10\)/],
+      ['log2e', /\\log_(?:2|\{2\})\(e\)/],
+      ['log10e', /\\log_\{10\}\(e\)/],
       ['sqrt2', /\\sqrt\{2\}/],
       ['sqrt1_2', /\\frac\{1\}\{\\sqrt\{2\}\}/],
       ['SQRT1_2', /\\frac\{1\}\{\\sqrt\{2\}\}/],
@@ -865,7 +865,7 @@ test('legacy functions and constants retain their structures after editing', asy
       ['pi', /\\pi/],
       ['e', /^e/],
       ['E', /^e/],
-      ['2ln2', /2\\ln\\left\(2\\right\)/],
+      ['2ln2', /2\\ln\(2\)/],
       ['2sqrt1_2', /2\\frac\{1\}\{\\sqrt\{2\}\}/],
       ['a2ln2', /^\\mathrm\{a2ln2\}/],
       ['constructor*x', /^\\mathrm\{constructor\}\\cdot x/],
@@ -1011,6 +1011,210 @@ test('WebKitGTK leaves Escape, shortcuts and composition with MathLive', async (
       }));
     }
     assert.equal(received, 5);
+  } finally { dom.window.close(); }
+});
+
+test('round delimiters from imports and templates remain independently editable', async () => {
+  const {dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('\\sin\\left(\\frac{x^2}{1+x}\\right)', 1);
+    assert.equal(field.getValue('latex'), '\\sin(\\frac{x^2}{1+x})');
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '\\sin(\\frac{x^2}{1+x}');
+    bridge.command('insert', ')');
+    assert.equal(bridge.snapshot().latex, '\\sin(\\frac{x^2}{1+x})');
+
+    bridge.setSource('', 2);
+    bridge.command('insert', '\\left(x+1\\right)');
+    assert.equal(field.getValue('latex'), '(x+1)');
+    field.position = 0;
+    bridge.command('command', 'deleteForward');
+    assert.equal(field.getValue('latex'), 'x+1)');
+    bridge.command('insert', '(');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('\\left[0,1\\right)+\\left|x\\right|', 3);
+    assert.equal(field.getValue('latex'), '\\left[0,1\\right)+\\left|x\\right|');
+    bridge.setSource('\\left(x+1\\right.', 31);
+    assert.equal(field.getValue('latex'), '(x+1');
+    bridge.setSource('\\left.x+1\\right)', 32);
+    assert.equal(field.getValue('latex'), 'x+1)');
+    bridge.setSource(')(x', 33);
+    assert.equal(field.getValue('latex'), ')(x');
+
+    bridge.setSource('', 4);
+    bridge.setSource('\\left(x+1\\right)', 5);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    const partial = bridge.snapshot().latex;
+    assert.equal(partial, '(x+1');
+    bridge.setSource('', 6);
+    bridge.setSource(partial, 7);
+    assert.equal(field.getValue('latex'), '(x+1');
+    field.position = field.lastOffset;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('', 40);
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('command', 'undo');
+    assert.equal(field.getValue('latex'), '');
+    bridge.command('command', 'redo');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('insert', 'x');
+    assert.equal(field.getValue('latex'), '(x)');
+
+    bridge.setSource('', 40);
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    assert.equal(field.position, 1);
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), ')');
+
+    bridge.setSource('', 41);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(())');
+    assert.equal(field.position, 2);
+    bridge.command('navigate', 'left');
+    assert.equal(field.position, 1);
+    bridge.command('navigate', 'right');
+    assert.equal(field.position, 2);
+
+    bridge.setSource('(x', 43);
+    field.position = 0;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()(x');
+    assert.equal(field.position, 1);
+    bridge.setSource('(x', 44);
+    field.position = field.lastOffset;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x)');
+    bridge.setSource('x)', 44);
+    field.position = 0;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x)');
+    assert.equal(field.position, 1);
+    bridge.setSource('((x', 45);
+    field.position = field.lastOffset;
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '((x)');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '((x))');
+
+    bridge.setSource('', 46);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('navigate', 'right');
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '(');
+    bridge.command('navigate', 'left');
+    bridge.command('navigate', 'right');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+    bridge.setSource('', 47);
+    bridge.command('insert', '\\left(#0\\right)');
+    bridge.command('navigate', 'right');
+    bridge.command('command', 'deleteBackward');
+    bridge.command('command', 'deleteBackward');
+    assert.equal(field.getValue('latex'), '');
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '()');
+
+    bridge.setSource('x+1', 42);
+    field.selection = {ranges:[[0,field.lastOffset]],direction:'forward'};
+    bridge.command('insert', '\\left(#0\\right)');
+    assert.equal(field.getValue('latex'), '(x+1)');
+
+    for (const [source, fence] of [
+      ['\\frac{#0}{#?}', '\\frac{)}'],
+      ['\\sqrt{#0}', '\\sqrt{)}'],
+      ['\\sin\\left(#0\\right)', '\\sin())'],
+      ['x^{#?}', 'x^{)}'],
+    ]) {
+      bridge.setSource('', 50);
+      bridge.command('insert', source);
+      assert.equal(field.getValue(field.selection, 'latex'), '\\placeholder{}');
+      bridge.command('insert', '\\left(#0\\right)');
+      assert.equal(field.selectionIsCollapsed, true);
+      assert.equal(field.getValue('latex').includes('\\placeholder{}'), source.startsWith('\\frac'), field.getValue('latex'));
+      bridge.command('command', 'deleteBackward');
+      assert.ok(field.getValue('latex').includes(fence), field.getValue('latex'));
+    }
+  } finally { dom.window.close(); }
+});
+
+test('delimiter replacement undo restores the one-sided edit without adding normal insert history', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('(x+1)', 0);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    const origSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const reasons = []; field._mathfield.snapshot = reason => { reasons.push(reason); return origSnapshot(reason); };
+    bridge.command('insert', ')');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    assert.ok(reasons.includes('delimiter'), reasons.join(','));
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('(x+1)', 0);
+    field.position = 0;
+    bridge.command('command', 'deleteForward');
+    assert.equal(bridge.snapshot().latex, 'x+1)');
+    bridge.command('insert', '(');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, 'x+1)');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+
+    bridge.setSource('x', 0);
+    const originalSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const snapshotReasons = [];
+    field._mathfield.snapshot = reason => {
+      snapshotReasons.push(reason);
+      return originalSnapshot(reason);
+    };
+    originalSnapshot('baseline');
+    bridge.command('insert', '+1');
+    assert.equal(bridge.snapshot().latex, 'x+1');
+    assert.equal(snapshotReasons.includes('delimiter'), false);
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, 'x');
+    bridge.command('command', 'redo');
+    assert.equal(bridge.snapshot().latex, 'x+1');
+  } finally { dom.window.close(); }
+});
+
+test('physical delimiter reinsertion checkpoints a deleted side exactly once', async () => {
+  const {w, dom, field, bridge} = await editor();
+  try {
+    bridge.setSource('(x+1)', 0);
+    field.position = field.lastOffset;
+    bridge.command('command', 'deleteBackward');
+    assert.equal(bridge.snapshot().latex, '(x+1');
+    const originalSnapshot = field._mathfield.snapshot.bind(field._mathfield);
+    const delimiterSnapshots = [];
+    field._mathfield.snapshot = reason => {
+      if (reason === 'delimiter') delimiterSnapshots.push(reason);
+      return originalSnapshot(reason);
+    };
+    const sink = field.shadowRoot.querySelector('[part=keyboard-sink]');
+    const keydown = new w.KeyboardEvent('keydown', {key:')', bubbles:true, composed:true});
+    sink.dispatchEvent(keydown);
+    assert.equal(keydown.defaultPrevented, false);
+    assert.equal(delimiterSnapshots.length, 1);
+    field.executeCommand(['typedText', ')']);
+    assert.equal(bridge.snapshot().latex, '(x+1)');
+    bridge.command('command', 'undo');
+    assert.equal(bridge.snapshot().latex, '(x+1');
   } finally { dom.window.close(); }
 });
 

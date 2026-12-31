@@ -763,6 +763,45 @@ void main() {
       );
     });
 
+    testWidgets('parameter updates resample domain-only parameters', (
+      tester,
+    ) async {
+      final key = GlobalKey<MathCanvasState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 300,
+              child: MathCanvas(key: key),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await key.currentState!.setFormulas([
+        FormulaEntry(
+          rawExpression: 'y = x',
+          parsed: MathExpression.fromInput('y = x'),
+          parameterValues: {'a': 0},
+          domainStartExpression: 'a',
+          domainEndExpression: 'a + 2',
+          identity: 'domain-only-parameter',
+        ),
+      ]);
+      final samplesBeforeUpdate =
+          key.currentState!.curveSamplingCountForTesting;
+
+      await key.currentState!.setParameters({'a': 2});
+
+      expect(
+        key.currentState!.curveSamplingCountForTesting,
+        samplesBeforeUpdate + 1,
+        reason: 'changing a parameter used only by domain bounds must resample',
+      );
+    });
+
     testWidgets('implicit drag preview is resampled fully when settled', (
       tester,
     ) async {
