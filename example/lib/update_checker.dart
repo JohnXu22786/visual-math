@@ -200,9 +200,19 @@ int compareVersions(String left, String right) {
 }
 
 ({List<int> core, String? prerelease}) _parseVersion(String value) {
+  // Older Visual Math tags used `0.3.0alpha` instead of the SemVer spelling
+  // `0.3.0-alpha`. Normalize that shorthand before parsing so it sorts as a
+  // prerelease of 0.3.0 and remains newer than releases such as 0.2.4.
+  final unseparatedAlpha = RegExp(
+    r'^(v?\d+\.\d+\.\d+)alpha((?:[.-][0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$',
+    caseSensitive: false,
+  ).firstMatch(value);
+  final normalized = unseparatedAlpha == null
+      ? value
+      : '${unseparatedAlpha[1]}-alpha${unseparatedAlpha[2]}';
   final match = RegExp(
     r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$',
-  ).firstMatch(value);
+  ).firstMatch(normalized);
   if (match == null) throw FormatException('Invalid version: $value');
   return (
     core: [int.parse(match[1]!), int.parse(match[2]!), int.parse(match[3]!)],
