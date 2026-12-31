@@ -14,6 +14,7 @@ import '../models/math_3d_tool.dart';
 import '../models/definite_integral.dart';
 import '../models/math_drawing_controller.dart';
 import '../models/math_drawing_document.dart';
+import '../models/math_document_content.dart';
 import '../models/math_drawing_storage.dart';
 import '../models/math_drawing_state.dart';
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
@@ -324,6 +325,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       setView: _controllerSetActiveView,
       setFormulas: _setFormulas,
       setParameters: _setParameters,
+      setSceneRecords: _setSceneRecords,
       restore: _restoreSnapshot,
     );
     final document = widget.initialDocument;
@@ -383,6 +385,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         setView: _controllerSetActiveView,
         setFormulas: _setFormulas,
         setParameters: _setParameters,
+        setSceneRecords: _setSceneRecords,
         restore: _restoreSnapshot,
       );
       _syncController();
@@ -824,6 +827,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
           _canvasKey.currentState?.showExtrema ??
           _restoredSnapshot?.showExtrema2D ??
           false,
+      sceneRecords: _restoredSnapshot?.sceneRecords ?? const [],
+      worksheets: _restoredSnapshot?.worksheets ?? const {},
     );
   }
 
@@ -906,6 +911,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ...MathExpression.fromInput(source).parameters
             .where((name) => name != 'x' && name != 'y'),
   };
+
+  void _setSceneRecords(List<MathSceneRecord> records) {
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
 
   void _syncController({_FormulaState? draftRow}) {
     if (_recordingRestoreBaseline) return;

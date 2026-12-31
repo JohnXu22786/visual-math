@@ -10,6 +10,7 @@ import 'math_3d_tool.dart';
 import 'math_drawing_controller.dart';
 import 'math_drawing_state.dart';
 import 'math_parameter.dart';
+import 'math_document_content.dart';
 
 /// Portable, versioned `.vm` drawing file. Unknown optional keys are retained.
 class MathDrawingDocument {
@@ -334,6 +335,12 @@ Map<String, dynamic> _snapshotToJsonWithIds(
     'showLocalAnalysis': s.showLocalAnalysis2D,
   },
   'viewport2D': s.viewport2D.toJson(),
+  if (s.sceneRecords.isNotEmpty)
+    'sceneRecords': [for (final record in s.sceneRecords) record.toJson()],
+  if (s.worksheets.isNotEmpty)
+    'worksheets': {
+      for (final entry in s.worksheets.entries) entry.key: entry.value.toJson(),
+    },
   'view3D': {
     'camera': {
       'target': _point(s.camera3D.target),
@@ -601,6 +608,30 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
       );
     }
   }
+  final rawRecords = j['sceneRecords'] ?? const <dynamic>[];
+  if (rawRecords is! List ||
+      rawRecords.any((record) => record is! Map<String, dynamic>)) {
+    throw const FormatException('sceneRecords must be an array of objects.');
+  }
+  final rawWorksheets = j['worksheets'] ?? const <String, dynamic>{};
+  if (rawWorksheets is! Map<String, dynamic> ||
+      rawWorksheets.values.any((value) => value is! Map<String, dynamic>)) {
+    throw const FormatException('worksheets must be an object.');
+  }
+  final records = [
+    for (final record in rawRecords)
+      MathSceneRecord.fromJson(record as Map<String, dynamic>),
+  ];
+  MathSceneHistory(records); // Validate unique IDs, references and cycles.
+  final worksheets = <String, MathWorksheetData>{};
+  for (final entry in rawWorksheets.entries) {
+    final worksheet = MathWorksheetData.fromJson(
+      entry.value as Map<String, dynamic>,
+    );
+    if (entry.key != worksheet.mode)
+      throw const FormatException('Worksheet key does not match its mode.');
+    worksheets[entry.key] = worksheet;
+  }
   return MathDrawingSnapshot(
     formulas: formulas,
     parameters: parameters,
@@ -627,6 +658,8 @@ MathDrawingSnapshot _snapshotFromJson(Map<String, dynamic> j) {
     showLocalAnalysis2D: _optional<bool>(v2, 'showLocalAnalysis', false),
     pointAttachments3D: attachments,
     constructionDependencies3D: dependencies,
+    sceneRecords: records,
+    worksheets: worksheets,
   );
 }
 

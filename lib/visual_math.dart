@@ -17,6 +17,7 @@ export 'src/models/math_3d_relationship.dart';
 export 'src/models/math_drawing_state.dart';
 export 'src/models/math_drawing_controller.dart';
 export 'src/models/math_drawing_document.dart';
+export 'src/models/math_document_content.dart';
 export 'src/models/math_drawing_storage_error.dart';
 export 'src/models/math_drawing_storage.dart';
 export 'src/models/math_drawing_store_audit.dart';
