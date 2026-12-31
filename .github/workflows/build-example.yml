@@ -65,21 +65,21 @@ jobs:
             build_args: ''
           - label: macOS ARM64
             artifact: macos-arm64
-            runner: macos-15
+            runner: macos-26
             platform: macos
             target: macos
             arch: arm64
             build_args: ''
           - label: macOS x64
             artifact: macos-x64
-            runner: macos-15
+            runner: macos-26-intel
             platform: macos
             target: macos
             arch: x86_64
             build_args: ''
           - label: unsigned iOS
             artifact: ios-unsigned
-            runner: macos-15
+            runner: macos-26
             platform: ios
             target: ios
             arch: arm64
