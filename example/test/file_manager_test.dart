@@ -307,7 +307,7 @@ void main() {
     },
     variant: const TargetPlatformVariant({TargetPlatform.linux}),
   );
-  testWidgets('narrow landscape polygon sides stay beside the canvas', (
+  testWidgets('narrow landscape polygon controls stay beside the canvas', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
@@ -335,9 +335,10 @@ void main() {
     final selector = find.byType(DropdownButton<int>);
     await tester.ensureVisible(selector);
     await tester.pumpAndSettle();
+    expect(tester.getTopRight(selector).dx, lessThanOrEqualTo(320));
     expect(
-      tester.getTopRight(selector).dx,
-      lessThanOrEqualTo(tester.getTopLeft(find.byType(MathCanvas3D)).dx),
+      tester.getBottomLeft(selector).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byType(MathCanvas3D)).dy),
     );
     expect(selector.hitTestable(), findsOneWidget);
   }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
@@ -356,7 +357,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pumpAndSettle();
-    await tester.binding.handlePopRoute();
+    await tester.tap(find.byType(MathFormulaField).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收起数学键盘'));
     await tester.pumpAndSettle();
     expect(
       find.text(

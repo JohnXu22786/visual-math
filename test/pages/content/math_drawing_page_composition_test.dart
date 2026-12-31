@@ -660,6 +660,8 @@ void main() {
     await tester.pump();
     controller.setActiveView(ViewMode.mode3D);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('工具').first);
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Host select point tool'));
     await tester.pumpAndSettle();

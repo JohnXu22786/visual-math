@@ -126,6 +126,11 @@ void main() {
     expect(active.top, greaterThanOrEqualTo(panel.top));
     expect(active.bottom, lessThanOrEqualTo(panel.bottom));
 
+    final list = find.byType(ListView).first;
+    for (var i = 0; i < 12 && find.byType(Slider).evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -160));
+      await tester.pumpAndSettle();
+    }
     final lastSlider = find.byType(Slider).last;
     await tester.ensureVisible(lastSlider);
     await tester.pumpAndSettle();
@@ -243,8 +248,9 @@ void main() {
     }
     final lastFormula = tester.getRect(find.byType(MathFormulaField).last);
     final formulaViewport = tester.getRect(find.byType(Scrollable).first);
+    final currentKeyboard = tester.getRect(find.byType(MathKeyboard));
     expect(lastFormula.top, greaterThanOrEqualTo(formulaViewport.top));
-    expect(lastFormula.bottom, lessThanOrEqualTo(keyboard.top));
+    expect(lastFormula.bottom, lessThanOrEqualTo(currentKeyboard.top));
 
     controller.setActiveView(ViewMode.mode3D);
     await tester.pumpAndSettle();
