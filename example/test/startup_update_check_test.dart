@@ -91,8 +91,12 @@ Future<void> _expectChecking(WidgetTester tester, bool checking) async {
   );
 }
 
-http.Response _previewResponse() => http.Response(
-  '[{"tag_name":"v99.0.0-beta","prerelease":true,'
+http.Response _releaseListResponse({
+  String stableVersion = visualMathVersion,
+}) => http.Response(
+  '[{"tag_name":"v$stableVersion","prerelease":false,'
+  '"html_url":"https://github.com/JohnXu22786/visual-math/releases/tag/v$stableVersion"},'
+  '{"tag_name":"v99.0.0-beta","prerelease":true,'
   '"html_url":"https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0-beta"}]',
   200,
 );
@@ -168,7 +172,7 @@ void main() {
       'visual_math_skipped_update_version': '99.0.0-beta',
     });
     var requests = 0;
-    var stable = 0;
+    var stableRequests = 0;
     await http.runWithClient(
       () async {
         await _pumpToShell(
@@ -176,10 +180,6 @@ void main() {
           VisualMathExampleApp(
             startupAudit: (_) async =>
                 const MathDrawingStoreAudit(documents: [], findings: []),
-            releaseFetcher: () async {
-              stable++;
-              return _release(visualMathVersion);
-            },
           ),
         );
         expect(requests, 1);
@@ -196,14 +196,15 @@ void main() {
         );
         await _check(tester);
         await tester.pump(const Duration(milliseconds: 300));
-        expect(stable, 1);
+        expect(stableRequests, 1);
         expect(find.text('Update available'), findsNothing);
         expect(find.text('You are using the latest version.'), findsOneWidget);
       },
       () => MockClient((request) async {
         expect(request.url.path, endsWith('/releases'));
         requests++;
-        return _previewResponse();
+        if (requests > 1) stableRequests++;
+        return _releaseListResponse();
       }),
     );
   });
@@ -216,7 +217,7 @@ void main() {
       'visual_math_accept_preview_updates': true,
     });
     final old = Completer<http.Response>();
-    final stable = Completer<GithubReleaseInfo>();
+    final stable = Completer<http.Response>();
     var previewRequests = 0;
     var stableRequests = 0;
     await http.runWithClient(
@@ -226,10 +227,6 @@ void main() {
           VisualMathExampleApp(
             startupAudit: (_) async =>
                 const MathDrawingStoreAudit(documents: [], findings: []),
-            releaseFetcher: () {
-              stableRequests++;
-              return stable.future;
-            },
           ),
         );
         expect(previewRequests, 1);
@@ -238,11 +235,11 @@ void main() {
         await _toggle(tester);
         await _check(tester);
         expect(stableRequests, 1);
-        old.complete(_previewResponse());
+        old.complete(_releaseListResponse());
         await tester.pump();
         await _expectChecking(tester, true);
         expect(find.text('Update available'), findsNothing);
-        stable.complete(_release(visualMathVersion));
+        stable.complete(_releaseListResponse());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await _expectChecking(tester, false);
@@ -254,8 +251,9 @@ void main() {
       },
       () => MockClient((request) {
         expect(request.url.path, endsWith('/releases'));
-        previewRequests++;
-        return old.future;
+        if (++previewRequests == 1) return old.future;
+        stableRequests++;
+        return stable.future;
       }),
     );
   });
@@ -267,9 +265,10 @@ void main() {
         '${staleFirst ? 'before' : 'after'} stable result',
         (tester) async {
           final old = Completer<http.Response>();
-          final fresh = Completer<GithubReleaseInfo>();
+          final fresh = Completer<http.Response>();
           var stableCalls = 0;
           var previewCalls = 0;
+          var totalCalls = 0;
           await http.runWithClient(
             () async {
               await _pumpToShell(
@@ -277,12 +276,6 @@ void main() {
                 VisualMathExampleApp(
                   startupAudit: (_) async =>
                       const MathDrawingStoreAudit(documents: [], findings: []),
-                  releaseFetcher: () {
-                    stableCalls++;
-                    return stableCalls == 1
-                        ? Future.value(_release(visualMathVersion))
-                        : fresh.future;
-                  },
                 ),
               );
               await _settings(tester);
@@ -299,7 +292,7 @@ void main() {
                 if (staleError) {
                   old.completeError(StateError('stale preview failed'));
                 } else {
-                  old.complete(_previewResponse());
+                  old.complete(_releaseListResponse());
                 }
               }
 
@@ -308,7 +301,7 @@ void main() {
                 await tester.pump();
                 await _expectChecking(tester, true);
               }
-              fresh.complete(_release('98.0.0'));
+              fresh.complete(_releaseListResponse(stableVersion: '98.0.0'));
               await tester.pump();
               await tester.pump(const Duration(milliseconds: 300));
               expect(find.text('Update available'), findsOneWidget);
@@ -335,8 +328,16 @@ void main() {
             },
             () => MockClient((request) {
               expect(request.url.path, endsWith('/releases'));
-              previewCalls++;
-              return old.future;
+              if (totalCalls++ == 0) {
+                stableCalls++;
+                return Future.value(_releaseListResponse());
+              }
+              if (previewCalls == 0) {
+                previewCalls++;
+                return old.future;
+              }
+              stableCalls++;
+              return fresh.future;
             }),
           );
         },
@@ -345,9 +346,10 @@ void main() {
   }
 
   testWidgets('preview opt-in ignores stale stable response', (tester) async {
-    final old = Completer<GithubReleaseInfo>();
+    final old = Completer<http.Response>();
     final preview = Completer<http.Response>();
     var requests = 0;
+    var previewRequests = 0;
     await http.runWithClient(
       () async {
         await _pumpToShell(
@@ -355,18 +357,17 @@ void main() {
           VisualMathExampleApp(
             startupAudit: (_) async =>
                 const MathDrawingStoreAudit(documents: [], findings: []),
-            releaseFetcher: () => old.future,
           ),
         );
         await _settings(tester);
         await _toggle(tester);
         await _check(tester);
-        expect(requests, 1);
-        old.complete(_release('98.0.0'));
+        expect(previewRequests, 1);
+        old.complete(_releaseListResponse(stableVersion: '98.0.0'));
         await tester.pump();
         await _expectChecking(tester, true);
         expect(find.text('Update available'), findsNothing);
-        preview.complete(_previewResponse());
+        preview.complete(_releaseListResponse());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('Update available'), findsOneWidget);
@@ -377,7 +378,8 @@ void main() {
       },
       () => MockClient((request) {
         expect(request.url.path, endsWith('/releases'));
-        requests++;
+        if (requests++ == 0) return old.future;
+        previewRequests++;
         return preview.future;
       }),
     );
@@ -554,6 +556,7 @@ void main() {
       (tester) async {
         final store = _PreviewStore(false);
         _bindPreviewStore(store);
+        var totalRequests = 0;
         var previewRequests = 0;
         await http.runWithClient(
           () async {
@@ -562,7 +565,6 @@ void main() {
               VisualMathExampleApp(
                 startupAudit: (_) async =>
                     const MathDrawingStoreAudit(documents: [], findings: []),
-                releaseFetcher: () async => _release(visualMathVersion),
               ),
             );
             await _settings(tester);
@@ -614,8 +616,8 @@ void main() {
           },
           () => MockClient((request) async {
             expect(request.url.path, endsWith('/releases'));
-            previewRequests++;
-            return _previewResponse();
+            if (++totalRequests > 1) previewRequests++;
+            return _releaseListResponse();
           }),
         );
       },
