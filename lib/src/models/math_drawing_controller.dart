@@ -6,6 +6,7 @@ import 'math_3d_relationship.dart';
 import 'math_3d_scene.dart';
 import 'math_3d_tool.dart';
 import 'math_drawing_state.dart';
+import 'math_document_content.dart';
 import 'math_parameter.dart';
 
 /// Immutable state captured from the complete workspace for host save/restore.
@@ -38,6 +39,12 @@ class MathDrawingSnapshot {
   final bool showExtrema2D;
   final bool showLocalAnalysis2D;
 
+  /// Extensible non-canvas items; 3D geometry remains in [scene3D].
+  final List<MathSceneRecord> sceneRecords;
+
+  /// Independent table and analysis state for each workspace mode.
+  final Map<String, MathWorksheetData> worksheets;
+
   MathDrawingSnapshot({
     this.version = currentVersion,
     required List<FormulaEntry> formulas,
@@ -60,6 +67,8 @@ class MathDrawingSnapshot {
     this.showZeros2D = false,
     this.showExtrema2D = false,
     this.showLocalAnalysis2D = false,
+    List<MathSceneRecord> sceneRecords = const [],
+    Map<String, MathWorksheetData> worksheets = const {},
   }) : formulas = List.unmodifiable([
          for (final formula in formulas)
            formula.copyWith(
@@ -84,7 +93,18 @@ class MathDrawingSnapshot {
              polygonSides: dependency.polygonSides,
            ),
          ),
-       ) {
+       ),
+       sceneRecords = List.unmodifiable(sceneRecords),
+       worksheets = Map.unmodifiable({
+         for (final key in worksheets.keys.toList()..sort())
+           key: worksheets[key]!,
+       }) {
+    MathSceneHistory(this.sceneRecords);
+    for (final entry in this.worksheets.entries) {
+      if (entry.key != entry.value.mode) {
+        throw const FormatException('Worksheet key does not match its mode.');
+      }
+    }
     if (polygonSides3D < 3 || polygonSides3D > 12) {
       throw ArgumentError.value(
         polygonSides3D,
@@ -100,6 +120,34 @@ class MathDrawingSnapshot {
       );
     }
   }
+
+  /// Copy this complete snapshot with a new transactional scene-record list.
+  MathDrawingSnapshot withSceneRecords(List<MathSceneRecord> records) =>
+      MathDrawingSnapshot(
+        version: version,
+        formulas: formulas,
+        parameters: parameters,
+        activeView: activeView,
+        activeTool: activeTool,
+        polygonSides3D: polygonSides3D,
+        viewport2D: viewport2D,
+        camera3D: camera3D,
+        projection3D: projection3D,
+        showAxes3D: showAxes3D,
+        showPlane3D: showPlane3D,
+        showGrid3D: showGrid3D,
+        showLabels3D: showLabels3D,
+        scene3D: scene3D,
+        pointAttachments3D: pointAttachments3D,
+        constructionDependencies3D: constructionDependencies3D,
+        showAxes2D: showAxes2D,
+        showGrid2D: showGrid2D,
+        showZeros2D: showZeros2D,
+        showExtrema2D: showExtrema2D,
+        showLocalAnalysis2D: showLocalAnalysis2D,
+        sceneRecords: records,
+        worksheets: worksheets,
+      );
 }
 
 /// Commands and lifecycle events for the complete math workspace.
@@ -107,6 +155,7 @@ class MathDrawingSnapshot {
 /// Pass one controller to the page and retain it in the host. The controller
 /// can be attached to only one live page at a time.
 class MathDrawingController {
+  MathSceneHistory _sceneHistory = MathSceneHistory();
   MathDrawingSnapshot? _snapshot;
   MathDrawingSnapshot? _pendingRestore;
   Future<void> Function()? _plot;
@@ -123,6 +172,7 @@ class MathDrawingController {
   void Function(ViewMode)? _setView;
   void Function(List<FormulaEntry>)? _setFormulas;
   void Function(Map<String, MathParameter>)? _setParameters;
+  ValueChanged<List<MathSceneRecord>>? _setSceneRecords;
   void Function(MathDrawingSnapshot)? _restore;
 
   /// Called when a formula row is edited by the user.
@@ -171,6 +221,44 @@ class MathDrawingController {
   ProjectionType get projection3D =>
       _snapshot?.projection3D ?? ProjectionType.parallel;
   List<Object3D> get scene3D => _snapshot?.scene3D ?? const [];
+
+  /// Current additional document records, separate from existing 3D geometry.
+  List<MathSceneRecord> get sceneRecords => _snapshot?.sceneRecords ?? const [];
+  bool get canUndoScene => _sceneHistory.canUndo;
+  bool get canRedoScene => _sceneHistory.canRedo;
+
+  /// Add or replace one additional scene record as a document transaction.
+  void setSceneRecord(MathSceneRecord record) {
+    _sceneHistory.put(record);
+    _publishSceneTransaction();
+  }
+
+  /// Delete a record and its dependents atomically; set [cascade] false to
+  /// reject deletion when dependent records exist.
+  List<String> deleteSceneRecord(String id, {bool cascade = true}) {
+    final removed = _sceneHistory.delete(id, cascade: cascade);
+    if (removed.isNotEmpty) _publishSceneTransaction();
+    return removed;
+  }
+
+  bool undoScene() {
+    if (!_sceneHistory.undo()) return false;
+    _publishSceneTransaction();
+    return true;
+  }
+
+  bool redoScene() {
+    if (!_sceneHistory.redo()) return false;
+    _publishSceneTransaction();
+    return true;
+  }
+
+  void _publishSceneTransaction() {
+    final records = _sceneHistory.records;
+    _setSceneRecords?.call(records);
+    final current = _snapshot;
+    if (current != null) _snapshot = current.withSceneRecords(records);
+  }
 
   /// Plot the current formulas.
   Future<void> plot() async {
@@ -234,6 +322,7 @@ class MathDrawingController {
 
   /// Restore a snapshot created by this package's supported version.
   void restore(MathDrawingSnapshot snapshot) {
+    _sceneHistory = MathSceneHistory(snapshot.sceneRecords);
     final restore = _restore;
     if (restore == null) {
       _pendingRestore = snapshot;
@@ -266,10 +355,12 @@ class MathDrawingController {
     required void Function(ViewMode) setView,
     required void Function(List<FormulaEntry>) setFormulas,
     required void Function(Map<String, MathParameter>) setParameters,
+    ValueChanged<List<MathSceneRecord>>? setSceneRecords,
     required void Function(MathDrawingSnapshot) restore,
   }) {
     if (_plot != null) throw StateError('Controller is already attached');
     _snapshot = initialSnapshot;
+    _sceneHistory = MathSceneHistory(initialSnapshot.sceneRecords);
     _plot = plot;
     _reset2D = reset2D;
     _reset3D = reset3D;
@@ -287,13 +378,19 @@ class MathDrawingController {
     _setView = setView;
     _setFormulas = setFormulas;
     _setParameters = setParameters;
+    _setSceneRecords = setSceneRecords;
     _restore = restore;
     final pendingRestore = _pendingRestore;
     _pendingRestore = null;
     if (pendingRestore != null) restore(pendingRestore);
   }
 
-  void publish(MathDrawingSnapshot snapshot) => _snapshot = snapshot;
+  void publish(MathDrawingSnapshot snapshot) {
+    if (!_sceneHistory.containsSnapshot(snapshot.sceneRecords)) {
+      _sceneHistory = MathSceneHistory(snapshot.sceneRecords);
+    }
+    _snapshot = snapshot;
+  }
 
   void detach() {
     _snapshot = null;
@@ -308,6 +405,7 @@ class MathDrawingController {
     _setView = null;
     _setFormulas = null;
     _setParameters = null;
+    _setSceneRecords = null;
     _restore = null;
   }
 }
