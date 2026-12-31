@@ -32,9 +32,6 @@ on:
       KEY_PASSWORD:
         required: false
 
-permissions:
-  contents: write
-
 jobs:
   build:
     name: Build ${{ matrix.label }}
