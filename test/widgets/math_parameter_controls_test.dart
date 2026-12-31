@@ -165,6 +165,38 @@ void main() {
     expect(changes.last, closeTo(0.6, 1e-12));
   });
 
+  testWidgets('slider pointer changes are distinct from keyboard changes', (
+    tester,
+  ) async {
+    final ordinaryChanges = <double>[];
+    final dragChanges = <double>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathParameterControls(
+            parameters: {'A': MathParameter(value: 0)},
+            onChanged: (_, parameter) => ordinaryChanges.add(parameter.value),
+            onDragChanged: (_, parameter) => dragChanges.add(parameter.value),
+          ),
+        ),
+      ),
+    );
+
+    final slider = find.byType(Slider);
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    await gesture.moveBy(const Offset(36, 0));
+    await tester.pump();
+    expect(dragChanges, isNotEmpty);
+    expect(ordinaryChanges, isEmpty);
+    await gesture.up();
+    await tester.pump();
+
+    await focusSlider(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(ordinaryChanges, isNotEmpty);
+  });
+
   testWidgets(
     'parameter ordinary labels stay readable after a default slider gesture',
     (tester) async => withSemantics(tester, () async {
