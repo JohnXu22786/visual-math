@@ -72,6 +72,11 @@ Future<void> _chooseFormulaAction(
   int rowIndex,
   String action,
 ) async {
+  if (find.byTooltip('公式操作').evaluate().isEmpty &&
+      find.text('公式').evaluate().isNotEmpty) {
+    await tester.tap(find.text('公式').first);
+    await tester.pumpAndSettle();
+  }
   await tester.ensureVisible(find.byTooltip('公式操作').at(rowIndex));
   await tester.tap(find.byTooltip('公式操作').at(rowIndex));
   await tester.pumpAndSettle();
@@ -700,6 +705,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('工具').first);
+    await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     actions.select3DTool(ConstructionTool.segment);
     await tester.pumpAndSettle();
@@ -790,11 +797,11 @@ void main() {
     },
   );
 
-  testWidgets('side-by-side toolbar fits a narrow embedded workspace', (
+  testWidgets('side-by-side toolbar fits a wide embedded workspace', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(160, 600);
+    tester.view.physicalSize = const Size(900, 600);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(
@@ -810,13 +817,35 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(tester.getRect(find.byType(Math3DToolbar)).width, lessThan(100));
-    expect(
-      tester
-          .getRect(find.text(ToolInfo.all[ConstructionTool.move]!.name))
-          .width,
-      greaterThan(0),
+    expect(tester.getRect(find.byType(Math3DToolbar)).width, lessThan(300));
+    expect(tester.getRect(find.byType(Math3DToolbar)).width, greaterThan(120));
+    expect(find.byType(Math3DToolbar), findsOneWidget);
+    expect(tester.getRect(find.byType(MathCanvas3D)).width, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow embedded workspaces keep panel controls tappable', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: const MathWorkspaceOptions(
+          show2D: false,
+          initialView: ViewMode.mode3D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          presentation: MathWorkspacePresentation(sideBySide3DTools: true),
+        ),
+      ),
     );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(Math3DToolbar)).width, greaterThan(280));
+    expect(find.text('工具').hitTestable(), findsOneWidget);
     expect(tester.getRect(find.byType(MathCanvas3D)).width, greaterThan(0));
     expect(tester.takeException(), isNull);
   });
@@ -1410,6 +1439,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('工具').first);
+      await tester.pumpAndSettle();
       final canvas = find.byType(MathCanvas3D);
       final state = tester.state<MathCanvas3DState>(canvas);
       state.setObjects([Object3D.sphere(center: Point3D.origin, radius: 1)]);
@@ -1465,6 +1496,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('3D').last);
         await tester.pumpAndSettle();
+        await tester.tap(find.text('工具').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('选择工具'));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text(ToolGroup.solids.label));
@@ -1505,6 +1538,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text('3D').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('工具').first);
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('选择工具'));
@@ -7773,7 +7808,9 @@ void editorInteractionTests() {
       'edited': true,
     });
     await tester.pump();
-    await tester.tap(find.byType(MathFormulaField).last);
+    final secondFormula = find.byType(MathFormulaField).last;
+    await tester.ensureVisible(secondFormula);
+    await tester.tap(secondFormula);
     await tester.pump();
     await tester.tap(find.byTooltip('测试删除公式 1'));
     await tester.pumpAndSettle();

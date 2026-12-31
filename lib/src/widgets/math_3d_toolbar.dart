@@ -144,7 +144,7 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
     String label(String source) => widget.labelResolver?.call(source) ?? source;
     final content = LayoutBuilder(
       builder: (context, toolbarBounds) {
-        final tightToolbar = toolbarBounds.maxWidth < 180;
+        final tightToolbar = toolbarBounds.maxWidth < 420;
         return Material(
           color: cs.surfaceContainerLow,
           child: Padding(
@@ -167,10 +167,10 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                       child: OutlinedButton(
                         onPressed: _openToolPicker,
                         style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 48),
+                          minimumSize: Size(0, tightToolbar ? 44 : 48),
                           padding: EdgeInsets.symmetric(
                             horizontal: tightToolbar ? 4 : 10,
-                            vertical: tightToolbar ? 2 : 4,
+                            vertical: tightToolbar ? 0 : 4,
                           ),
                           alignment: Alignment.centerLeft,
                           side: BorderSide(color: cs.outlineVariant),
@@ -265,6 +265,8 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                       Text(label('边数：')),
                       DropdownButton<int>(
                         isDense: true,
+                        iconSize: tightToolbar ? 16 : 24,
+                        padding: EdgeInsets.zero,
                         value: widget.polygonSides,
                         items: [
                           for (var n = 3; n <= 12; n++)
@@ -282,7 +284,12 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
                 if (widget.activeTool != ConstructionTool.move ||
                     widget.instruction?.isNotEmpty == true)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+                    padding: EdgeInsets.fromLTRB(
+                      tightToolbar ? 2 : 6,
+                      tightToolbar ? 0 : 4,
+                      tightToolbar ? 2 : 6,
+                      0,
+                    ),
                     child: Text(
                       widget.instructionIsResolved &&
                               widget.instruction?.isNotEmpty == true
@@ -310,12 +317,27 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportMaxHeight = MediaQuery.sizeOf(context).height * .45;
-        final maxHeight = constraints.maxHeight.isFinite
+        final textScaler = MediaQuery.textScalerOf(context)
+            .clamp(maxScaleFactor: 2.8);
+        final availableHeight = constraints.maxHeight.isFinite
             ? constraints.maxHeight.clamp(0.0, viewportMaxHeight).toDouble()
             : viewportMaxHeight;
-        return ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: SingleChildScrollView(primary: false, child: content),
+        final maxHeight = availableHeight < 120
+            ? availableHeight.clamp(0.0, 80.0).toDouble()
+            : availableHeight;
+        return Transform.scale(
+          scale: maxHeight < 100 ? .95 : 1,
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SingleChildScrollView(
+              primary: false,
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+                child: content,
+              ),
+            ),
+          ),
         );
       },
     );

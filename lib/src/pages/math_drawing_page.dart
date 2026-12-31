@@ -105,7 +105,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
   bool _autoColorCycleStarted = false;
   final _formulaListKey = GlobalKey();
   final ScrollController _formulaScroll = ScrollController();
-  Size? _workspaceSize;
   bool _showLocalAnalysis = false;
   final _analysisViewportRevision = ValueNotifier<int>(0);
   final TextEditingController _analysisXController = TextEditingController(
@@ -125,6 +124,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   bool _keyboardDismissalRequested = false;
   int _editorActivation = 0;
   bool _modeTouched = false;
+  Size? _lastWorkspaceViewportSize;
   static const _modePreference = 'math_drawing_mathematical_input';
   final Map<String, MathParameter> _parameters = {};
   String? _draggingParameter;
@@ -132,6 +132,20 @@ class MathDrawingPageState extends State<MathDrawingPage>
   List<FormulaEntry> _plottedFormulas = [];
   String? _analysisFormulaIdentity;
   bool _needsRestore3DReplot = false;
+  _WorkspacePanel? _panelFor2D = _WorkspacePanel.formula;
+  _WorkspacePanel? _panelFor3D = _WorkspacePanel.formula;
+  double _panelHeight2D = 220;
+  double _panelHeight3D = 220;
+  bool _panelHeightResized2D = false;
+  bool _panelHeightResized3D = false;
+
+  _WorkspacePanel? get _activePanel =>
+      _currentView == ViewMode.mode2D ? _panelFor2D : _panelFor3D;
+  double get _activePanelHeight =>
+      _currentView == ViewMode.mode2D ? _panelHeight2D : _panelHeight3D;
+  bool get _activePanelHeightWasResized => _currentView == ViewMode.mode2D
+      ? _panelHeightResized2D
+      : _panelHeightResized3D;
 
   void _invalidatePlots() {
     _drawingRevision++;
@@ -275,6 +289,22 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void initState() {
     super.initState();
     _currentView = widget.options.initialView;
+    final formulaPanelAvailable =
+        widget.options.showFormulaEditor ||
+        widget.options.formulaEditorBuilder != null ||
+        ((widget.options.showParameterControls ||
+                widget.options.parameterControlsBuilder != null) &&
+            _activeParameterNames.isNotEmpty);
+    if (!formulaPanelAvailable) {
+      _panelFor2D = null;
+      _panelFor3D = null;
+    }
+    if (!widget.options.show2D &&
+        widget.options.show3D &&
+        (widget.options.show3DTools ||
+            widget.options.threeDToolsBuilder != null)) {
+      _panelFor3D = _WorkspacePanel.tools;
+    }
     _tabController = TabController(
       length: 2,
       initialIndex: _currentView == ViewMode.mode2D ? 0 : 1,
@@ -341,6 +371,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final viewportSize = MediaQuery.sizeOf(context);
+    if (_lastWorkspaceViewportSize != null &&
+        _lastWorkspaceViewportSize != viewportSize &&
+        _keyboardOpen) {
+      _ensureActiveFormulaVisible();
+    }
+    _lastWorkspaceViewportSize = viewportSize;
     final route = ModalRoute.of(context);
     _notifySaveRouteChanged();
     if (route == _route) return;
@@ -937,6 +974,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _toolBeforeObjectToggle = null;
     }
     setState(() {
+      if ((widget.options.show3DTools ||
+              widget.options.threeDToolsBuilder != null) &&
+          _panelFor3D == _WorkspacePanel.formula) {
+        _panelFor3D = _WorkspacePanel.tools;
+      }
       if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
@@ -1173,6 +1215,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ..addAll(snapshot.parameters);
       _currentView = restoredView;
       _current3DTool = snapshot.activeTool;
+      if (restoredView == ViewMode.mode3D &&
+          snapshot.activeTool != ConstructionTool.move &&
+          (widget.options.show3DTools ||
+              widget.options.threeDToolsBuilder != null)) {
+        _panelFor3D = _WorkspacePanel.tools;
+      }
       _polygonSides = snapshot.polygonSides3D;
       _activeParameterNames = _parameters.keys.toSet();
     });
@@ -2518,7 +2566,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
     await _flushEditors();
     if (!mounted || (_tabController.index == 0) != (target == ViewMode.mode2D))
       return;
-    setState(() => _currentView = target);
+    setState(() {
+      _currentView = target;
+    });
     _syncController();
     if (target == ViewMode.mode3D) {
       final canvas = _canvas3DKey.currentState;
@@ -3307,6 +3357,36 @@ class MathDrawingPageState extends State<MathDrawingPage>
         } else {
           await editor?.focusInput(isCurrent: current);
         }
+        await WidgetsBinding.instance.endOfFrame;
+        if (current() && _keyboardOpen && row.rowKey.currentContext != null) {
+          await Scrollable.ensureVisible(
+            row.rowKey.currentContext!,
+            alignment: 1,
+            duration: const Duration(milliseconds: 120),
+          );
+        }
+      }
+    });
+  }
+
+  void _ensureActiveFormulaVisible() {
+    final row = _activeFormula;
+    if (row == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !_keyboardOpen || !_formulaScroll.hasClients) return;
+      var rowContext = row.rowKey.currentContext;
+      if (rowContext == null) {
+        final position = _formulaScroll.position;
+        _formulaScroll.jumpTo(position.maxScrollExtent);
+        await WidgetsBinding.instance.endOfFrame;
+        rowContext = row.rowKey.currentContext;
+      }
+      if (mounted && _keyboardOpen && rowContext != null) {
+        await Scrollable.ensureVisible(
+          rowContext,
+          alignment: 1,
+          duration: const Duration(milliseconds: 120),
+        );
       }
     });
   }
@@ -3786,87 +3866,209 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
     final workspace = LayoutBuilder(
       builder: (context, constraints) {
-        final presentation = widget.options.presentation;
-        final compact =
-            presentation.density == MathWorkspaceDensity.compact ||
-            constraints.maxWidth <
-                (presentation.responsiveBreakpoint > 0
-                    ? presentation.responsiveBreakpoint
-                    : MathWorkspacePresentation.defaultResponsiveBreakpoint);
-        if (_workspaceSize != constraints.biggest) {
-          _workspaceSize = constraints.biggest;
-          if (_keyboardVisible && _activeFormula != null) {
-            _ensureFormulaVisible(_activeFormula!);
-          }
-        }
-        final reserveRow =
-            widget.options.presentation.reserveFormulaRow &&
-            widget.options.showFormulaEditor;
-        final selectorMinHeight = _keyboardVisible
-            ? (compact
-                  ? 220
-                  : reserveRow
-                  ? 180
-                  : 104)
-            : reserveRow
-            ? 104
-            : 48;
-        final hasViewSelector =
+        final keyboardOpen = _keyboardOpen;
+        final hasModeSelector =
             widget.options.show2D &&
             widget.options.show3D &&
             (widget.options.viewSelectorBuilder != null ||
-                (widget.options.showViewSelector &&
-                    constraints.maxHeight >= selectorMinHeight));
-        // A host may request a low breakpoint, but the split still needs room
-        // for the minimum formula panel and a useful plot viewport.
-        final hasFormulaPanel =
+                widget.options.showViewSelector);
+        final parameterPanelAvailable =
+            (widget.options.showParameterControls ||
+                widget.options.parameterControlsBuilder != null) &&
+            _activeParameterNames.isNotEmpty;
+        final hostCanvasOnlyComposition =
+            !widget.options.showScaffold &&
+            !widget.options.showAppBar &&
+            widget.options.appBarBuilder == null &&
+            widget.options.viewSelectorBuilder != null &&
+            !widget.options.showFormulaEditor &&
+            widget.options.formulaEditorBuilder == null &&
+            !widget.options.show3DTools &&
+            widget.options.threeDToolsBuilder == null &&
+            !widget.options.show2DCanvasActions &&
+            widget.options.canvas2DActionsBuilder == null &&
+            !parameterPanelAvailable;
+        final hasPanels =
+            !hostCanvasOnlyComposition ||
             widget.options.showFormulaEditor ||
             widget.options.formulaEditorBuilder != null ||
-            ((widget.options.showParameterControls ||
-                    widget.options.parameterControlsBuilder != null) &&
-                _activeParameterNames.isNotEmpty);
+            widget.options.show3DTools ||
+            widget.options.threeDToolsBuilder != null ||
+            widget.options.show2DCanvasActions ||
+            widget.options.canvas2DActionsBuilder != null ||
+            parameterPanelAvailable;
+        final presentation = widget.options.presentation;
+        final breakpoint = presentation.responsiveBreakpoint > 0
+            ? presentation.responsiveBreakpoint
+            : MathWorkspacePresentation.defaultResponsiveBreakpoint;
+        final compact =
+            presentation.density == MathWorkspaceDensity.compact ||
+            constraints.maxWidth < breakpoint;
+        final viewport = MediaQuery.sizeOf(context);
+        final systemKeyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+        final keyboardCompactViewport = viewport.height < 500;
+        final panel = _activePanel;
+        final reserveFormulaRow =
+            keyboardOpen &&
+            widget.options.presentation.reserveFormulaRow &&
+            panel == _WorkspacePanel.formula;
+        final showModeSelector =
+            hasModeSelector &&
+            (!keyboardOpen || !keyboardCompactViewport) &&
+            !systemKeyboardOpen &&
+            !reserveFormulaRow &&
+            constraints.maxHeight >= 76;
+        final customSelectorAtShortHeight =
+            hasModeSelector &&
+            (!keyboardOpen || !keyboardCompactViewport) &&
+            !systemKeyboardOpen &&
+            !showModeSelector &&
+            widget.options.viewSelectorBuilder != null;
+        final showPanelTabs =
+            hasPanels &&
+            !keyboardOpen &&
+            !systemKeyboardOpen &&
+            !reserveFormulaRow &&
+            constraints.maxHeight >= 240 &&
+            constraints.maxHeight >=
+                (customSelectorAtShortHeight ? 108.0 : 76.0);
+        final canShowPanel =
+            panel != null &&
+            !(_currentView == ViewMode.mode3D &&
+                viewport.height < 300 &&
+                constraints.maxWidth < 360 &&
+                panel == _WorkspacePanel.formula) &&
+            (reserveFormulaRow ||
+                (constraints.maxHeight >= 72 &&
+                    (showPanelTabs ||
+                        panel == _WorkspacePanel.formula ||
+                        (panel == _WorkspacePanel.tools &&
+                            _currentView == ViewMode.mode3D) ||
+                        (keyboardOpen &&
+                            constraints.maxHeight >= 300 &&
+                            panel == _WorkspacePanel.formula))));
+        final viewportLandscape =
+            viewport.width / dart_math.max(1.0, viewport.height) >= 1.15;
         final hostOwnedFormulaComposition =
             presentation.responsiveBreakpoint <= 0 &&
             widget.options.formulaEditorBuilder != null &&
             !widget.options.showFormulaEditor;
-        // Base orientation on the stable viewport shape, not the area left
-        // after the software keyboard or host navigation bars are applied.
-        final viewport = MediaQuery.sizeOf(context);
-        final viewportLandscape =
-            viewport.width / dart_math.max(1.0, viewport.height) >= 1.15;
-        final wideLayout =
-            !compact &&
-            viewportLandscape &&
+        final sideBySideTools =
+            _currentView == ViewMode.mode3D &&
+            panel == _WorkspacePanel.tools &&
             constraints.maxWidth >= 620 &&
-            !hostOwnedFormulaComposition;
-        final formulaPanel = _buildFormulaPanel(cs);
-        final keyboardOpen = _keyboardOpen;
-        final shortWideLandscape =
-            !compact && viewport.width >= 600 && constraints.maxHeight <= 400;
-        final keyboardPreferredHeight = shortWideLandscape
-            ? 248.0
-            : dart_math.max(
-                mathKeyboardHeightForViewport(viewport.height),
-                // Four 24 dp key rows plus compact chrome and gaps.
-                constraints.maxHeight >= 440
-                    ? 220.0 + MediaQuery.paddingOf(context).bottom
-                    : 0.0,
-              );
-        final nativeKeyboardVisible =
-            MediaQuery.viewInsetsOf(context).bottom > 0;
-        final minimumCanvasHeight =
-            constraints.maxHeight > 0 && !nativeKeyboardVisible ? 50.0 : 0.0;
-        final keyboardReservedHeight = wideLayout
-            ? (hasFormulaPanel ? 56.0 : 0.0)
-            : (hasViewSelector ? 48.0 : 0.0) +
-                  (hasFormulaPanel ? 48.0 : 0.0) +
-                  minimumCanvasHeight;
-        final keyboardHeightLimit = dart_math.max(
+            !compact &&
+            presentation.sideBySide3DTools;
+        final wideRail =
+            sideBySideTools ||
+            (!compact &&
+                viewportLandscape &&
+                constraints.maxWidth >= 620 &&
+                hasPanels &&
+                (widget.options.showFormulaEditor ||
+                    widget.options.formulaEditorBuilder != null) &&
+                (!hostOwnedFormulaComposition || keyboardOpen));
+        final minimumCanvasHeight = wideRail
+            ? 0.0
+            : constraints.maxHeight < 300 && viewport.width < 420
+            ? 80.0
+            : 24.0;
+        final selectorHeight = showModeSelector
+            ? (constraints.maxHeight < 120 ? 36.0 : 48.0)
+            : customSelectorAtShortHeight
+            ? 32.0
+            : 0.0;
+        final panelTabsHeight = showPanelTabs ? 52.0 : 0.0;
+        final resizeHandleHeight =
+            canShowPanel &&
+                !keyboardOpen &&
+                !systemKeyboardOpen &&
+                constraints.maxHeight >= 168
+            ? 20.0
+            : 0.0;
+        final requestedKeyboardHeight = keyboardOpen
+            ? mathKeyboardHeightForViewport(MediaQuery.sizeOf(context).height)
+            : 0.0;
+        final keyboardPreferredHeight = reserveFormulaRow
+            ? viewportLandscape && constraints.maxHeight >= 300
+                  ? dart_math.min(
+                      dart_math.max(requestedKeyboardHeight, 240.0),
+                      dart_math.max(
+                        0.0,
+                        constraints.maxHeight - (wideRail ? 52.0 : 80.0),
+                      ),
+                    )
+                  : dart_math.min(
+                      requestedKeyboardHeight,
+                      dart_math.max(0.0, constraints.maxHeight - 80),
+                    )
+            : keyboardOpen && viewportLandscape && constraints.maxWidth >= 620
+            ? dart_math.max(requestedKeyboardHeight, 240.0)
+            : keyboardOpen &&
+                  constraints.maxHeight >= 300 &&
+                  (viewport.height >= 500 ||
+                      viewport.width / dart_math.max(1.0, viewport.height) >=
+                          1.15)
+            ? dart_math.max(requestedKeyboardHeight, 240.0)
+            : requestedKeyboardHeight;
+        final maxPanelHeight = dart_math.max(
           0.0,
-          constraints.maxHeight - keyboardReservedHeight,
+          constraints.maxHeight -
+              selectorHeight -
+              panelTabsHeight -
+              resizeHandleHeight -
+              minimumCanvasHeight -
+              keyboardPreferredHeight,
         );
+        final requestedPanelHeight = compact && !_activePanelHeightWasResized
+            ? dart_math.min(
+                _activePanelHeight,
+                constraints.maxWidth < 360
+                    ? 176.0
+                    : _formulas.length > 1 || _activeParameterNames.isNotEmpty
+                    ? 220.0
+                    : 72.0,
+              )
+            : _activePanelHeight;
+        final panelHeight = canShowPanel
+            ? _currentView == ViewMode.mode3D &&
+                      compact &&
+                      viewport.height < 300 &&
+                      panel == _WorkspacePanel.formula
+                  ? 48.0
+                  : systemKeyboardOpen
+                  ? 52.0
+                  : keyboardOpen && panel == _WorkspacePanel.formula
+                  ? _currentView == ViewMode.mode3D && compact
+                        ? 52.0
+                        : widget.options.formulaEditorBuilder != null ||
+                              _formulas.length > 1 ||
+                              _activeParameterNames.isNotEmpty
+                        ? dart_math.min(requestedPanelHeight, maxPanelHeight)
+                        : 52.0
+                  : requestedPanelHeight
+                        .clamp(
+                          dart_math.min(compact ? 64.0 : 96.0, maxPanelHeight),
+                          maxPanelHeight,
+                        )
+                        .toDouble()
+            : 0.0;
+        final visiblePanelHeight = constraints.maxHeight < 200
+            ? dart_math.min(panelHeight, 80.0)
+            : panelHeight;
         final keyboardHeight = keyboardOpen
-            ? keyboardPreferredHeight.clamp(0.0, keyboardHeightLimit).toDouble()
+            ? dart_math.min(
+                keyboardPreferredHeight,
+                dart_math.max(
+                  0.0,
+                  constraints.maxHeight -
+                      selectorHeight -
+                      panelTabsHeight -
+                      resizeHandleHeight -
+                      minimumCanvasHeight -
+                      panelHeight,
+                ),
+              )
             : 0.0;
         final keyboard = keyboardOpen
             ? SizedBox(
@@ -3879,96 +4081,86 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 ),
               )
             : const SizedBox.shrink();
-        final selector = hasViewSelector
-            ? Focus(
-                onKeyEvent: (_, event) => _handle3DWorkspaceKeyEvent(event),
-                child: _workspaceRegion(
-                  widget.options.viewSelectorBuilder,
-                  widget.options.showViewSelector
-                      ? _buildTabBar(cs)
-                      : const SizedBox.shrink(),
-                ),
-              )
-            : const SizedBox.shrink();
-        Widget content;
-        if (wideLayout && (hasFormulaPanel || keyboardOpen)) {
-          final leftWidth = (constraints.maxWidth * 0.36).clamp(300.0, 390.0);
-          content = Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        final canvas = Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: _buildAvailableCanvases(
+            cs,
+            panelOwns2DActions:
+                canShowPanel &&
+                panel == _WorkspacePanel.tools &&
+                _currentView == ViewMode.mode2D,
+          ),
+        );
+        if (wideRail) {
+          return Column(
             children: [
-              SizedBox(
-                width: leftWidth,
-                child: Column(
-                  children: [
-                    if (hasFormulaPanel)
-                      Expanded(
-                        child: Padding(
-                          padding: constraints.maxHeight - keyboardHeight < 76
-                              ? const EdgeInsets.symmetric(horizontal: 8)
-                              : const EdgeInsets.fromLTRB(12, 12, 8, 8),
-                          child: formulaPanel,
-                        ),
-                      ),
-                    if (keyboardOpen) keyboard,
-                  ],
-                ),
-              ),
-              const VerticalDivider(width: 1, thickness: 1),
-              Expanded(
-                child: Column(
-                  children: [
-                    if (hasViewSelector) selector,
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: _buildAvailableCanvases(cs),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        } else {
-          final remaining = dart_math.max(
-            0.0,
-            constraints.maxHeight - (hasViewSelector ? 48 : 0) - keyboardHeight,
-          );
-          // Let a short list shrink to its content. A taller one scrolls
-          // within the same budget, including all parameter controls.
-          final phoneFormulaHeight =
-              (hostOwnedFormulaComposition
-                      ? constraints.maxHeight * (keyboardOpen ? 0.28 : 0.4)
-                      : dart_math.max(56.0, remaining / 3))
-                  .clamp(
-                    0.0,
-                    dart_math.max(0.0, remaining - minimumCanvasHeight),
-                  )
-                  .toDouble();
-          content = Column(
-            children: [
-              if (hasViewSelector) selector,
-              if (hasFormulaPanel)
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: phoneFormulaHeight),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: formulaPanel,
+              if (hasModeSelector &&
+                  (showModeSelector ||
+                      widget.options.viewSelectorBuilder != null))
+                SizedBox(
+                  height: selectorHeight,
+                  child: _workspaceRegion(
+                    widget.options.viewSelectorBuilder,
+                    widget.options.showViewSelector && showModeSelector
+                        ? _buildTabBar(cs)
+                        : const SizedBox.shrink(),
                   ),
                 ),
               Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: _buildAvailableCanvases(cs),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: sideBySideTools
+                          ? (constraints.maxWidth * .30).clamp(80.0, 300.0)
+                          : (constraints.maxWidth * .34).clamp(300.0, 390.0),
+                      child: Column(
+                        children: [
+                          if (showPanelTabs) _buildWorkspacePanelTabs(cs),
+                          if (canShowPanel)
+                            SizedBox(
+                              height: visiblePanelHeight,
+                              child: _buildWorkspacePanel(cs, panel),
+                            ),
+                          if (resizeHandleHeight > 0)
+                            _buildPanelResizeHandle(cs, maxPanelHeight),
+                          if (keyboardOpen)
+                            Flexible(fit: FlexFit.loose, child: keyboard),
+                        ],
+                      ),
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: canvas),
+                  ],
                 ),
               ),
-              if (keyboardOpen) keyboard,
+              if (keyboardOpen) _buildFallbackEditor(),
             ],
           );
         }
         return Column(
           children: [
-            Expanded(child: content),
+            if (hasModeSelector &&
+                (showModeSelector ||
+                    widget.options.viewSelectorBuilder != null))
+              SizedBox(
+                height: selectorHeight,
+                child: _workspaceRegion(
+                  widget.options.viewSelectorBuilder,
+                  widget.options.showViewSelector && showModeSelector
+                      ? _buildTabBar(cs)
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            if (showPanelTabs) _buildWorkspacePanelTabs(cs),
+            if (canShowPanel)
+              SizedBox(
+                height: visiblePanelHeight,
+                child: _buildWorkspacePanel(cs, panel),
+              ),
+            if (resizeHandleHeight > 0)
+              _buildPanelResizeHandle(cs, maxPanelHeight),
+            Expanded(child: canvas),
+            if (keyboardOpen) keyboard,
             if (keyboardOpen) _buildFallbackEditor(),
           ],
         );
@@ -3996,6 +4188,350 @@ class MathDrawingPageState extends State<MathDrawingPage>
             body: workspace,
           )
         : workspace;
+  }
+
+  Widget _buildWorkspacePanelTabs(ColorScheme cs) {
+    const panels = [
+      (_WorkspacePanel.formula, '公式', Icons.functions),
+      (_WorkspacePanel.tools, '工具', Icons.build_outlined),
+      (_WorkspacePanel.table, '表格', Icons.table_chart_outlined),
+      (_WorkspacePanel.data, '数据', Icons.query_stats),
+    ];
+    return RepaintBoundary(
+      key: const Key('workspace-panel-tabs'),
+      child: Container(
+        height: 52,
+        color: cs.surfaceContainerLow,
+        child: Row(
+          children: [
+            for (final item in panels)
+              Builder(
+                builder: (context) {
+                  final enabled = switch (item.$1) {
+                    _WorkspacePanel.formula =>
+                      widget.options.showFormulaEditor ||
+                          widget.options.formulaEditorBuilder != null ||
+                          ((widget.options.showParameterControls ||
+                                  widget.options.parameterControlsBuilder !=
+                                      null) &&
+                              _activeParameterNames.isNotEmpty),
+                    _WorkspacePanel.tools =>
+                      _currentView == ViewMode.mode3D
+                          ? widget.options.show3DTools ||
+                                widget.options.threeDToolsBuilder != null
+                          : widget.options.show2DCanvasActions ||
+                                widget.options.canvas2DActionsBuilder != null,
+                    _WorkspacePanel.table || _WorkspacePanel.data => true,
+                  };
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 3,
+                        vertical: 5,
+                      ),
+                      child: Semantics(
+                        button: true,
+                        enabled: enabled,
+                        selected: enabled && _activePanel == item.$1,
+                        label: item.$2,
+                        child: Tooltip(
+                          message: item.$2,
+                          child: Opacity(
+                            opacity: enabled ? 1 : .38,
+                            child: Material(
+                              color: enabled && _activePanel == item.$1
+                                  ? cs.secondaryContainer
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(24),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(24),
+                                onTap: enabled
+                                    ? () => unawaited(
+                                        _selectWorkspacePanel(item.$1),
+                                      )
+                                    : null,
+                                child: SizedBox(
+                                  height: 40,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(item.$3, size: 18),
+                                          const SizedBox(width: 5),
+                                          Text(item.$2, maxLines: 1),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _selectWorkspacePanel(_WorkspacePanel requested) async {
+    final closingFormula =
+        requested == _WorkspacePanel.formula &&
+        _activePanel == _WorkspacePanel.formula;
+    if (_keyboardOpen &&
+        (requested != _WorkspacePanel.formula || closingFormula)) {
+      _dismissKeyboard();
+      await _flushEditors();
+      if (!mounted) return;
+    }
+    setState(() {
+      final next = _activePanel == requested ? null : requested;
+      if (_currentView == ViewMode.mode2D) {
+        _panelFor2D = next;
+      } else {
+        _panelFor3D = next;
+      }
+    });
+  }
+
+  Widget _buildPanelResizeHandle(ColorScheme cs, double maximum) =>
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onVerticalDragUpdate: (details) {
+          final next = (_activePanelHeight + details.delta.dy)
+              .clamp(96.0, dart_math.max(96.0, maximum))
+              .toDouble();
+          setState(() {
+            if (_currentView == ViewMode.mode2D) {
+              _panelHeight2D = next;
+              _panelHeightResized2D = true;
+            } else {
+              _panelHeight3D = next;
+              _panelHeightResized3D = true;
+            }
+          });
+        },
+        child: SizedBox(
+          key: const Key('workspace-panel-resize'),
+          height: 20,
+          child: Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: cs.outlineVariant,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  Widget _buildWorkspacePanel(ColorScheme cs, _WorkspacePanel panel) =>
+      switch (panel) {
+        _WorkspacePanel.formula => _buildFormulaPanel(cs),
+        _WorkspacePanel.tools => _buildToolsPanel(cs),
+        _WorkspacePanel.table => _buildSampleTable(cs),
+        _WorkspacePanel.data => _buildDataPanel(cs),
+      };
+
+  void _fit2DCanvas() {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.fitToView();
+    } else {
+      _canvasKey.currentState?.fitToView();
+    }
+  }
+
+  void _zoomIn2DCanvas() {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.zoomIn();
+    } else {
+      _canvasKey.currentState?.zoomIn();
+    }
+  }
+
+  void _zoomOut2DCanvas() {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.zoomOut();
+    } else {
+      _canvasKey.currentState?.zoomOut();
+    }
+  }
+
+  Widget _buildToolsPanel(ColorScheme cs) {
+    if (_currentView == ViewMode.mode3D) {
+      return _build3DToolsPanel(cs);
+    }
+    return _workspaceRegion(
+      widget.options.canvas2DActionsBuilder,
+      widget.options.show2DCanvasActions
+          ? Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                _panelAction(
+                  cs,
+                  '适合视图',
+                  Icons.filter_center_focus,
+                  _fit2DCanvas,
+                ),
+                _panelAction(cs, '放大', Icons.zoom_in, _zoomIn2DCanvas),
+                _panelAction(cs, '缩小', Icons.zoom_out, _zoomOut2DCanvas),
+                _panelAction(cs, '绘制公式', Icons.play_arrow, _plotExplicitly),
+              ],
+            )
+          : const SizedBox.shrink(),
+    );
+  }
+
+  Widget _panelAction(
+    ColorScheme cs,
+    String label,
+    IconData icon,
+    VoidCallback action,
+  ) => TextButton.icon(onPressed: action, icon: Icon(icon), label: Text(label));
+
+  Widget _build3DToolsPanel(ColorScheme cs) => _workspaceRegion(
+    widget.options.threeDToolsBuilder,
+    widget.options.show3DTools
+        ? Math3DToolbar(
+            key: _math3DToolbarKey,
+            activeTool: _current3DTool,
+            polygonSides: _polygonSides,
+            labelResolver: widget.options.presentation.labels.resolve,
+            onPolygonSidesChanged: _setPolygonSides,
+            instruction: _current3DTool == ConstructionTool.move
+                ? null
+                : _currentToolInstruction(),
+            instructionIsResolved: true,
+            labelsVisible:
+                _canvas3DKey.currentState?.showLabels ??
+                _restoredSnapshot?.showLabels3D ??
+                true,
+            onToolSelected: _select3DTool,
+          )
+        : const SizedBox.shrink(),
+  );
+
+  List<(String, double)> _sampledValues() {
+    final result = <(String, double)>[];
+    for (final formula in _formulas) {
+      final source = formula.controller.text.trim();
+      if (source.isEmpty) continue;
+      final parameters = {
+        for (final name in _activeParameterNames)
+          if (_parameters[name] != null) name: _parameters[name]!.value,
+      };
+      if (_currentView == ViewMode.mode3D) {
+        final expression = Expression3D.surface(
+          source,
+          parameterValues: parameters,
+        );
+        if (!expression.isValid ||
+            expression.type != Expression3DType.surface) {
+          continue;
+        }
+        for (var index = -5; index <= 5; index++) {
+          final x = index.toDouble();
+          final z = expression.evaluateSurface(x, 0);
+          if (z.isFinite) result.add(('${formula.id}:$x', z));
+        }
+      } else {
+        final expression = MathExpression.fromInput(
+          source,
+          parameterValues: parameters,
+        );
+        if (!expression.isValid ||
+            expression.type != MathExpressionType.explicit) {
+          continue;
+        }
+        for (var index = -5; index <= 5; index++) {
+          final x = index.toDouble();
+          final y = expression.evaluator(x);
+          if (y.isFinite) result.add(('${formula.id}:$x', y));
+        }
+      }
+    }
+    return result;
+  }
+
+  Widget _buildSampleTable(ColorScheme cs) {
+    final rows = _sampledValues();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.vertical,
+        child: DataTable(
+          columns: [
+            const DataColumn(label: Text('公式 / x')),
+            DataColumn(
+              label: Text(_currentView == ViewMode.mode3D ? 'z (y=0)' : 'y'),
+            ),
+          ],
+          rows: rows.isEmpty
+              ? const [
+                  DataRow(
+                    cells: [DataCell(Text('暂无可采样公式')), DataCell(Text(''))],
+                  ),
+                ]
+              : [
+                  for (final row in rows)
+                    DataRow(
+                      cells: [
+                        DataCell(
+                          Text(
+                            '公式 ${_formulas.indexWhere((formula) => formula.id == row.$1.split(':').first) + 1} · x=${row.$1.split(':').last}',
+                          ),
+                        ),
+                        DataCell(Text(row.$2.toStringAsPrecision(5))),
+                      ],
+                    ),
+                ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDataPanel(ColorScheme cs) {
+    final values = _sampledValues().map((row) => row.$2).toList()..sort();
+    if (values.isEmpty) {
+      return const Center(child: Text('统计 · 暂无可统计样本'));
+    }
+    final mean = values.reduce((a, b) => a + b) / values.length;
+    final median = values.length.isOdd
+        ? values[values.length ~/ 2]
+        : (values[values.length ~/ 2 - 1] + values[values.length ~/ 2]) / 2;
+    return ListView(
+      scrollDirection: Axis.horizontal,
+      children: [
+        Center(
+          child: Wrap(
+            spacing: 16,
+            children: [
+              Chip(label: Text('统计  n=${values.length}')),
+              Chip(label: Text('均值  ${mean.toStringAsPrecision(5)}')),
+              Chip(label: Text('中位数  ${median.toStringAsPrecision(5)}')),
+              Chip(label: Text('最小值  ${values.first.toStringAsPrecision(5)}')),
+              Chip(label: Text('最大值  ${values.last.toStringAsPrecision(5)}')),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _workspaceRegion(
@@ -4042,10 +4578,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
-  Widget _buildAvailableCanvases(ColorScheme cs) => Stack(
+  Widget _buildAvailableCanvases(
+    ColorScheme cs, {
+    bool panelOwns2DActions = false,
+  }) => Stack(
     fit: StackFit.expand,
     children: [
-      _buildCanvasContent(cs),
+      _buildCanvasContent(cs, panelOwns2DActions: panelOwns2DActions),
       Center(
         child: ValueListenableBuilder<String?>(
           valueListenable: _keyboardNotice,
@@ -4075,14 +4614,22 @@ class MathDrawingPageState extends State<MathDrawingPage>
     ],
   );
 
-  Widget _buildCanvasContent(ColorScheme cs) {
+  Widget _buildCanvasContent(
+    ColorScheme cs, {
+    bool panelOwns2DActions = false,
+  }) {
     if (widget.options.show2D && widget.options.show3D) {
       return IndexedStack(
         index: _currentView == ViewMode.mode2D ? 0 : 1,
-        children: [_buildCanvas(cs), _build3DCanvas(cs)],
+        children: [
+          _buildCanvas(cs, panelOwns2DActions: panelOwns2DActions),
+          _build3DCanvas(cs),
+        ],
       );
     }
-    return widget.options.show2D ? _buildCanvas(cs) : _build3DCanvas(cs);
+    return widget.options.show2D
+        ? _buildCanvas(cs, panelOwns2DActions: panelOwns2DActions)
+        : _build3DCanvas(cs);
   }
 
   Widget _buildKeyboard() {
@@ -4264,60 +4811,63 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Widget _buildTabBar(ColorScheme cs) {
-    return Container(
-      color: cs.surfaceContainerLow,
-      child: TabBar(
-        controller: _tabController,
-        tabs: [
-          Tab(
-            child: Semantics(
-              label: widget.options.presentation.labels.resolve(
-                widget.options.presentation.labels.view2D,
-              ),
-              button: true,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.show_chart, size: 18),
-                  SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      widget.options.presentation.labels.resolve(
-                        widget.options.presentation.labels.view2D,
+    return Focus(
+      onKeyEvent: (_, event) => _handle3DWorkspaceKeyEvent(event),
+      child: Container(
+        color: cs.surfaceContainerLow,
+        child: TabBar(
+          controller: _tabController,
+          tabs: [
+            Tab(
+              child: Semantics(
+                label: widget.options.presentation.labels.resolve(
+                  widget.options.presentation.labels.view2D,
+                ),
+                button: true,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.show_chart, size: 18),
+                    SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        widget.options.presentation.labels.resolve(
+                          widget.options.presentation.labels.view2D,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          Tab(
-            child: Semantics(
-              label: widget.options.presentation.labels.resolve(
-                widget.options.presentation.labels.view3D,
-              ),
-              button: true,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.view_in_ar, size: 18),
-                  SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      widget.options.presentation.labels.resolve(
-                        widget.options.presentation.labels.view3D,
+            Tab(
+              child: Semantics(
+                label: widget.options.presentation.labels.resolve(
+                  widget.options.presentation.labels.view3D,
+                ),
+                button: true,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.view_in_ar, size: 18),
+                    SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        widget.options.presentation.labels.resolve(
+                          widget.options.presentation.labels.view3D,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -4651,59 +5201,62 @@ class MathDrawingPageState extends State<MathDrawingPage>
   // Canvas (2D)
   // ==================================================================
 
-  Widget _buildCanvas(ColorScheme cs) {
-    final defaultActions = _workspaceRegion(
-      widget.options.canvas2DActionsBuilder,
-      widget.options.show2DCanvasActions
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _floatingControl(
-                  icon: Icons.filter_center_focus,
-                  tooltip: widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.fit2DCanvas,
-                  ),
-                  onPressed: () {
-                    final controller = widget.controller;
-                    if (controller != null) {
-                      controller.fitToView();
-                    } else {
-                      _canvasKey.currentState?.fitToView();
-                    }
-                  },
-                ),
-                _floatingControl(
-                  icon: Icons.zoom_in,
-                  tooltip: widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.zoomIn,
-                  ),
-                  onPressed: () {
-                    final controller = widget.controller;
-                    if (controller != null) {
-                      controller.zoomIn();
-                    } else {
-                      _canvasKey.currentState?.zoomIn();
-                    }
-                  },
-                ),
-                _floatingControl(
-                  icon: Icons.zoom_out,
-                  tooltip: widget.options.presentation.labels.resolve(
-                    widget.options.presentation.labels.zoomOut,
-                  ),
-                  onPressed: () {
-                    final controller = widget.controller;
-                    if (controller != null) {
-                      controller.zoomOut();
-                    } else {
-                      _canvasKey.currentState?.zoomOut();
-                    }
-                  },
-                ),
-              ],
-            )
-          : const SizedBox.shrink(),
-    );
+  Widget _buildCanvas(ColorScheme cs, {bool panelOwns2DActions = false}) {
+    final panelOwnsActions = panelOwns2DActions;
+    final defaultActions = panelOwnsActions
+        ? const SizedBox.shrink()
+        : _workspaceRegion(
+            widget.options.canvas2DActionsBuilder,
+            widget.options.show2DCanvasActions
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _floatingControl(
+                        icon: Icons.filter_center_focus,
+                        tooltip: widget.options.presentation.labels.resolve(
+                          widget.options.presentation.labels.fit2DCanvas,
+                        ),
+                        onPressed: () {
+                          final controller = widget.controller;
+                          if (controller != null) {
+                            controller.fitToView();
+                          } else {
+                            _canvasKey.currentState?.fitToView();
+                          }
+                        },
+                      ),
+                      _floatingControl(
+                        icon: Icons.zoom_in,
+                        tooltip: widget.options.presentation.labels.resolve(
+                          widget.options.presentation.labels.zoomIn,
+                        ),
+                        onPressed: () {
+                          final controller = widget.controller;
+                          if (controller != null) {
+                            controller.zoomIn();
+                          } else {
+                            _canvasKey.currentState?.zoomIn();
+                          }
+                        },
+                      ),
+                      _floatingControl(
+                        icon: Icons.zoom_out,
+                        tooltip: widget.options.presentation.labels.resolve(
+                          widget.options.presentation.labels.zoomOut,
+                        ),
+                        onPressed: () {
+                          final controller = widget.controller;
+                          if (controller != null) {
+                            controller.zoomOut();
+                          } else {
+                            _canvasKey.currentState?.zoomOut();
+                          }
+                        },
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          );
     final defaultOverlay =
         widget.options.show2DCanvasActions ||
             widget.options.canvas2DActionsBuilder != null
@@ -5475,34 +6028,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   // ==================================================================
 
   Widget _build3DCanvas(ColorScheme cs) {
-    final tools = _workspaceRegion(
-      widget.options.threeDToolsBuilder,
-      widget.options.show3DTools
-          ? Math3DToolbar(
-              key: _math3DToolbarKey,
-              activeTool: _current3DTool,
-              polygonSides: _polygonSides,
-              labelResolver: widget.options.presentation.labels.resolve,
-              onPolygonSidesChanged: _setPolygonSides,
-              instruction: _current3DTool == ConstructionTool.move
-                  ? null
-                  : _currentToolInstruction(),
-              instructionIsResolved: true,
-              labelsVisible:
-                  _canvas3DKey.currentState?.showLabels ??
-                  _restoredSnapshot?.showLabels3D ??
-                  true,
-              onToolSelected: _select3DTool,
-            )
-          : const SizedBox.shrink(),
-    );
     return LayoutBuilder(
       builder: (context, bounds) {
-        final sideBySide =
-            widget.options.presentation.sideBySide3DTools ||
-            (widget.options.threeDToolsBuilder == null &&
-                bounds.maxHeight < 120 &&
-                bounds.maxWidth >= 260);
         return Focus(
           autofocus:
               _currentView == ViewMode.mode3D &&
@@ -5513,29 +6040,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
               behavior: HitTestBehavior.translucent,
               onPointerDown: (_) => Focus.of(regionContext).requestFocus(),
               child: Flex(
-                direction: sideBySide ? Axis.horizontal : Axis.vertical,
+                direction: Axis.vertical,
                 children: [
-                  if (widget.options.show3DTools ||
-                      widget.options.threeDToolsBuilder != null)
-                    if (sideBySide)
-                      Flexible(
-                        child: SingleChildScrollView(
-                          primary: false,
-                          child: tools,
-                        ),
-                      )
-                    else if (widget.options.threeDToolsBuilder != null)
-                      tools
-                    else
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: bounds.maxHeight * .45,
-                        ),
-                        child: SingleChildScrollView(
-                          primary: false,
-                          child: tools,
-                        ),
-                      ),
                   // 3D canvas
                   Expanded(
                     child: Padding(
@@ -5631,6 +6137,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 }
+
+enum _WorkspacePanel { formula, tools, table, data }
 
 // Read the live snapshot at pop time because canvas gestures can change it
 // without rebuilding the workspace. On a root route, keyboard visibility
