@@ -14,6 +14,8 @@ Object? _decode(JSAny? value) =>
     value == null ? null : jsonDecode(_encode(value));
 
 Widget buildMathEditor({
+  required bool blockNetworkLoads,
+  required String editorAssetPath,
   required bool obscured,
   required bool Function(Future<dynamic> Function(String, List<Object>))
   onCreated,
@@ -65,7 +67,7 @@ Widget buildMathEditor({
       onError();
     }
   });
-  frame.src = 'assets/packages/visual_math/assets/vendor/mathlive/editor.html';
+  frame.src = 'assets/$editorAssetPath';
 });
 
 class _EditorFrame extends StatefulWidget {

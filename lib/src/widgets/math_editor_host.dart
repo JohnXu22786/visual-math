@@ -7,6 +7,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'linux_webkit.dart';
 
 Widget buildMathEditor({
+  required bool blockNetworkLoads,
+  required String editorAssetPath,
   required bool obscured,
   required bool Function(Future<dynamic> Function(String, List<Object>))
   onCreated,
@@ -25,7 +27,7 @@ Widget buildMathEditor({
                 'window.stroomMath.$method(${args.map(jsonEncode).join(', ')})',
           ),
         ))
-          await page.loadEditor();
+          await page.loadEditor(editorAssetPath);
       },
       onLoaded: (page) async {
         await page.evaluateJavascript(
@@ -54,10 +56,12 @@ Widget buildMathEditor({
   return Listener(
     onPointerDown: (_) => onPointerDown(),
     child: InAppWebView(
-      initialFile: 'packages/visual_math/assets/vendor/mathlive/editor.html',
+      initialFile: editorAssetPath,
       initialSettings: InAppWebViewSettings(
         javaScriptEnabled: true,
-        blockNetworkLoads: true,
+        blockNetworkLoads: blockNetworkLoads,
+        useShouldOverrideUrlLoading: true,
+        useOnRenderProcessGone: true,
         transparentBackground: true,
         disableContextMenu: false,
         supportZoom: false,
@@ -83,6 +87,14 @@ Widget buildMathEditor({
       onLoadStop: (_, _) {},
       onReceivedError: (_, request, error) {
         if (request.isForMainFrame == true) onError();
+      },
+      onRenderProcessGone: (_, _) => onError(),
+      shouldOverrideUrlLoading: (_, action) async {
+        final uri = action.request.url;
+        return uri?.scheme == 'file' &&
+                uri?.path.endsWith('/$editorAssetPath') == true
+            ? NavigationActionPolicy.ALLOW
+            : NavigationActionPolicy.CANCEL;
       },
     ),
   );

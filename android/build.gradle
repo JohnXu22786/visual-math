@@ -1,0 +1,23 @@
+group 'dev.visualmath.visual_math'
+version '1.0-SNAPSHOT'
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.9.1'
+    }
+}
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'dev.visualmath.visual_math'
+    compileSdk 35
+
+    defaultConfig {
+        minSdk 21
+    }
+}
