@@ -6,15 +6,15 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  dart:
-    name: Format and analyze package and example
+  quality:
+    name: Format, analyze, and MathLive bridge tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,9 +29,6 @@ jobs:
         run: flutter pub get
       - name: Resolve example dependencies
         working-directory: example
-        run: flutter pub get
-      - name: Resolve SDK consumer dependencies
-        working-directory: examples/sdk_consumer
         run: flutter pub get
       - name: Check changed Dart formatting
         env:
@@ -54,16 +51,22 @@ jobs:
       - name: Analyze example
         working-directory: example
         run: flutter analyze --fatal-warnings --fatal-infos
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/math_editor_test/package-lock.json
+      - name: Install JavaScript test dependencies
+        working-directory: tools/math_editor_test
+        run: npm ci
+      - name: Run MathLive bridge tests
+        working-directory: tools/math_editor_test
+        run: npm test
+      - name: Check CI workflow split
+        run: python3 -m unittest tools/test_ci_workflows.py
 
-  example-builds:
-    name: Build example release matrix
-    uses: ./.github/workflows/build-example.yml
-    with:
-      ref: ${{ github.sha }}
-      skip_apple: ${{ github.event_name == 'pull_request' && (github.event.pull_request.number == 532 || github.event.pull_request.number == 533 || startsWith(github.head_ref, 'perf/implicit') || startsWith(github.head_ref, 'fix/implicit')) }}
-
-  package-test:
-    name: Test package
+  package-and-example-tests:
+    name: Test package and standalone example
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,17 +79,6 @@ jobs:
         run: flutter pub get
       - name: Run package tests
         run: flutter test
-
-  example-test:
-    name: Test standalone example
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.47.8
-          cache: true
-          pub-cache: true
       - name: Resolve example dependencies
         working-directory: example
         run: flutter pub get
@@ -101,96 +93,53 @@ jobs:
           fi
 
   sdk-consumer:
-    name: Test standalone SDK consumer (Flutter ${{ matrix.flutter-version }})
-    strategy:
-      fail-fast: false
-      matrix:
-        flutter-version: ['3.47.8', any]
+    name: SDK consumer compatibility (Flutter 3.47.8 and latest stable)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ matrix.flutter-version }}
-          channel: stable
-          cache: true
-          pub-cache: true
-      - name: Resolve package dependencies
-        run: flutter pub get
-      - name: Resolve consumer dependencies
-        working-directory: examples/sdk_consumer
-        run: flutter pub get
-      - name: Analyze consumer
-        working-directory: examples/sdk_consumer
-        run: flutter analyze --fatal-warnings --fatal-infos
-      - name: Test consumer
-        working-directory: examples/sdk_consumer
-        run: flutter test
-
-  sdk-consumer-builds:
-    name: Build standalone SDK consumer (Web and Linux)
-    runs-on: ubuntu-latest
-    steps:
+          path: fixed
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
         with:
-          channel: stable
-          cache: true
-          pub-cache: true
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
-      - name: Generate temporary consumer host
-        env:
-          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
-        run: |
-          flutter create --project-name visual_math_sdk_consumer --platforms=web,linux "$HOST_DIR"
-          cp examples/sdk_consumer/lib/main.dart "$HOST_DIR/lib/main.dart"
-          cat > "$HOST_DIR/pubspec.yaml" <<EOF
-          name: visual_math_sdk_consumer
-          publish_to: none
-          environment:
-            sdk: '>=3.13.7 <4.0.0'
-            flutter: '>=3.47.8'
-          dependencies:
-            flutter:
-              sdk: flutter
-            visual_math:
-              path: $GITHUB_WORKSPACE
-          flutter:
-            uses-material-design: true
-          EOF
-          cd "$HOST_DIR"
-          flutter pub get
-      - name: Build consumer for Web and Linux
-        env:
-          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
-        run: |
-          cd "$HOST_DIR"
-          flutter build web --release
-          flutter build linux --release
-
-  mathlive-bridge-test:
-    name: Test MathLive JavaScript bridge
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+          path: latest
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.8
+          channel: stable
           cache: true
           pub-cache: true
-      - name: Resolve package dependencies
+      - name: Resolve fixed-version package dependencies
+        working-directory: fixed
         run: flutter pub get
-      - uses: actions/setup-node@v4
+      - name: Resolve fixed-version consumer dependencies
+        working-directory: fixed/examples/sdk_consumer
+        run: flutter pub get
+      - name: Analyze fixed-version consumer
+        working-directory: fixed/examples/sdk_consumer
+        run: flutter analyze --fatal-warnings --fatal-infos
+      - name: Test fixed-version consumer
+        working-directory: fixed/examples/sdk_consumer
+        run: flutter test
+      - uses: subosito/flutter-action@v2
+        if: ${{ always() && !cancelled() }}
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: tools/math_editor_test/package-lock.json
-      - name: Install JavaScript test dependencies
-        working-directory: tools/math_editor_test
-        run: npm ci
-      - name: Run MathLive bridge tests
-        working-directory: tools/math_editor_test
-        run: npm test
+          flutter-version: any
+          channel: stable
+          cache: true
+          pub-cache: true
+      - name: Resolve latest-stable package dependencies
+        if: ${{ always() && !cancelled() }}
+        working-directory: latest
+        run: flutter pub get
+      - name: Resolve latest-stable consumer dependencies
+        if: ${{ always() && !cancelled() }}
+        working-directory: latest/examples/sdk_consumer
+        run: flutter pub get
+      - name: Analyze latest-stable consumer
+        if: ${{ always() && !cancelled() }}
+        working-directory: latest/examples/sdk_consumer
+        run: flutter analyze --fatal-warnings --fatal-infos
+      - name: Test latest-stable consumer
+        if: ${{ always() && !cancelled() }}
+        working-directory: latest/examples/sdk_consumer
+        run: flutter test
