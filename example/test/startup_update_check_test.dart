@@ -197,7 +197,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Download update'));
         await tester.pump();
-        await tester.tap(find.text('Download in background'));
+        await tester.tap(find.text('Background download'));
         await tester.pumpAndSettle();
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
@@ -273,7 +273,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Download update'));
     await tester.pump();
-    await tester.tap(find.text('Cancel download'));
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -345,7 +345,7 @@ void main() {
   );
 
   testWidgets(
-    'replacement foreground download does not inherit background notice state',
+    'refresh keeps an active background package attached to its release',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       GithubReleaseInfo release(String version) => GithubReleaseInfo.parse({
@@ -382,21 +382,75 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Download update'));
       await tester.pump();
-      await tester.tap(find.text('Download in background'));
+      await tester.tap(find.text('Background download'));
       await tester.pumpAndSettle();
       await _settings(tester);
       await _reveal(tester, _checkLabel);
       await tester.tap(find.byTooltip('Check again'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(downloads, hasLength(2));
-      await tester.tap(find.text('Download update'));
+      expect(downloads, hasLength(1));
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.textContaining('still in progress'), findsOneWidget);
+      downloads.single.cancel();
       await tester.pump();
-      downloads.last.finish(false);
-      await tester.pump();
-      expect(find.text('Update 99.1.0 is ready'), findsNothing);
+      expect(find.textContaining('still in progress'), findsNothing);
+      expect(downloads, hasLength(1));
+      expect(downloads.single.localPath, isNull);
       expect(find.text('View'), findsNothing);
       expect(find.text('Retry'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'reopening an active background download suppresses its later notice',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      final release = GithubReleaseInfo.parse({
+        'tag_name': 'v99.0.0',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0',
+        'body': 'Release notes',
+        'assets': [
+          {
+            'name': 'visual-math-linux-x64-release-v99.0.0.zip',
+            'browser_download_url': 'https://github.com/JohnXu22786/visual-math/releases/download/v99.0.0/visual-math-linux-x64-release-v99.0.0.zip',
+            'size': 1,
+            'digest': 'sha256:${'0' * 64}',
+          },
+        ],
+      });
+      late _BackgroundDownload download;
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async => release,
+          downloadFactory: (asset) => download = _BackgroundDownload(asset),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download update'));
+      await tester.pump();
+      await tester.tap(find.text('Background download'));
+      await tester.pumpAndSettle();
+      await _settings(tester);
+      await _reveal(tester, 'Preview Updates');
+      await tester.tap(find.byType(Switch));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _reveal(tester, _checkLabel);
+      await tester.tap(find.text(_checkLabel));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Downloading update'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      download.finish(false);
+      await tester.pumpAndSettle();
+      expect(find.text('Update ready'), findsOneWidget);
+      expect(find.text('Open package'), findsOneWidget);
+      expect(find.text('View'), findsNothing);
       debugDefaultTargetPlatformOverride = null;
     },
   );

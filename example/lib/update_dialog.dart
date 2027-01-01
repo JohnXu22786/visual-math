@@ -124,35 +124,58 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Widget build(BuildContext context) {
     final english = widget.isEnglish;
     final controller = _download;
-    final busy = controller?.downloading == true || _opening;
+    final downloading = controller?.downloading == true;
+    final verifying = downloading && controller!.verifying;
+    final busy = downloading || _opening;
+    final failed = controller?.error != null;
+    final ready = controller?.localPath != null && !failed && !_opening;
     final notes = widget.release.notes.trim();
+    final title = _opening
+        ? (english ? 'Opening package' : '正在打开安装包')
+        : verifying
+        ? (english ? 'Verifying download' : '正在校验下载')
+        : downloading
+        ? (english ? 'Downloading update' : '正在下载更新')
+        : failed
+        ? (english ? 'Download failed' : '下载失败')
+        : ready
+        ? (english ? 'Update ready' : '更新已就绪')
+        : (english ? 'Update available' : '发现新版本');
     return PopScope(
       canPop: !busy || _backgrounding,
       child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        insetPadding: const EdgeInsets.all(24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 520,
-            maxHeight: MediaQuery.sizeOf(context).height * .65,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 520,
+              maxHeight: MediaQuery.sizeOf(context).height * .9,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const SizedBox(height: 24),
                       CircleAvatar(
                         radius: 28,
                         backgroundColor: Theme.of(context)
                             .colorScheme
                             .secondaryContainer,
                         child: Icon(
-                          controller?.localPath != null
+                          _opening
+                              ? Icons.open_in_new
+                              : verifying
+                              ? Icons.verified_outlined
+                              : downloading
+                              ? Icons.downloading
+                              : failed
+                              ? Icons.error_outline
+                              : ready
                               ? Icons.task_alt
                               : Icons.system_update_alt,
                           color: Theme.of(context)
@@ -163,7 +186,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        english ? 'Update available' : '发现新版本',
+                        title,
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
@@ -177,7 +200,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                             ),
                       ),
                       const SizedBox(height: 20),
-                      if (notes.isNotEmpty) ...[
+                      if (!busy && !ready && !failed && notes.isNotEmpty) ...[
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(16),
@@ -195,27 +218,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                                 style: Theme.of(context).textTheme.titleSmall,
                               ),
                               const SizedBox(height: 8),
-                              Text(notes),
+                              ..._releaseNoteWidgets(notes, Theme.of(context)),
                             ],
                           ),
-                        ),
-                      ],
-                      if (controller?.downloading == true) ...[
-                        const SizedBox(height: 18),
-                        LinearProgressIndicator(
-                          value: controller!.total == null
-                              ? null
-                              : controller.progress,
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          controller.verifying
-                              ? (english ? 'Verifying package…' : '正在校验安装包…')
-                              : controller.total == null
-                              ? (english
-                                    ? '${_formatBytes(controller.received)} downloaded'
-                                    : '已下载 ${_formatBytes(controller.received)}')
-                              : '${_formatBytes(controller.received)} / ${_formatBytes(controller.total!)}  ·  ${(controller.progress * 100).floor()}%',
                         ),
                       ],
                       if (controller?.error case final error?) ...[
@@ -255,125 +260,165 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       ],
                     ],
                   ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (busy) ...[
-                if (controller?.downloading == true)
-                  LinearProgressIndicator(
-                    value: controller!.total == null
-                        ? null
-                        : controller.progress,
-                  ),
-                const SizedBox(height: 8),
-                Text(
-                  controller?.downloading == true
-                      ? (controller!.total == null
-                            ? '${_formatBytes(controller.received)} downloaded'
-                            : '${_formatBytes(controller.received)} / ${_formatBytes(controller.total!)}  ·  ${(controller.progress * 100).floor()}%')
-                      : (english ? 'Opening installer…' : '正在打开安装程序…'),
-                  textAlign: TextAlign.center,
-                ),
-                TextButton(
-                  onPressed: controller?.downloading == true
-                      ? controller!.cancel
-                      : null,
-                  child: Text(english ? 'Cancel download' : '取消下载'),
-                ),
-                if (controller?.downloading == true &&
-                    widget.onBackgroundDownload != null)
-                  TextButton(
-                    onPressed: () {
-                      setState(() => _backgrounding = true);
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) widget.onBackgroundDownload?.call();
-                      });
-                    },
-                    child: Text(english ? 'Download in background' : '后台下载'),
-                  ),
-              ] else if (controller?.localPath != null) ...[
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _downloadAndOpen,
-                    icon: const Icon(Icons.open_in_new),
-                    label: Text(
-                      _asset?.name.endsWith('.apk') == true
-                          ? (english ? 'Open installer' : '打开安装包')
-                          : (english ? 'Open package' : '打开更新包'),
+                  const SizedBox(height: 16),
+                  if (busy) ...[
+                    if (controller?.downloading == true)
+                      LinearProgressIndicator(
+                        value: controller!.total == null
+                            ? null
+                            : controller.progress,
+                      ),
+                    const SizedBox(height: 8),
+                    Text(
+                      controller?.downloading == true
+                          ? (controller!.total == null
+                                ? '${_formatBytes(controller.received)} downloaded'
+                                : '${_formatBytes(controller.received)} / ${_formatBytes(controller.total!)}  ·  ${(controller.progress * 100).floor()}%')
+                          : (english ? 'Opening installer…' : '正在打开安装程序…'),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(english ? 'Install later' : '稍后安装'),
-                ),
-              ] else if (controller?.error != null) ...[
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _startDownload,
-                    icon: const Icon(Icons.refresh),
-                    label: Text(english ? 'Retry' : '重试'),
-                  ),
-                ),
-                TextButton(
-                  onPressed: _openRelease,
-                  child: Text(english ? 'Open release page' : '打开发布页'),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(english ? 'Later' : '稍后'),
-                ),
-              ] else if (_asset == null) ...[
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _openRelease,
-                    icon: const Icon(Icons.open_in_new),
-                    label: Text(english ? 'Open release page' : '查看发布页'),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(english ? 'Later' : '稍后'),
-                ),
-                TextButton(
-                  onPressed: _skip,
-                  child: Text(english ? 'Skip version' : '跳过此版本'),
-                ),
-              ] else ...[
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _startDownload,
-                    icon: const Icon(Icons.download),
-                    label: Text(english ? 'Download update' : '下载更新'),
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
+                    if (controller?.downloading == true &&
+                        widget.onBackgroundDownload != null)
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            setState(() => _backgrounding = true);
+                            widget.onBackgroundDownload?.call();
+                          },
+                          icon: const Icon(Icons.download_for_offline_outlined),
+                          label: Text(english ? 'Background download' : '后台下载'),
+                        ),
+                      ),
                     TextButton(
-                      onPressed: _skip,
-                      child: Text(english ? 'Skip version' : '跳过此版本'),
+                      onPressed: controller?.downloading == true
+                          ? controller!.cancel
+                          : null,
+                      child: Text(english ? 'Cancel' : '取消下载'),
+                    ),
+                  ] else if (controller?.localPath != null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton.icon(
+                        onPressed: _downloadAndOpen,
+                        icon: const Icon(Icons.open_in_new),
+                        label: Text(
+                          _asset?.name.endsWith('.apk') == true
+                              ? (english ? 'Open installer' : '打开安装包')
+                              : (english ? 'Open package' : '打开更新包'),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(english ? 'Install later' : '稍后安装'),
+                    ),
+                  ] else if (controller?.error != null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton.icon(
+                        onPressed: _startDownload,
+                        icon: const Icon(Icons.refresh),
+                        label: Text(english ? 'Retry' : '重试'),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _openRelease,
+                      child: Text(english ? 'Open release page' : '打开发布页'),
                     ),
                     TextButton(
                       onPressed: () => Navigator.of(context).pop(),
                       child: Text(english ? 'Later' : '稍后'),
                     ),
+                  ] else if (_asset == null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton.icon(
+                        onPressed: _openRelease,
+                        icon: const Icon(Icons.open_in_new),
+                        label: Text(english ? 'Open release page' : '查看发布页'),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(english ? 'Later' : '稍后'),
+                    ),
+                    TextButton(
+                      onPressed: _skip,
+                      child: Text(english ? 'Skip version' : '跳过此版本'),
+                    ),
+                  ] else ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton.icon(
+                        onPressed: _startDownload,
+                        icon: const Icon(Icons.download),
+                        label: Text(english ? 'Download update' : '下载更新'),
+                      ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton(
+                          onPressed: _skip,
+                          child: Text(english ? 'Skip version' : '跳过此版本'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: Text(english ? 'Later' : '稍后'),
+                        ),
+                      ],
+                    ),
                   ],
-                ),
-              ],
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
+  }
+
+  List<Widget> _releaseNoteWidgets(String notes, ThemeData theme) {
+    final widgets = <Widget>[];
+    for (final line in notes.split('\n')) {
+      final value = line.trim();
+      if (value.isEmpty) {
+        if (widgets.isNotEmpty) widgets.add(const SizedBox(height: 6));
+      } else if (value.startsWith('#')) {
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              value.replaceFirst(RegExp(r'^#+\s*'), ''),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        );
+      } else if (value.startsWith('- ') || value.startsWith('* ')) {
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 3),
+            child: Text('•  ${value.substring(2)}'),
+          ),
+        );
+      } else {
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: Text(value),
+          ),
+        );
+      }
+    }
+    return widgets;
   }
 
   String _formatBytes(int bytes) {

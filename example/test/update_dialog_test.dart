@@ -50,6 +50,41 @@ void main() {
     expect(find.text('Update available'), findsNothing);
   });
 
+  testWidgets(
+    'release page failure does not masquerade as a download failure',
+    (tester) async {
+      final release = GithubReleaseInfo.parse({
+        'tag_name': 'v0.2.4',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v0.2.4',
+        'body': 'Release notes',
+        'assets': [],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) =>
+                      UpdateDialog(release: release, isEnglish: true),
+                ),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open release page'));
+      await tester.pumpAndSettle();
+      expect(find.text('Update available'), findsOneWidget);
+      expect(find.text('Download failed'), findsNothing);
+    },
+  );
+
   testWidgets('download failure can retry and opens only after success', (
     tester,
   ) async {
@@ -93,14 +128,90 @@ void main() {
       await tester.tap(find.text('Download update'));
       await tester.pump();
       expect(controller.downloadCalls, 1);
-      expect(find.text('Cancel download'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
 
-      await tester.tap(find.text('Cancel download'));
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(controller.cancelCalls, 1);
       expect(controller.downloading, isFalse);
     },
   );
+
+  testWidgets('transfer state has one progress bar and hides release notes', (
+    tester,
+  ) async {
+    final original = _releaseWithSupportedAsset();
+    final release = GithubReleaseInfo.parse({
+      'tag_name': 'v0.2.4',
+      'html_url': original.url.toString(),
+      'body': '# Changes\n- Faster drawing\n- Better export',
+      'assets': original.assets
+          .map(
+            (asset) => {
+              'name': asset.name,
+              'browser_download_url': asset.url.toString(),
+              'size': asset.size,
+              'digest': 'sha256:${'0' * 64}',
+            },
+          )
+          .toList(),
+    });
+    final controller = _HoldingDownloadController(release.assets.single);
+    await tester.pumpWidget(_dialogHost(release, controller));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Changes'), findsOneWidget);
+    expect(find.text('•  Faster drawing'), findsOneWidget);
+    await tester.tap(find.text('Download update'));
+    await tester.pump();
+    expect(find.text('Downloading update'), findsOneWidget);
+    expect(find.text('Changes'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('actions stay reachable on a short large-text screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(640, 320);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final release = _releaseWithSupportedAsset();
+    final controller = _HoldingDownloadController(release.assets.single);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => UpdateDialog(
+                  release: release,
+                  isEnglish: true,
+                  download: controller,
+                  onBackgroundDownload: () {},
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Download update'));
+    await tester.tap(find.text('Download update'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Background download'));
+    expect(find.text('Background download'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('background download keeps running without opening package', (
     tester,
@@ -120,7 +231,11 @@ void main() {
                   release: release,
                   isEnglish: true,
                   download: controller,
-                  onBackgroundDownload: () => navigator.currentState!.pop(),
+                  onBackgroundDownload: () {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      navigator.currentState!.pop();
+                    });
+                  },
                 ),
               ),
               child: const Text('Open'),
@@ -133,7 +248,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Download update'));
     await tester.pump();
-    await tester.tap(find.text('Download in background'));
+    await tester.tap(find.text('Background download'));
     await tester.pumpAndSettle();
     expect(find.byType(UpdateDialog), findsNothing);
     expect(controller.downloading, isTrue);

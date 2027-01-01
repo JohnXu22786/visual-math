@@ -114,7 +114,9 @@ class _SettingsDestinationState extends State<_SettingsDestination>
     setState(() {
       _updateGeneration++;
       _acceptPreviewUpdates = enabled;
-      _latestRelease = null;
+      _latestRelease = _updateDownload?.downloading == true
+          ? _downloadRelease
+          : null;
       _checkingForUpdates = false;
     });
   }
@@ -191,10 +193,16 @@ class _SettingsDestinationState extends State<_SettingsDestination>
   void _downloadChanged() {
     if (!mounted) return;
     var noticeChanged = false;
-    if (_backgroundDownload &&
-        !_updateDownload!.downloading &&
-        (_updateDownload!.error != null ||
-            _updateDownload!.localPath != null)) {
+    final downloadStopped = !_updateDownload!.downloading;
+    final downloadFinished =
+        _updateDownload!.error != null || _updateDownload!.localPath != null;
+    if (downloadStopped) _updateCheckMessage = null;
+    if (_backgroundDownload && downloadStopped && !downloadFinished) {
+      _backgroundDownload = false;
+      _downloadNoticePending = false;
+      _downloadWasSuspended = false;
+    }
+    if (_backgroundDownload && downloadStopped && downloadFinished) {
       _backgroundDownload = false;
       _downloadNotice = _updateDownload!.error == null
           ? (widget.isEnglish
@@ -268,6 +276,9 @@ class _SettingsDestinationState extends State<_SettingsDestination>
 
   Future<void> _openKnownUpdate() async {
     _downloadNoticeTimer?.cancel();
+    _backgroundDownload = false;
+    _downloadNoticePending = false;
+    _downloadWasSuspended = false;
     if (_downloadNotice != null) {
       setState(() => _downloadNotice = null);
       widget.onUpdateStateChanged();
@@ -293,7 +304,9 @@ class _SettingsDestinationState extends State<_SettingsDestination>
               currentAsset.url == asset.url &&
               currentAsset.size == asset.size &&
               currentAsset.sha256 == asset.sha256;
-    if (_downloadRelease?.version != release.version || !sameAsset) {
+    final activeDownload = _updateDownload?.downloading == true;
+    if ((_downloadRelease?.version != release.version || !sameAsset) &&
+        !activeDownload) {
       if (_backgroundDownload) {
         _backgroundDownload = false;
         _downloadNoticePending = false;
@@ -319,8 +332,14 @@ class _SettingsDestinationState extends State<_SettingsDestination>
         download: _updateDownload,
         downloadControllerFactory: widget.downloadFactory,
         onBackgroundDownload: () {
+          // Publish ownership synchronously so a same-frame completion cannot
+          // be mistaken for a foreground finish; only route dismissal waits.
           _backgroundDownload = true;
-          Navigator.of(context).pop();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+          });
         },
       ),
     );
@@ -1183,35 +1202,71 @@ class _SettingsDestinationState extends State<_SettingsDestination>
                             : theme.colorScheme.error,
                       ),
                 title: Text(isEnglish ? 'Check for updates' : '检查更新'),
-                subtitle: Text(updateSubtitle),
+                subtitle: _updateDownload?.downloading == true
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            updateSubtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _updateDownload!.verifying
+                                ? (isEnglish
+                                      ? 'Verifying package…'
+                                      : '正在校验安装包…')
+                                : _updateDownload!.total == null
+                                ? (isEnglish
+                                      ? '${_formatUpdateBytes(_updateDownload!.received)} downloaded'
+                                      : '已下载 ${_formatUpdateBytes(_updateDownload!.received)}')
+                                : '${(_updateDownload!.progress * 100).floor()}% · ${_formatUpdateBytes(_updateDownload!.received)} / ${_formatUpdateBytes(_updateDownload!.total!)}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 5),
+                          LinearProgressIndicator(
+                            value: _updateDownload!.total == null
+                                ? null
+                                : _updateDownload!.progress,
+                          ),
+                        ],
+                      )
+                    : Text(updateSubtitle),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_hasUpdate)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          'v${_latestRelease!.version}',
-                          style: TextStyle(
-                            color: theme.colorScheme.onPrimaryContainer,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 108),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            'v${_latestRelease!.version}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
                           ),
                         ),
                       ),
-                    if (_hasUpdate)
-                      IconButton(
-                        tooltip: isEnglish ? 'Check again' : '重新检查',
-                        onPressed: _checkingForUpdates
-                            ? null
-                            : () => _checkForUpdates(),
-                        icon: const Icon(Icons.refresh),
-                      ),
+                    IconButton(
+                      tooltip: isEnglish ? 'Check again' : '重新检查',
+                      onPressed: _checkingForUpdates
+                          ? null
+                          : () => _checkForUpdates(),
+                      icon: const Icon(Icons.refresh),
+                    ),
                     const Icon(Icons.chevron_right),
                   ],
                 ),
@@ -1635,6 +1690,12 @@ class _SettingsDestinationState extends State<_SettingsDestination>
     await widget.onMathematicalModeChanged(settings.mathematicalInput);
   }
 
+  String _formatUpdateBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
   Future<void> _checkForUpdates({bool silent = false}) async {
     final generation = _updateGeneration;
     bool isCurrent() => mounted && generation == _updateGeneration;
@@ -1656,18 +1717,24 @@ class _SettingsDestinationState extends State<_SettingsDestination>
       if (!isCurrent()) return;
       await preferenceSettled;
       if (!isCurrent()) return;
+      final activeDownload = _updateDownload?.downloading == true;
       setState(() {
-        _latestRelease = release;
+        if (!activeDownload) _latestRelease = release;
         _updateCheckError = null;
-        _updateCheckMessage = null;
+        _updateCheckMessage = activeDownload
+            ? (widget.isEnglish
+                  ? 'Download of v${_downloadRelease?.version} is still in progress.'
+                  : 'v${_downloadRelease?.version} 仍在下载中。')
+            : null;
       });
-      if (compareVersions(release.version, visualMathVersion) > 0) {
+      if (!activeDownload &&
+          compareVersions(release.version, visualMathVersion) > 0) {
         final skipped = silent && await _isVersionSkipped(release.version);
         if (!isCurrent()) return;
         if (!skipped) {
           await _openKnownUpdate();
         }
-      } else if (!silent) {
+      } else if (!activeDownload && !silent) {
         setState(
           () => _updateCheckMessage = widget.isEnglish
               ? 'You are using the latest version.'
