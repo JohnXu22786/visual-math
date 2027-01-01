@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:math' as dart_math;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, defaultTargetPlatform, kIsWeb, listEquals;
+    show
+        ValueListenable,
+        ValueNotifier,
+        defaultTargetPlatform,
+        kIsWeb,
+        listEquals;
 import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,6 +37,7 @@ import '../widgets/math_algebra_row.dart';
 import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
+import '../widgets/math_worksheet.dart';
 import 'math_workspace_options.dart';
 
 /// A complete math workspace with formula editing, graphing, and 3D geometry.
@@ -167,6 +173,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
   Timer? _noticeTimer;
   List<Object3D> _lastReportedScene = const [];
   MathDrawingSnapshot? _restoredSnapshot;
+  final Map<String, MathWorksheetData> _worksheets = {};
+  final Map<String, MathWorksheetHistory> _worksheetHistory = {};
+  final ValueNotifier<List<Offset>> _worksheetPoints2D = ValueNotifier(
+    const [],
+  );
   MathDrawingDocument? _currentDocument;
   Map<String, dynamic> _detachedExtensions = const {};
   String? _savedDrawingFingerprint;
@@ -466,6 +477,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _formulaScroll.dispose();
     _analysisXController.dispose();
     _analysisViewportRevision.dispose();
+    _worksheetPoints2D.dispose();
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     widget.controller?.detach();
@@ -880,7 +892,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
           _restoredSnapshot?.showExtrema2D ??
           false,
       sceneRecords: _restoredSnapshot?.sceneRecords ?? const [],
-      worksheets: _restoredSnapshot?.worksheets ?? const {},
+      worksheets: _worksheets,
     );
   }
 
@@ -979,6 +991,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _syncController({_FormulaState? draftRow}) {
     if (_recordingRestoreBaseline) return;
+    _refreshLinkedWorksheetPoints();
     _refreshTitle();
     _drawingRevision++;
     if (draftRow != null) draftRow.draftUpdates++;
@@ -1195,6 +1208,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _recordingRestoreBaseline = markSaved;
     _restorePending = true;
     _restoredSnapshot = snapshot;
+    _worksheets
+      ..clear()
+      ..addAll(snapshot.worksheets);
+    for (final history in _worksheetHistory.values) {
+      history.clear();
+    }
+    _worksheetPoints2D.value = _worksheetGraphPoints(
+      snapshot.worksheets['2d'],
+      mode: '2d',
+    );
     _showLocalAnalysis = snapshot.showLocalAnalysis2D;
     final restoredView = switch (snapshot.activeView) {
       ViewMode.mode2D when widget.options.show2D => ViewMode.mode2D,
@@ -1296,6 +1319,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         showExtrema: snapshot.showExtrema2D,
       );
       _canvas3DKey.currentState?.setObjects(snapshot.scene3D);
+      _refreshWorksheetPoints3D();
       _canvas3DKey.currentState?.restoreDocumentRelationships(
         pointAttachments: snapshot.pointAttachments3D,
         constructionDependencies: snapshot.constructionDependencies3D,
@@ -1351,6 +1375,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _syncController();
+    if (_worksheetPoints2D.value.isNotEmpty) {
+      _worksheetPoints2D.value = List.of(_worksheetPoints2D.value);
+    }
     if (mounted && _showLocalAnalysis) _analysisViewportRevision.value++;
     widget.controller?.onViewportChanged?.call(_makeSnapshot());
   }
@@ -4639,40 +4666,181 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   Widget _buildSampleTable(ColorScheme cs) {
-    final rows = _sampledValues();
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.vertical,
-        child: DataTable(
-          columns: [
-            const DataColumn(label: Text('公式 / x')),
-            DataColumn(
-              label: Text(_currentView == ViewMode.mode3D ? 'z (y=0)' : 'y'),
-            ),
-          ],
-          rows: rows.isEmpty
-              ? const [
-                  DataRow(
-                    cells: [DataCell(Text('暂无可采样公式')), DataCell(Text(''))],
-                  ),
-                ]
-              : [
-                  for (final row in rows)
-                    DataRow(
-                      cells: [
-                        DataCell(
-                          Text(
-                            '公式 ${_formulas.indexWhere((formula) => formula.id == row.$1.split(':').first) + 1} · x=${row.$1.split(':').last}',
-                          ),
-                        ),
-                        DataCell(Text(row.$2.toStringAsPrecision(5))),
-                      ],
-                    ),
-                ],
-        ),
-      ),
+    final mode = _currentView == ViewMode.mode3D ? '3d' : '2d';
+    final data = _linkedWorksheetData(mode);
+    return MathWorksheet(
+      key: ValueKey('worksheet:$mode'),
+      mode: mode,
+      data: data,
+      labelResolver: widget.options.presentation.labels.resolve,
+      history: _worksheetHistory.putIfAbsent(mode, MathWorksheetHistory.new),
+      parameterValues: {
+        for (final name in _activeParameterNames)
+          if (_parameters[name] != null) name: _parameters[name]!.value,
+      },
+      onChanged: (worksheet) {
+        _worksheets[mode] = worksheet;
+        if (mode == '2d') {
+          _worksheetPoints2D.value = _worksheetGraphPoints(
+            worksheet,
+            mode: mode,
+          );
+        } else {
+          _refreshWorksheetPoints3D(worksheet);
+        }
+        _restoredSnapshot = _makeSnapshot();
+        _syncController();
+      },
     );
+  }
+
+  List<Offset> _worksheetGraphPoints(
+    MathWorksheetData? worksheet, {
+    required String mode,
+  }) {
+    if (worksheet == null) return const [];
+    final evaluated = evaluateWorksheet(
+      worksheet,
+      parameterValues: {
+        for (final name in _activeParameterNames)
+          if (_parameters[name] != null) name: _parameters[name]!.value,
+      },
+    );
+    final graphColumn = _linkedFormulaColumn(worksheet, 0);
+    return [
+      for (final row in evaluated.rows)
+        if (row.values['x'] case final x? when x.isFinite)
+          if ((row.values[graphColumn] ?? row.values[mode == '2d' ? 'y' : 'z'])
+              case final y? when y.isFinite)
+            Offset(x, y),
+    ];
+  }
+
+  String? _linkedFormulaColumn(MathWorksheetData worksheet, int index) {
+    final managed = worksheet.analysisOptions['linkedFormulaColumns'];
+    if (managed is List) {
+      return index < managed.length && managed[index] is String
+          ? managed[index] as String
+          : null;
+    }
+    return 'f${index + 1}';
+  }
+
+  MathWorksheetData _linkedWorksheetData(String mode) {
+    final saved = _worksheets[mode];
+    final managedColumns =
+        saved?.analysisOptions['linkedFormulaColumns'] is List
+        ? (saved!.analysisOptions['linkedFormulaColumns'] as List)
+              .whereType<String>()
+              .toSet()
+        : <String>{};
+    final userColumns = <String, String>{
+      if (saved != null)
+        for (final entry in saved.calculatedColumns.entries)
+          if (!managedColumns.contains(entry.key)) entry.key: entry.value,
+    };
+    final linked = <String, String>{};
+    final usedColumns = <String>{
+      ...userColumns.keys,
+      ...?saved?.rawSources.keys,
+    };
+    for (var index = 0; index < _formulas.length; index++) {
+      final source = _formulas[index].controller.text.trim();
+      if (source.isEmpty) continue;
+      var key = 'f${index + 1}';
+      if (usedColumns.contains(key)) {
+        final base = 'formula_${index + 1}';
+        key = base;
+        var suffix = 2;
+        while (usedColumns.contains(key)) {
+          key = '${base}_$suffix';
+          suffix++;
+        }
+      }
+      usedColumns.add(key);
+      linked[key] = source;
+    }
+    return MathWorksheetData(
+      mode: mode,
+      rawSources: saved?.rawSources ?? const {},
+      calculatedColumns: {...userColumns, ...linked},
+      sampling: saved?.sampling ?? const {},
+      analysisOptions: {
+        if (saved != null) ...saved.analysisOptions,
+        'linkedFormulaColumns': linked.keys.toList(),
+      },
+    );
+  }
+
+  void _refreshLinkedWorksheetPoints() {
+    final data2D = _worksheets['2d'];
+    if (data2D != null) {
+      final points = _worksheetGraphPoints(
+        _linkedWorksheetData('2d'),
+        mode: '2d',
+      );
+      if (!listEquals(_worksheetPoints2D.value, points)) {
+        _worksheetPoints2D.value = points;
+      }
+    }
+    if (_worksheets['3d'] != null) {
+      _refreshWorksheetPoints3D(_linkedWorksheetData('3d'));
+    }
+  }
+
+  void _refreshWorksheetPoints3D([MathWorksheetData? worksheet]) {
+    final canvas = _canvas3DKey.currentState;
+    if (canvas == null) return;
+    final data = worksheet ?? _worksheets['3d'];
+    final evaluated = data == null
+        ? const EvaluatedWorksheet(columns: [], rows: [])
+        : evaluateWorksheet(
+            data,
+            parameterValues: {
+              for (final name in _activeParameterNames)
+                if (_parameters[name] != null) name: _parameters[name]!.value,
+            },
+          );
+    final retained = canvas.objects
+        .where((object) => !object.documentId.startsWith('worksheet-p09:'))
+        .toList();
+    final points = <Object3D>[];
+    for (final row in evaluated.rows) {
+      final x = row.values['x'];
+      final y = row.values['y'];
+      final z = row.values[_linkedFormulaColumn(data!, 0)] ?? row.values['z'];
+      if (x == null ||
+          y == null ||
+          z == null ||
+          !x.isFinite ||
+          !y.isFinite ||
+          !z.isFinite) {
+        continue;
+      }
+      final index = points.length;
+      points.add(
+        Object3D.point(
+          Point3D(x, y, z),
+          color: 0xFF6750A4,
+          label: 'W${index + 1}',
+        ).copyWith(documentId: 'worksheet-p09:$index'),
+      );
+    }
+    final current = canvas.objects
+        .where((object) => object.documentId.startsWith('worksheet-p09:'))
+        .toList();
+    final unchanged =
+        current.length == points.length &&
+        List.generate(current.length, (index) {
+          final previous = current[index];
+          final next = points[index];
+          return previous.documentId == next.documentId &&
+              previous.point.x == next.point.x &&
+              previous.point.y == next.point.y &&
+              previous.point.z == next.point.z;
+        }).every((same) => same);
+    if (unchanged) return;
+    canvas.setObjects([...retained, ...points], notify: false);
   }
 
   Widget _buildDataPanel(ColorScheme cs) {
@@ -5847,54 +6015,77 @@ class MathDrawingPageState extends State<MathDrawingPage>
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
-                child: MathCanvas(
-                  key: _canvasKey,
-                  initialExpression: null,
-                  showLocalAnalysis: _showLocalAnalysis,
-                  onLocalAnalysisChanged: (visible) {
-                    setState(() => _showLocalAnalysis = visible);
-                    _syncController();
-                  },
-                  localAnalysis: _showLocalAnalysis
-                      ? _selectedLocalDerivative
-                      : null,
-                  localAnalysisColor:
-                      _selectedAnalysisFormula?.color ?? Colors.deepOrange,
-                  labelResolver: widget.options.presentation.labels.resolve,
-                  allowTouchGestures: widget
-                      .options
-                      .presentation
-                      .interactionPolicy
-                      .allowTouchGestures,
-                  allowMouseGestures: widget
-                      .options
-                      .presentation
-                      .interactionPolicy
-                      .allowMouseGestures,
-                  onReady: () {
-                    debugPrint('[MathDrawing] Canvas ready');
-                    _syncController();
-                  },
-                  onViewportChange: (_, __, ___, ____) =>
-                      _report2DViewportChange(),
-                  onDisplaySettingsChanged: _syncController,
-                  onDefiniteIntegralRequest: _showDefiniteIntegralDialog,
-                  onError: (msg) {
-                    debugPrint('[MathDrawing] Canvas error: $msg');
-                    _notifyHost(() => widget.controller?.onError?.call(msg));
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: widget.options.presentation.buildError(
-                            context,
-                            widget.options.presentation.labels.resolve(msg),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    MathCanvas(
+                      key: _canvasKey,
+                      initialExpression: null,
+                      showLocalAnalysis: _showLocalAnalysis,
+                      onLocalAnalysisChanged: (visible) {
+                        setState(() => _showLocalAnalysis = visible);
+                        _syncController();
+                      },
+                      localAnalysis: _showLocalAnalysis
+                          ? _selectedLocalDerivative
+                          : null,
+                      localAnalysisColor:
+                          _selectedAnalysisFormula?.color ?? Colors.deepOrange,
+                      labelResolver: widget.options.presentation.labels.resolve,
+                      allowTouchGestures: widget
+                          .options
+                          .presentation
+                          .interactionPolicy
+                          .allowTouchGestures,
+                      allowMouseGestures: widget
+                          .options
+                          .presentation
+                          .interactionPolicy
+                          .allowMouseGestures,
+                      onReady: () {
+                        debugPrint('[MathDrawing] Canvas ready');
+                        _syncController();
+                      },
+                      onViewportChange: (_, __, ___, ____) =>
+                          _report2DViewportChange(),
+                      onDisplaySettingsChanged: _syncController,
+                      onDefiniteIntegralRequest: _showDefiniteIntegralDialog,
+                      onError: (msg) {
+                        debugPrint('[MathDrawing] Canvas error: $msg');
+                        _notifyHost(
+                          () => widget.controller?.onError?.call(msg),
+                        );
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: widget.options.presentation.buildError(
+                                context,
+                                widget.options.presentation.labels.resolve(msg),
+                              ),
+                              behavior: SnackBarBehavior.floating,
+                              duration: const Duration(seconds: 3),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ValueListenableBuilder<List<Offset>>(
+                          valueListenable: _worksheetPoints2D,
+                          builder: (context, points, _) => CustomPaint(
+                            painter: _WorksheetPointPainter(
+                              points: points,
+                              bounds:
+                                  _canvasKey.currentState?.visibleBounds ??
+                                  const (-10.0, -10.0, 10.0, 10.0),
+                              color: cs.tertiary,
+                            ),
                           ),
-                          behavior: SnackBarBehavior.floating,
-                          duration: const Duration(seconds: 3),
                         ),
-                      );
-                    }
-                  },
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -7220,6 +7411,51 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
       ),
     );
   }
+}
+
+class _WorksheetPointPainter extends CustomPainter {
+  const _WorksheetPointPainter({
+    required this.points,
+    required this.bounds,
+    required this.color,
+  });
+
+  final List<Offset> points;
+  final (double, double, double, double) bounds;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (xMin, yMin, xMax, yMax) = bounds;
+    if (points.isEmpty ||
+        !xMin.isFinite ||
+        !xMax.isFinite ||
+        !yMin.isFinite ||
+        !yMax.isFinite ||
+        xMax <= xMin ||
+        yMax <= yMin) {
+      return;
+    }
+    final paint = Paint()..color = color;
+    for (final point in points) {
+      final screen = Offset(
+        (point.dx - xMin) / (xMax - xMin) * size.width,
+        (yMax - point.dy) / (yMax - yMin) * size.height,
+      );
+      if (screen.dx >= 0 &&
+          screen.dx <= size.width &&
+          screen.dy >= 0 &&
+          screen.dy <= size.height) {
+        canvas.drawCircle(screen, 4, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WorksheetPointPainter oldDelegate) =>
+      !listEquals(points, oldDelegate.points) ||
+      bounds != oldDelegate.bounds ||
+      color != oldDelegate.color;
 }
 
 class _FormulaState {
