@@ -5,6 +5,69 @@ import 'package:visual_math_example/main.dart' show englishWorkspaceLabel;
 
 void main() {
   test(
+    'English workspace translates tool search, sampling and data actions',
+    () {
+      for (final source in [
+        '分组',
+        '搜索工具',
+        '关闭搜索',
+        '未找到工具',
+        '清除',
+        '快捷操作',
+        '适合视图',
+        '绘制公式',
+        '添加行',
+        '添加列',
+        '粘贴表格',
+        '导入 CSV 或 TSV',
+        '生成采样',
+        '采样范围',
+        '开始',
+        '结束',
+        '步长',
+        '编辑公式',
+        '撤销',
+        '重做',
+        '统计',
+        '散点',
+        '回归拟合',
+        '频数分布',
+        '函数值分布',
+        '高度分布',
+        '散点图',
+        '回归与拟合',
+        '个样本',
+        '个点',
+        '个值',
+        '频数',
+        '有效样本',
+        '已跳过空值或无效行',
+        '均值',
+        '中位数',
+        '最小值',
+        '最大值',
+        '最佳拟合直线',
+        '二次回归',
+        '空间最佳拟合直线',
+        '平面拟合',
+        '二次曲面拟合',
+        '显示到画布',
+        '应用到公式和画布',
+      ]) {
+        expect(
+          englishWorkspaceLabel(source),
+          isNot(matches(RegExp(r'[\u4e00-\u9fff]'))),
+          reason: source,
+        );
+      }
+      expect(englishWorkspaceLabel('个样本'), 'in sample');
+      expect(englishWorkspaceLabel('删除第 10 行'), 'Delete row 10');
+      expect(englishWorkspaceLabel('删除 speed 列'), 'Delete column speed');
+      expect(englishWorkspaceLabel('列 speed 的公式'), 'Formula for column speed');
+    },
+  );
+
+  test(
     'English translations cover every math keyboard category and description',
     () {
       const categoryLabels = [

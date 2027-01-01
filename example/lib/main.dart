@@ -209,6 +209,41 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
     'Could not save the math input preference.',
   );
 
+  ThemeData _theme(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: brightness,
+        ).copyWith(
+          primary: dark ? const Color(0xff84d7c9) : const Color(0xff006d61),
+          secondaryContainer: dark
+              ? const Color(0xff214d47)
+              : const Color(0xffc9eee6),
+          onSecondaryContainer: dark
+              ? const Color(0xff84d7c9)
+              : const Color(0xff006d61),
+          surface: dark ? const Color(0xff101615) : const Color(0xfff8fcfa),
+          onSurface: dark ? const Color(0xffe3eae7) : const Color(0xff182320),
+          onSurfaceVariant: dark
+              ? const Color(0xffaebcb8)
+              : const Color(0xff526460),
+          surfaceContainerLow: dark
+              ? const Color(0xff17201f)
+              : const Color(0xfff0f7f4),
+          surfaceContainer: dark
+              ? const Color(0xff1c2624)
+              : const Color(0xffeaf3f0),
+          surfaceContainerHigh: dark
+              ? const Color(0xff263532)
+              : const Color(0xffe2f0eb),
+          outlineVariant: dark
+              ? const Color(0xff323f3d)
+              : const Color(0xffdbe6e2),
+        );
+    return ThemeData(colorScheme: scheme, useMaterial3: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_preferencesLoaded) return const SizedBox.expand();
@@ -218,17 +253,8 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       supportedLocales: const [Locale('en'), Locale('zh')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       themeMode: _themeMode,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
       home: AnimatedSwitcher(
         duration: const Duration(milliseconds: 240),
         reverseDuration: const Duration(milliseconds: 240),
@@ -684,7 +710,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
           presentation: MathWorkspacePresentation(
             reserveFormulaRow: true,
             sideBySide3DTools: short,
-            canvasInset: short ? EdgeInsets.zero : null,
+            canvasInset: EdgeInsets.zero,
+            controlInset: const EdgeInsets.fromLTRB(17, 0, 17, 13),
+            showSceneHistoryActions: false,
             labels: widget.isEnglish
                 ? _englishAppWorkspaceLabels(
                     translate: _englishFileWorkspaceLabel,
@@ -808,7 +836,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       bottomNavigationBar: wide || (_selectedIndex == 0 && _keyboardOpen)
           ? null
           : NavigationBar(
-              height: short ? 48 : null,
+              backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+              indicatorColor: Theme.of(context).colorScheme.secondaryContainer,
+              height: short ? 48 : 80,
               labelBehavior: short
                   ? NavigationDestinationLabelBehavior.alwaysHide
                   : null,
@@ -1264,6 +1294,19 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
   hideFormula: 'Hide formula',
   showFormula: 'Show formula',
   plotFormula: 'Plot',
+  hideObject: 'Hide object',
+  showObject: 'Show object',
+  objectColor: 'Object color',
+  renameObject: 'Rename object',
+  deleteObjectAction: 'Delete object',
+  objectActionsTooltip: 'Object actions for {name}',
+  deleteObjectTitle: 'Delete object?',
+  deleteObjectConfirmation: 'Delete “{name}”?',
+  deleteObjectWithDependentsConfirmation:
+      'Delete “{name}” and {count} related objects?',
+  save: 'Save',
+  undoSceneEdit: 'Undo scene edit',
+  redoSceneEdit: 'Redo scene edit',
   fit2DCanvas: 'Fit graph',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
@@ -1277,6 +1320,73 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
 // Unmapped text intentionally remains the package's source-language label.
 String englishWorkspaceLabel(String source) =>
     const {
+      '公式': 'Formula',
+      '工具': 'Tools',
+      '表格': 'Table',
+      '数据': 'Data',
+      '分组': 'Groups',
+      '搜索工具': 'Search tools',
+      '关闭搜索': 'Close search',
+      '未找到工具': 'No tools found',
+      '清除': 'Clear',
+      '快捷操作': 'Shortcuts',
+      '适合视图': 'Fit to view',
+      '绘制公式': 'Plot formula',
+      '添加行': 'Add row',
+      '添加列': 'Add column',
+      '粘贴表格': 'Paste table',
+      '导入 CSV 或 TSV': 'Import CSV or TSV',
+      '生成采样': 'Generate samples',
+      '采样范围': 'Sampling range',
+      '开始': 'Start',
+      '结束': 'End',
+      '编辑公式': 'Edit formula',
+      '撤销': 'Undo',
+      '重做': 'Redo',
+      '列名称': 'Column name',
+      '列名称已存在。': 'A column with this name already exists.',
+      '例如：x^2 或 x^2+y^2': 'For example, x^2 or x^2+y^2',
+      '请输入有限范围和正数步长。': 'Enter a finite range and a positive step.',
+      '请输入有效数字。': 'Enter a valid number.',
+      '表格最多 2000 行。': 'Tables can have up to 2,000 rows.',
+      '表格最多 32 列。': 'Tables can have up to 32 columns.',
+      '导入最多支持 2000 行和 32 列。': 'Import up to 2,000 rows and 32 columns.',
+      '粘贴最多支持 2000 行和 32 列。': 'Paste up to 2,000 rows and 32 columns.',
+      '采样最多 2000 行，请增大步长。': 'Increase the step to stay within 2,000 rows.',
+      '统计': 'Statistics',
+      '散点': 'Scatter',
+      '回归拟合': 'Regression',
+      '频数分布': 'Frequency distribution',
+      '函数值分布': 'Function value distribution',
+      '高度分布': 'Height distribution',
+      '频数': 'Frequency',
+      '散点图': 'Scatter plot',
+      '回归与拟合': 'Regression and fitting',
+      '个样本': 'in sample',
+      '个点': 'points',
+      '个值': 'values',
+      '有效样本': 'valid samples',
+      '已跳过空值或无效行': 'Skipped blank or invalid rows',
+      '均值': 'Mean',
+      '中位数': 'Median',
+      '最佳拟合直线': 'Best-fit line',
+      '二次回归': 'Quadratic regression',
+      '空间最佳拟合直线': '3D best-fit line',
+      '平面拟合': 'Plane fit',
+      '二次曲面拟合': 'Quadratic surface fit',
+      '显示到画布': 'Show on canvas',
+      '应用到公式和画布': 'Apply to formula and canvas',
+      '撤销数据应用': 'Undo data application',
+      '重做数据应用': 'Redo data application',
+      '已关联的拟合无法绘制，请检查坐标列、样本数量和量级':
+          'Cannot plot the linked fit. Check the axes, sample count and scale.',
+      '仅分析前 2000 行、32 列，请缩小表格范围': 'Only the first 2,000 rows and 32 columns are analyzed. Reduce the table range.',
+      '请选择坐标列': 'Choose columns for',
+      '请在表格中填写所选列的有限数值': 'Enter finite values in the selected table columns.',
+      '请补充有效样本，至少需要': 'Minimum valid samples needed',
+      '无法唯一拟合，请更换坐标列或增加不同位置的样本': 'For a unique fit, change the axes or add samples at different positions.',
+      '当前绘图范围内无法显示曲面，请调整样本量级':
+          'Adjust the sample scale to show the surface in this view.',
       '3D 绘图工具': '3D graph tools',
       '分析与测量': 'Analysis and measurement',
       '视图与显示': 'View and display',
@@ -1719,6 +1829,12 @@ String? _englishToolLabel(String source) {
 }
 
 String _englishDynamicLabel(String source) {
+  final row = RegExp(r'^删除第 (\d+) 行$').firstMatch(source);
+  if (row != null) return 'Delete row ${row[1]}';
+  final column = RegExp(r'^删除 (.+) 列$').firstMatch(source);
+  if (column != null) return 'Delete column ${column[1]}';
+  final formulaColumn = RegExp(r'^列 (.+) 的公式$').firstMatch(source);
+  if (formulaColumn != null) return 'Formula for column ${formulaColumn[1]}';
   final domainLabel = RegExp(r'^公式 (\d+) 定义域$').firstMatch(source);
   if (domainLabel != null) return 'Domain of formula ${domainLabel[1]}';
   for (final (prefix, english) in [

@@ -31,6 +31,13 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final switchInMenu = constraints.maxWidth < 320;
+        final undoInMenu = constraints.maxWidth < 280;
+        final labels = editor.widget.options.presentation.labels;
+        final controller = editor.widget.controller!;
+        final addLabel = english ? 'Add formula' : '添加公式';
+        final showAddLabel =
+            constraints.maxWidth >= (viewController == null ? 340 : 400) &&
+            MediaQuery.textScalerOf(context).scale(14) <= 17;
         final to3D = viewController?.activeView == ViewMode.mode2D;
         final switchLabel = to3D ? '3D' : '2D';
         void switchView() => viewController?.setActiveView(
@@ -38,7 +45,7 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
         );
         final wide =
             constraints.maxWidth >=
-            540 * MediaQuery.textScalerOf(context).scale(14) / 14;
+            600 * MediaQuery.textScalerOf(context).scale(14) / 14;
         Widget action(String label, Widget icon, VoidCallback? onPressed) =>
             wide
             ? Tooltip(
@@ -61,7 +68,7 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
           color: Theme.of(context).colorScheme.surface,
           child: Row(
             children: [
-              const SizedBox(width: 12),
+              const SizedBox(width: 16, height: kToolbarHeight),
               Expanded(
                 child: Tooltip(
                   message: title,
@@ -69,7 +76,8 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontSize: 19, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
@@ -92,11 +100,28 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
                     child: FittedBox(child: Text(switchLabel)),
                   ),
                 ),
-              action(
-                english ? 'Add formula' : '添加公式',
-                const _AddIcon(),
-                editor.addAndFocusFormula,
-              ),
+              if (showAddLabel)
+                Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: Tooltip(
+                    message: addLabel,
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(108, 36),
+                        visualDensity: VisualDensity.standard,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      onPressed: editor.addAndFocusFormula,
+                      icon: const Icon(Icons.add, size: 19),
+                      label: Text(
+                        addLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                action(addLabel, const _AddIcon(), editor.addAndFocusFormula),
               action(
                 english ? 'Save drawing' : '保存绘图',
                 saving
@@ -107,6 +132,17 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
                     : Icon(opening ? Icons.hourglass_top : Icons.save_outlined),
                 busy ? null : editor.saveDrawing,
               ),
+              if (!undoInMenu)
+                SizedBox.square(
+                  dimension: 48,
+                  child: IconButton(
+                    tooltip: labels.undoSceneEdit,
+                    icon: const Icon(Icons.undo_rounded, size: 22),
+                    onPressed: !busy && controller.canUndoScene
+                        ? controller.undoScene
+                        : null,
+                  ),
+                ),
               SizedBox.square(
                 dimension: 48,
                 child: PopupMenuButton<VoidCallback>(
@@ -115,6 +151,17 @@ class _DrawingBar extends StatelessWidget implements PreferredSizeWidget {
                   enabled: !busy,
                   onSelected: (action) => action(),
                   itemBuilder: (_) => [
+                    if (undoInMenu)
+                      PopupMenuItem(
+                        value: controller.undoScene,
+                        enabled: controller.canUndoScene,
+                        child: Text(labels.undoSceneEdit),
+                      ),
+                    PopupMenuItem(
+                      value: controller.redoScene,
+                      enabled: controller.canRedoScene,
+                      child: Text(labels.redoSceneEdit),
+                    ),
                     if (viewController != null && switchInMenu)
                       PopupMenuItem(
                         value: switchView,

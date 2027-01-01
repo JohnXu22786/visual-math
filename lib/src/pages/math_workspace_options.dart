@@ -168,6 +168,9 @@ class MathWorkspacePresentation {
   /// when a keyboard leaves very little height.
   final bool reserveFormulaRow;
 
+  /// Hide these controls when the host provides scene undo and redo itself.
+  final bool showSceneHistoryActions;
+
   /// Place the tool region beside the 3D canvas in short workspaces.
   final bool sideBySide3DTools;
 
@@ -185,6 +188,7 @@ class MathWorkspacePresentation {
     this.labels = const MathWorkspaceLabels(),
     this.density = MathWorkspaceDensity.comfortable,
     this.reserveFormulaRow = false,
+    this.showSceneHistoryActions = true,
     this.sideBySide3DTools = false,
     this.canvasInset,
     this.controlInset = const EdgeInsets.fromLTRB(8, 0, 8, 8),

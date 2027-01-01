@@ -17,6 +17,7 @@ import '../models/math_3d_scene.dart';
 import '../models/math_3d_tool.dart';
 import '../models/math_3d_relationship.dart';
 import '../models/math_3d_construction.dart';
+import 'math_canvas_controls.dart';
 import 'math_ui_tokens.dart';
 import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
@@ -8044,30 +8045,6 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
   }
 
-  Widget _floatingControl({
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback onPressed,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Material(
-        color: Theme.of(context).colorScheme.surface,
-        elevation: 2,
-        shape: const CircleBorder(),
-        child: IconButton(
-          icon: Icon(icon, size: 21),
-          tooltip: tooltip,
-          onPressed: onPressed,
-          style: IconButton.styleFrom(
-            fixedSize: const Size(40, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _tool(
     IconData icon,
     String label,
@@ -8351,34 +8328,22 @@ class MathCanvas3DState extends State<MathCanvas3D> {
                   ),
                   if (!zoomInMenu)
                     Positioned(
-                      right: 8,
-                      bottom: 8,
-                      child: Flex(
-                        direction: horizontalControls
-                            ? Axis.horizontal
-                            : Axis.vertical,
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: horizontalControls ? 4 : 0,
-                        children: [
-                          _floatingControl(
-                            icon: Icons.filter_center_focus,
-                            tooltip: _label('缩放至适合'),
-                            onPressed: () =>
-                                fitToView(source: MathCanvasChangeSource.user),
-                          ),
-                          _floatingControl(
-                            icon: Icons.zoom_in,
-                            tooltip: _label('放大'),
-                            onPressed: () =>
-                                zoomIn(source: MathCanvasChangeSource.user),
-                          ),
-                          _floatingControl(
-                            icon: Icons.zoom_out,
-                            tooltip: _label('缩小'),
-                            onPressed: () =>
-                                zoomOut(source: MathCanvasChangeSource.user),
-                          ),
-                        ],
+                      right: horizontalControls ? 8 : 17,
+                      bottom: horizontalControls ? 8 : 13,
+                      child: MathCanvasControls(
+                        horizontal: horizontalControls,
+                        fit: (
+                          _label('缩放至适合'),
+                          () => fitToView(source: MathCanvasChangeSource.user),
+                        ),
+                        zoomIn: (
+                          _label('放大'),
+                          () => zoomIn(source: MathCanvasChangeSource.user),
+                        ),
+                        zoomOut: (
+                          _label('缩小'),
+                          () => zoomOut(source: MathCanvasChangeSource.user),
+                        ),
                       ),
                     ),
                 ],

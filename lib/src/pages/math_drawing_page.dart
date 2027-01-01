@@ -33,6 +33,7 @@ import '../models/math_parameter.dart';
 import '../models/formula_entry.dart';
 import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
+import '../widgets/math_canvas_controls.dart';
 import '../widgets/math_3d_toolbar.dart';
 import '../widgets/math_tool_picker_grid.dart';
 import '../widgets/math_formula_field.dart';
@@ -4361,17 +4362,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 (widget.options.showFormulaEditor ||
                     widget.options.formulaEditorBuilder != null) &&
                 (!hostOwnedFormulaComposition || keyboardOpen));
-        final minimumCanvasHeight = wideRail
-            ? 0.0
-            : constraints.maxHeight < 300 && viewport.width < 420
-            ? 80.0
-            : 24.0;
         final selectorHeight = showModeSelector
-            ? (constraints.maxHeight < 120 ? 36.0 : 48.0)
+            ? (constraints.maxHeight < 120 ? 36.0 : 44.0)
             : customSelectorAtShortHeight
             ? 32.0
             : 0.0;
-        final panelTabsHeight = showPanelTabs ? 52.0 : 0.0;
+        final panelTabsHeight = showPanelTabs ? 54.0 : 0.0;
         final resizeHandleHeight =
             canShowPanel &&
                 !keyboardOpen &&
@@ -4379,6 +4375,26 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 constraints.maxHeight >= 168
             ? 20.0
             : 0.0;
+        // A short stacked workspace shares the remaining height between the
+        // sheet and the plot. Keep the plot controls reachable at maximum drag.
+        final sharedHeight =
+            constraints.maxHeight -
+            selectorHeight -
+            panelTabsHeight -
+            resizeHandleHeight;
+        final minimumCanvasHeight = wideRail
+            ? 0.0
+            : showPanelTabs
+            ? dart_math.min(
+                sharedHeight * .55,
+                dart_math.max(
+                  _currentView == ViewMode.mode3D ? 206.0 : 142.0,
+                  constraints.maxHeight * .18,
+                ),
+              )
+            : constraints.maxHeight < 300 && viewport.width < 420
+            ? 80.0
+            : 24.0;
         final requestedKeyboardHeight = keyboardOpen
             ? mathKeyboardHeightForViewport(MediaQuery.sizeOf(context).height)
             : 0.0;
@@ -4388,7 +4404,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       dart_math.max(requestedKeyboardHeight, 240.0),
                       dart_math.max(
                         0.0,
-                        constraints.maxHeight - (wideRail ? 52.0 : 80.0),
+                        constraints.maxHeight - (wideRail ? 56.0 : 80.0),
                       ),
                     )
                   : dart_math.min(
@@ -4406,12 +4422,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
             : requestedKeyboardHeight;
         final maxPanelHeight = dart_math.max(
           0.0,
-          constraints.maxHeight -
-              selectorHeight -
-              panelTabsHeight -
-              resizeHandleHeight -
-              minimumCanvasHeight -
-              keyboardPreferredHeight,
+          sharedHeight - minimumCanvasHeight - keyboardPreferredHeight,
         );
         final requestedPanelHeight = compact && !_activePanelHeightWasResized
             ? panel == _WorkspacePanel.formula
@@ -4420,12 +4431,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       constraints.maxWidth < 360 ? 176.0 : 284.0,
                     )
                   : dart_math.min(
-                      constraints.maxWidth < 360 ? 176.0 : 352.0,
-                      constraints.maxHeight -
-                          selectorHeight -
-                          panelTabsHeight -
-                          resizeHandleHeight -
-                          320.0,
+                      switch (panel) {
+                        _WorkspacePanel.tools => 312.0,
+                        _WorkspacePanel.table => 321.0,
+                        _ => 281.0,
+                      },
+                      sharedHeight -
+                          dart_math.min(300.0, constraints.maxHeight * .4),
                     )
             : _activePanelHeight;
         final panelHeight = canShowPanel
@@ -4435,15 +4447,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       panel == _WorkspacePanel.formula
                   ? 48.0
                   : systemKeyboardOpen
-                  ? 52.0
+                  ? 56.0
                   : keyboardOpen && panel == _WorkspacePanel.formula
                   ? _currentView == ViewMode.mode3D && compact
-                        ? 52.0
+                        ? 56.0
                         : widget.options.formulaEditorBuilder != null ||
                               _formulas.length > 1 ||
                               _activeParameterNames.isNotEmpty
                         ? dart_math.min(requestedPanelHeight, maxPanelHeight)
-                        : 52.0
+                        : 56.0
                   : requestedPanelHeight
                         .clamp(
                           dart_math.min(compact ? 64.0 : 96.0, maxPanelHeight),
@@ -4459,12 +4471,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 keyboardPreferredHeight,
                 dart_math.max(
                   0.0,
-                  constraints.maxHeight -
-                      selectorHeight -
-                      panelTabsHeight -
-                      resizeHandleHeight -
-                      minimumCanvasHeight -
-                      panelHeight,
+                  sharedHeight - minimumCanvasHeight - panelHeight,
                 ),
               )
             : 0.0;
@@ -4480,7 +4487,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
               )
             : const SizedBox.shrink();
         final canvas = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: presentation.canvasInset == null
+              ? const EdgeInsets.symmetric(horizontal: 8)
+              : EdgeInsets.zero,
           child: _buildAvailableCanvases(
             cs,
             panelOwns2DActions:
@@ -4596,16 +4605,20 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   Widget _buildWorkspacePanelTabs(ColorScheme cs) {
     const panels = [
-      (_WorkspacePanel.formula, '公式', Icons.functions),
-      (_WorkspacePanel.tools, '工具', Icons.build_outlined),
+      (_WorkspacePanel.formula, '公式', Icons.functions_rounded),
+      (_WorkspacePanel.tools, '工具', Icons.design_services_outlined),
       (_WorkspacePanel.table, '表格', Icons.table_chart_outlined),
-      (_WorkspacePanel.data, '数据', Icons.query_stats),
+      (_WorkspacePanel.data, '数据', Icons.insert_chart_outlined),
     ];
     return RepaintBoundary(
       key: const Key('workspace-panel-tabs'),
       child: Container(
-        height: 52,
-        color: cs.surfaceContainerLow,
+        height: 54,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          color: cs.surface,
+          border: Border(bottom: BorderSide(color: cs.outlineVariant)),
+        ),
         child: Row(
           children: [
             for (final item in panels)
@@ -4629,25 +4642,31 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                 widget.options.canvas2DActionsBuilder != null,
                     _WorkspacePanel.table || _WorkspacePanel.data => true,
                   };
+                  final label = widget.options.presentation.labels.resolve(
+                    item.$2,
+                  );
+                  final selected = enabled && _activePanel == item.$1;
+                  final color = selected
+                      ? cs.onSecondaryContainer
+                      : cs.onSurfaceVariant;
                   return Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 3,
-                        vertical: 5,
-                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
                       child: Semantics(
                         button: true,
                         enabled: enabled,
-                        selected: enabled && _activePanel == item.$1,
-                        label: item.$2,
+                        selected: selected,
+                        label: label,
+                        excludeSemantics: true,
+                        onTap: enabled
+                            ? () => _selectWorkspacePanel(item.$1)
+                            : null,
                         child: Tooltip(
-                          message: item.$2,
+                          message: label,
                           child: Opacity(
                             opacity: enabled ? 1 : .38,
                             child: Material(
-                              color: enabled && _activePanel == item.$1
-                                  ? cs.secondaryContainer
-                                  : Colors.transparent,
+                              color: Colors.transparent,
                               borderRadius: BorderRadius.circular(24),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(24),
@@ -4656,21 +4675,46 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                         _selectWorkspacePanel(item.$1),
                                       )
                                     : null,
-                                child: SizedBox(
-                                  height: 40,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(item.$3, size: 18),
-                                          const SizedBox(width: 5),
-                                          Text(item.$2, maxLines: 1),
-                                        ],
+                                child: Center(
+                                  child: Ink(
+                                    height: 38,
+                                    width: double.infinity,
+                                    decoration: ShapeDecoration(
+                                      shape: const StadiumBorder(),
+                                      color: selected
+                                          ? cs.secondaryContainer
+                                          : Colors.transparent,
+                                    ),
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              item.$3,
+                                              size: 20,
+                                              color: color,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              label,
+                                              maxLines: 1,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .labelLarge
+                                                  ?.copyWith(
+                                                    color: color,
+                                                    fontWeight: selected
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -4718,14 +4762,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final algebraCount =
         _algebraRecordsForCurrentMode.length +
         _algebraObjectsForCurrentMode.length;
-    final hasHistoryActions =
-        widget.controller != null &&
-        (widget.controller!.canUndoScene || widget.controller!.canRedoScene);
     return (72.0 +
             dart_math.max(0, formulaCount - 1) * 56.0 +
             parameterCount * 72.0 +
-            algebraCount * 64.0 +
-            (hasHistoryActions ? 48.0 : 0.0))
+            algebraCount * 57.0 +
+            (_showSceneHistoryActions ? 50.0 : 0.0))
         .clamp(72.0, 284.0)
         .toDouble();
   }
@@ -4745,7 +4786,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     },
     onVerticalDragUpdate: (details) {
       final next = (_activePanelHeight + details.delta.dy)
-          .clamp(96.0, dart_math.max(96.0, maximum))
+          .clamp(dart_math.min(64.0, maximum), maximum)
           .toDouble();
       setState(() {
         if (_currentView == ViewMode.mode2D) {
@@ -4762,10 +4803,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
       height: 20,
       child: Center(
         child: Container(
-          width: 36,
+          width: 40,
           height: 4,
           decoration: BoxDecoration(
-            color: cs.outlineVariant,
+            color: Color.lerp(cs.outlineVariant, cs.outline, .5),
             borderRadius: BorderRadius.circular(4),
           ),
         ),
@@ -5781,8 +5822,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return Focus(
       onKeyEvent: (_, event) => _handle3DWorkspaceKeyEvent(event),
       child: Container(
-        color: cs.surfaceContainerLow,
+        color: cs.surface,
         child: TabBar(
+          labelColor: cs.primary,
+          unselectedLabelColor: cs.onSurfaceVariant,
+          labelStyle: Theme.of(context).textTheme.titleSmall
+              ?.copyWith(fontSize: 15, fontWeight: FontWeight.w600),
           controller: _tabController,
           tabs: [
             Tab(
@@ -5794,7 +5839,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.show_chart, size: 18),
+                    Icon(Icons.show_chart_rounded, size: 20),
                     SizedBox(width: 6),
                     Flexible(
                       child: Text(
@@ -5818,7 +5863,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.view_in_ar, size: 18),
+                    Icon(Icons.view_in_ar_outlined, size: 20),
                     SizedBox(width: 6),
                     Flexible(
                       child: Text(
@@ -5843,6 +5888,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
   // Formula list
   // ==================================================================
 
+  bool get _showSceneHistoryActions =>
+      widget.options.presentation.showSceneHistoryActions &&
+      (widget.controller != null
+          ? widget.controller!.canUndoScene || widget.controller!.canRedoScene
+          : _localSceneHistory.canUndo || _localSceneHistory.canRedo);
+
   Widget _buildFormulaList(ColorScheme cs, {bool includeParameters = true}) {
     final parameterNames = _activeParameterNames.toList()..sort();
     final showParameters =
@@ -5857,11 +5908,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final algebraRecords = _algebraRecordsForCurrentMode;
     final algebraObjects = _algebraObjectsForCurrentMode;
     final algebraCount = algebraRecords.length + algebraObjects.length;
-    final showSceneHistoryActions = widget.controller != null
-        ? widget.controller!.canUndoScene || widget.controller!.canRedoScene
-        : _localSceneHistory.canUndo || _localSceneHistory.canRedo;
+    final showSceneHistoryActions = _showSceneHistoryActions;
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+      padding: _keyboardOpen || MediaQuery.viewInsetsOf(context).bottom > 0
+          ? const EdgeInsets.symmetric(horizontal: 8)
+          : const EdgeInsets.fromLTRB(14, 10, 14, 4),
       shrinkWrap: true,
       key: _formulaListKey,
       controller: _formulaScroll,
@@ -6522,9 +6573,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
         f.controller.text.trim() != f.committedText(_currentView) ||
         _hasBlank3DPlot(f);
 
-    return Padding(
+    return Container(
       key: f.rowKey,
-      padding: const EdgeInsets.only(bottom: 4),
+      // A stable extent keeps distant editors visible when the keyboard closes.
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+      ),
       child: Row(
         children: [
           SizedBox.square(
@@ -6547,7 +6604,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       : null,
                 ),
                 child: f.visible
-                    ? null
+                    ? Icon(
+                        Icons.check,
+                        size: 16,
+                        color: f.color.computeLuminance() > 0.18
+                            ? Colors.black
+                            : Colors.white,
+                      )
                     : Semantics(
                         value: widget.options.presentation.labels.resolve(
                           '公式已隐藏',
@@ -6583,7 +6646,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
               ),
               labelResolver: widget.options.presentation.labels.resolve,
               errorBuilder: widget.options.presentation.errorBuilder,
-              fillColor: f.color.withValues(alpha: 0.06),
+              fillColor: Colors.transparent,
+              showOutline: _keyboardVisible,
               onModeChanged: (mode) => _setMode(mode, f),
               onActivate: () => _activateFormulaFromEditor(f),
               onActivationStarted: _markFormulaActivationStarted,
@@ -6768,61 +6832,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   // ==================================================================
 
   Widget _buildCanvas(ColorScheme cs, {bool panelOwns2DActions = false}) {
-    final panelOwnsActions = panelOwns2DActions;
-    final defaultActions = panelOwnsActions
-        ? const SizedBox.shrink()
-        : _workspaceRegion(
-            widget.options.canvas2DActionsBuilder,
-            widget.options.show2DCanvasActions
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _floatingControl(
-                        icon: Icons.filter_center_focus,
-                        tooltip: widget.options.presentation.labels.resolve(
-                          widget.options.presentation.labels.fit2DCanvas,
-                        ),
-                        onPressed: () {
-                          final controller = widget.controller;
-                          if (controller != null) {
-                            controller.fitToView();
-                          } else {
-                            _canvasKey.currentState?.fitToView();
-                          }
-                        },
-                      ),
-                      _floatingControl(
-                        icon: Icons.zoom_in,
-                        tooltip: widget.options.presentation.labels.resolve(
-                          widget.options.presentation.labels.zoomIn,
-                        ),
-                        onPressed: () {
-                          final controller = widget.controller;
-                          if (controller != null) {
-                            controller.zoomIn();
-                          } else {
-                            _canvasKey.currentState?.zoomIn();
-                          }
-                        },
-                      ),
-                      _floatingControl(
-                        icon: Icons.zoom_out,
-                        tooltip: widget.options.presentation.labels.resolve(
-                          widget.options.presentation.labels.zoomOut,
-                        ),
-                        onPressed: () {
-                          final controller = widget.controller;
-                          if (controller != null) {
-                            controller.zoomOut();
-                          } else {
-                            _canvasKey.currentState?.zoomOut();
-                          }
-                        },
-                      ),
-                    ],
-                  )
-                : const SizedBox.shrink(),
-          );
+    final labels = widget.options.presentation.labels;
+    final customActions = widget.options.canvas2DActionsBuilder;
     final defaultOverlay =
         widget.options.show2DCanvasActions ||
             widget.options.canvas2DActionsBuilder != null
@@ -6850,7 +6861,32 @@ class MathDrawingPageState extends State<MathDrawingPage>
                               : inset.right)
                         : null,
                     bottom: widget.options.presentation.controlInset.bottom,
-                    child: defaultActions,
+                    child: panelOwns2DActions && customActions != null
+                        ? const SizedBox.shrink()
+                        : _workspaceRegion(
+                            customActions,
+                            widget.options.show2DCanvasActions
+                                ? MathCanvasControls(
+                                    horizontal:
+                                        bounds.maxHeight < inset.bottom + 192,
+                                    compact:
+                                        widget.options.presentation.density ==
+                                        MathWorkspaceDensity.compact,
+                                    fit: (
+                                      labels.resolve(labels.fit2DCanvas),
+                                      _fit2DCanvas,
+                                    ),
+                                    zoomIn: (
+                                      labels.resolve(labels.zoomIn),
+                                      _zoomIn2DCanvas,
+                                    ),
+                                    zoomOut: (
+                                      labels.resolve(labels.zoomOut),
+                                      _zoomOut2DCanvas,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                   ),
                 ],
               );
@@ -7272,45 +7308,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
             ),
           );
         },
-      ),
-    );
-  }
-
-  Widget _floatingControl({
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback? onPressed,
-  }) {
-    return Padding(
-      padding: EdgeInsets.only(
-        top: widget.options.presentation.density == MathWorkspaceDensity.compact
-            ? 4
-            : 8,
-      ),
-      child: Material(
-        color: Theme.of(context).colorScheme.surface,
-        elevation: 2,
-        shape: const CircleBorder(),
-        child: IconButton(
-          icon: Icon(
-            icon,
-            size:
-                widget.options.presentation.density ==
-                    MathWorkspaceDensity.compact
-                ? 19
-                : 21,
-          ),
-          tooltip: tooltip,
-          onPressed: onPressed,
-          style: IconButton.styleFrom(
-            fixedSize:
-                widget.options.presentation.density ==
-                    MathWorkspaceDensity.compact
-                ? const Size(36, 36)
-                : const Size(40, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ),
       ),
     );
   }
