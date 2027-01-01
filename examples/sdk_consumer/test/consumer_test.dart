@@ -388,10 +388,16 @@ Future<void> _navigate(WidgetTester tester, Size size, String demo) async {
 }
 
 Future<void> _selectGroup(WidgetTester tester, String label) async {
-  final chip = find.widgetWithText(ChoiceChip, label);
-  await tester.ensureVisible(chip);
+  final groups = find.byTooltip('Groups');
+  await tester.ensureVisible(groups);
   await tester.pumpAndSettle();
-  await tester.tap(chip);
+  await tester.tap(groups);
   await tester.pumpAndSettle();
-  expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+  final item = find.widgetWithText(PopupMenuItem<String>, label);
+  await tester.ensureVisible(item);
+  await tester.pumpAndSettle();
+  await tester.tap(item);
+  await tester.pumpAndSettle();
+  expect(item, findsNothing);
+  expect(find.text(label).hitTestable(), findsOneWidget);
 }

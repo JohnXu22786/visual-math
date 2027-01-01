@@ -272,6 +272,7 @@ class _PickerState<T extends Enum> extends State<MathToolPickerGrid<T>> {
         child: TextButton(
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 60),
+            visualDensity: VisualDensity.standard,
             padding: const EdgeInsets.symmetric(vertical: 4),
             foregroundColor: selected ? cs.primary : cs.onSurface,
             backgroundColor: selected ? cs.secondaryContainer : null,

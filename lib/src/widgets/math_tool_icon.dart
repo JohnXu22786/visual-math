@@ -401,19 +401,36 @@ class _Diagram extends CustomPainter {
           dot(15, 26, r);
         }
       case 'centralSymmetry':
-      case 'axialSymmetry':
-      case 'rotation':
-      case 'dilation':
-      case 'inversion':
-        if (id == 'axialSymmetry') line(o(15, 2), o(15, 28), f);
-        if (id == 'centralSymmetry') line(a, z, f);
-        if (id == 'rotation') arc(-math.pi, 2.4, r);
-        if (id == 'inversion') oval(15, 15, 16, 16, f);
-        if (id == 'dilation')
-          path([o(3, 24), o(27, 24), o(27, 4), o(3, 24)], f);
+        line(a, z, f);
         dot(15, 15, f, 2);
-        dot(3, id == 'axialSymmetry' ? 7 : 23, b);
-        dot(27, 7, r);
+        nodes([a]);
+        dot(z.dx, z.dy, r);
+      case 'axialSymmetry':
+        line(o(15, 2), o(15, 28), f);
+        shape([o(3, 20), o(10, 6), o(11, 23)]);
+        path([o(27, 20), o(20, 6), o(19, 23), o(27, 20)], r);
+      case 'rotation':
+        arc(-math.pi, math.pi / 2, r);
+        path([o(4, 15), m, o(15, 4)], f);
+        dot(15, 15, f, 2);
+        dot(4, 15, b);
+        dot(15, 4, r);
+      case 'dilation':
+        path([o(3, 24), o(27, 24), o(27, 4), o(3, 24)], f);
+        line(o(15, 24), o(15, 14), b);
+        dot(3, 24, f, 2);
+        dot(15, 14, b);
+        dot(27, 4, r);
+      case 'inversion':
+        // Distances on the same ray multiply to the squared radius.
+        oval(15, 15, 16, 16, f);
+        const direction = Offset(.8, -.6);
+        final inner = m + direction * 5;
+        final outer = m + direction * (8 * 8 / 5);
+        line(m, outer, f, 1);
+        dot(15, 15, f, 1.6);
+        dot(inner.dx, inner.dy, b, 2);
+        dot(outer.dx, outer.dy, r);
     }
   }
 }

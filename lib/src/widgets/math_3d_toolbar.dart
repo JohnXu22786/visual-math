@@ -93,11 +93,6 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
         _labelsVisible.value != null) {
       return _labelsVisible.value! ? '隐藏标签' : '显示标签';
     }
-    if (widget.useCompactGroupedEntries &&
-        tool == ConstructionTool.sphere &&
-        label(ToolInfo.all[tool]!.name) == ToolInfo.all[tool]!.name) {
-      return '球面';
-    }
     return ToolInfo.all[tool]!.name;
   }
 

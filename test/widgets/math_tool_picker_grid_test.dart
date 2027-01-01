@@ -75,4 +75,34 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'compact density keeps copy style below the phone fold and reachable',
+    (tester) async {
+      Math2DToolId? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(visualDensity: VisualDensity.compact),
+          home: Scaffold(
+            body: SizedBox(
+              width: 412,
+              height: 312,
+              child: Math2DToolCatalogPicker(
+                selected: Math2DToolId.move,
+                onSelected: (id) => selected = id,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final copy = find.widgetWithText(TextButton, '复制样式');
+      final viewport = tester.getRect(find.byType(SingleChildScrollView));
+      expect(tester.getRect(copy).top, greaterThanOrEqualTo(viewport.bottom));
+      await tester.ensureVisible(copy);
+      await tester.pumpAndSettle();
+      await tester.tap(copy);
+      expect(selected, Math2DToolId.copyStyle);
+    },
+  );
 }
