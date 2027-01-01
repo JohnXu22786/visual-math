@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:visual_math/src/models/math_2d_construction.dart';
 import 'package:visual_math/src/models/math_2d_tool.dart';
 import 'package:visual_math/src/models/math_document_content.dart';
 import 'package:visual_math/src/widgets/math_canvas.dart';
@@ -244,5 +245,153 @@ void main() {
       (record) => record.payload['rule'] == 'perpendicularLine',
     );
     expect(derivedEndpoint.dependencyIds, hasLength(3));
+  });
+
+  testWidgets('attachment rejects a path that depends on the point', (
+    tester,
+  ) async {
+    final first = MathSceneRecord(
+      id: 'a',
+      kind: 'point',
+      parameters: const {'x': -4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final second = MathSceneRecord(
+      id: 'b',
+      kind: 'point',
+      parameters: const {'x': 4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final segment = MathSceneRecord(
+      id: 'segment',
+      kind: 'path',
+      dependencyIds: ['a', 'b'],
+      payload: const {'mode': '2D', 'geometry': 'path', 'tool': 'segment'},
+    );
+    expect(
+      Math2DConstruction.nearestPath(
+        const Math2DPoint(200, 120),
+        [first, second, segment],
+        const Math2DViewport(-10, -6, 10, 6, 400, 240),
+        includeHidden: true,
+      ),
+      same(segment),
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, segment],
+              constructionTool: Math2DToolId.attachDetachPoint,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump();
+    expect(updates, isEmpty);
+  });
+
+  testWidgets('hidden path can be shown from its geometry', (tester) async {
+    final first = MathSceneRecord(
+      id: 'a',
+      kind: 'point',
+      parameters: const {'x': -4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final second = MathSceneRecord(
+      id: 'b',
+      kind: 'point',
+      parameters: const {'x': 4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final segment = MathSceneRecord(
+      id: 'segment',
+      kind: 'path',
+      dependencyIds: ['a', 'b'],
+      visible: false,
+      payload: const {'mode': '2D', 'geometry': 'path', 'tool': 'segment'},
+    );
+    expect(
+      Math2DConstruction.nearestPath(
+        const Math2DPoint(200, 120),
+        [first, second, segment],
+        const Math2DViewport(-10, -6, 10, 6, 400, 240),
+        includeHidden: true,
+      ),
+      same(segment),
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, segment],
+              constructionTool: Math2DToolId.toggleObject,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    expect(updates.single.id, 'segment');
+    expect(updates.single.visible, isTrue);
+  });
+
+  testWidgets('vector polygon drag translates its vertices as a rigid shape', (
+    tester,
+  ) async {
+    final first = Math2DConstruction.point('a', const Math2DPoint(-4, 0));
+    final second = Math2DConstruction.point('b', const Math2DPoint(0, 0));
+    final third = Math2DConstruction.point('c', const Math2DPoint(-2, 3));
+    final polygon = Math2DConstruction.path(
+      id: 'vectors',
+      tool: Math2DToolId.vectorPolygon,
+      points: [first, second, third],
+    );
+    final updates = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, third, polygon],
+              constructionTool: Math2DToolId.move,
+              onConstructionCommitted: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(120, 120),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    expect(updates.single, hasLength(3));
+    final moved = {for (final point in updates.single) point.id: point};
+    expect(moved['a']!.parameters['x'], closeTo(-3, 0.05));
+    expect(moved['b']!.parameters['x'], closeTo(1, 0.05));
+    expect(moved['c']!.parameters['x'], closeTo(-1, 0.05));
   });
 }

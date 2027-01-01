@@ -228,7 +228,9 @@ class MathCanvasState extends State<MathCanvas> {
     final tool = widget.constructionTool;
     if (tool == null ||
         (widget.onConstructionCreated == null &&
-            widget.onConstructionCommitted == null)) {
+            widget.onConstructionCommitted == null &&
+            widget.onConstructionUpdated == null &&
+            widget.onConstructionDeleted == null)) {
       _inspectCharacteristicPoint(position);
       return;
     }
@@ -251,6 +253,7 @@ class MathCanvasState extends State<MathCanvas> {
       Math2DPoint(position.dx, position.dy),
       widget.constructionRecords,
       viewport,
+      includeHidden: tool == Math2DToolId.toggleObject,
     );
     if (tool == Math2DToolId.pointOnObject && hitPath != null) {
       final point = Math2DConstruction.constrainToPath(
@@ -267,9 +270,16 @@ class MathCanvasState extends State<MathCanvas> {
       return;
     }
     if (tool == Math2DToolId.attachDetachPoint && hit != null) {
+      final canAttach =
+          hitPath != null &&
+          !Math2DConstruction.dependsOn(
+            hitPath,
+            hit.id,
+            widget.constructionRecords,
+          );
       final updated = hit.payload['constraint'] == 'path'
           ? Math2DConstruction.detachPoint(hit, widget.constructionRecords)
-          : hitPath == null
+          : !canAttach
           ? null
           : Math2DConstruction.constrainToPath(
               hit.id,
@@ -325,9 +335,11 @@ class MathCanvasState extends State<MathCanvas> {
     if ({Math2DToolId.polyline, Math2DToolId.list}.contains(tool) &&
         _constructionPoints.length >= 2) {
       final first = _constructionPoints.first;
-      final at = viewport.toCanvas(
-        Math2DPoint(first.parameters['x']!, first.parameters['y']!),
-      );
+      final location = Math2DConstruction.resolvePoint(first, [
+        ...widget.constructionRecords,
+        ..._constructionPoints,
+      ]);
+      final at = viewport.toCanvas(location);
       if ((Offset(at.x, at.y) - position).distance <= 12) {
         _finishConstruction(tool);
         return;
@@ -341,9 +353,11 @@ class MathCanvasState extends State<MathCanvas> {
         }.contains(tool) &&
         _constructionPoints.length >= 3) {
       final first = _constructionPoints.first;
-      final at = viewport.toCanvas(
-        Math2DPoint(first.parameters['x']!, first.parameters['y']!),
-      );
+      final location = Math2DConstruction.resolvePoint(first, [
+        ...widget.constructionRecords,
+        ..._constructionPoints,
+      ]);
+      final at = viewport.toCanvas(location);
       if ((Offset(at.x, at.y) - position).distance <= 12) {
         _finishConstruction(tool);
         return;
@@ -353,7 +367,15 @@ class MathCanvasState extends State<MathCanvas> {
             tool == Math2DToolId.parallelLine) &&
         _constructionPoints.length == 1 &&
         hitPath?.kind == 'path' &&
-        hitPath!.dependencyIds.length >= 2) {
+        const {
+          Math2DToolId.segment,
+          Math2DToolId.line,
+          Math2DToolId.ray,
+          Math2DToolId.vector,
+          Math2DToolId.fixedLengthSegment,
+          Math2DToolId.equalVector,
+        }.map((toolId) => toolId.name).contains(hitPath!.payload['tool']) &&
+        hitPath.dependencyIds.length >= 2) {
       final byId = {
         for (final record in widget.constructionRecords) record.id: record,
       };
@@ -482,6 +504,12 @@ class MathCanvasState extends State<MathCanvas> {
               sides: widget.polygonSides,
               records: widget.constructionRecords,
             ),
+          );
+        } else if ((tool == Math2DToolId.rigidPolygon ||
+                tool == Math2DToolId.vectorPolygon) &&
+            points.any((point) => point.dependencyIds.isNotEmpty)) {
+          throw ArgumentError(
+            'Rigid and vector polygons require independent vertices.',
           );
         } else if (tool == Math2DToolId.midpoint) {
           additions.add(Math2DConstruction.midpoint(id, points[0], points[1]));
@@ -3000,8 +3028,32 @@ class MathCanvasState extends State<MathCanvas> {
               record.dependencyIds.contains(start.id),
         )
         .firstOrNull;
-    final deltaX = point.x - (start.parameters['x'] ?? point.x);
-    final deltaY = point.y - (start.parameters['y'] ?? point.y);
+    final previous = Math2DConstruction.resolvePoint(
+      start,
+      widget.constructionRecords,
+    );
+    final deltaX = point.x - previous.x;
+    final deltaY = point.y - previous.y;
+    if (rigid != null && start.dependencyIds.isNotEmpty) {
+      final roots = [
+        for (final id in rigid.dependencyIds)
+          for (final candidate in widget.constructionRecords.where(
+            (record) => record.id == id,
+          ))
+            if (candidate.dependencyIds.isEmpty)
+              candidate.copyWith(
+                parameters: {
+                  ...candidate.parameters,
+                  'x': (candidate.parameters['x'] ?? 0) + deltaX,
+                  'y': (candidate.parameters['y'] ?? 0) + deltaY,
+                },
+              ),
+      ];
+      _dragBatchPreview = roots;
+      _dragPreview = moved;
+      setState(() {});
+      return;
+    }
     _dragBatchPreview = [
       moved,
       if (rigid != null)

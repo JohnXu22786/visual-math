@@ -243,7 +243,11 @@ abstract final class Math2DConstruction {
         'tool': tool.name,
         'geometry': polygon ? 'polygon' : 'path',
         'closed': polygon,
-        'rigid': rigid || tool == Math2DToolId.rigidPolygon,
+        'rigid':
+            rigid ||
+            tool == Math2DToolId.rigidPolygon ||
+            tool == Math2DToolId.vectorPolygon ||
+            tool == Math2DToolId.regularPolygon,
       },
     );
   }
@@ -509,8 +513,10 @@ abstract final class Math2DConstruction {
         (vertices[index], vertices[index + 1]),
       if (path.kind == 'polygon') (vertices.last, vertices.first),
     ];
-    var best = double.infinity;
-    var bestPoint = value;
+    final firstDeltaX = value.x - vertices.first.x;
+    final firstDeltaY = value.y - vertices.first.y;
+    var best = firstDeltaX * firstDeltaX + firstDeltaY * firstDeltaY;
+    var bestPoint = vertices.first;
     var bestSegment = 0;
     var bestFraction = 0.0;
     for (var index = 0; index < pairs.length; index++) {
@@ -548,12 +554,14 @@ abstract final class Math2DConstruction {
     Iterable<MathSceneRecord> records,
     Math2DViewport viewport, {
     double tolerance = 12,
+    bool includeHidden = false,
   }) {
     final mathPoint = viewport.toMath(canvasPoint);
     MathSceneRecord? nearest;
     var best = tolerance * viewport.unitsPerPixel;
     for (final path in records) {
-      if ((path.kind != 'path' && path.kind != 'polygon') || !path.visible)
+      if ((path.kind != 'path' && path.kind != 'polygon') ||
+          (!path.visible && !includeHidden))
         continue;
       final candidate = projectToPath(mathPoint, path, records);
       final at = viewport.toCanvas(candidate);
@@ -617,7 +625,12 @@ abstract final class Math2DConstruction {
     }
     return [
       ...points.skip(2),
-      path(id: id, tool: Math2DToolId.regularPolygon, points: points),
+      path(
+        id: id,
+        tool: Math2DToolId.regularPolygon,
+        points: points,
+        rigid: true,
+      ),
     ];
   }
 
@@ -654,15 +667,11 @@ abstract final class Math2DConstruction {
       dy = swap;
     }
     if (tool == Math2DToolId.angleBisector) {
-      final vertex = Math2DPoint(
-        inputs[1].parameters['x']!,
-        inputs[1].parameters['y']!,
-      );
+      final vertexPoint = _location(inputs[1], available);
+      final vertex = Math2DPoint(vertexPoint.x, vertexPoint.y);
       final first = Math2DPoint(a.x - vertex.x, a.y - vertex.y);
-      final last = Math2DPoint(
-        inputs[2].parameters['x']! - vertex.x,
-        inputs[2].parameters['y']! - vertex.y,
-      );
+      final other = _location(inputs[2], available);
+      final last = Math2DPoint(other.x - vertex.x, other.y - vertex.y);
       final firstLength = math.sqrt(first.x * first.x + first.y * first.y);
       final lastLength = math.sqrt(last.x * last.x + last.y * last.y);
       if (firstLength == 0 || lastLength == 0)

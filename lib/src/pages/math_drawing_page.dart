@@ -994,14 +994,32 @@ class MathDrawingPageState extends State<MathDrawingPage>
   };
 
   void _setSceneRecords(List<MathSceneRecord> records) {
+    final previousRecordIds = _localSceneHistory.records
+        .map((record) => record.id)
+        .toSet();
+    final hasNewRecord = records.any(
+      (record) => !previousRecordIds.contains(record.id),
+    );
+    final oldSliderValues = {
+      for (final name in _sceneSliderParameterNames)
+        name: _parameters[name]?.value,
+    };
     _localSceneHistory = MathSceneHistory(records);
+    _reconcileSceneSliderParameters(records: records);
     _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
-    if (records.isNotEmpty) {
+    if (hasNewRecord) {
       if (_currentView == ViewMode.mode2D && _panelFor2D == null) {
         _panelFor2D = _WorkspacePanel.formula;
       } else if (_currentView == ViewMode.mode3D && _panelFor3D == null) {
         _panelFor3D = _WorkspacePanel.formula;
       }
+    }
+    final sliderChanged = oldSliderValues.entries.any(
+      (entry) => entry.value != _parameters[entry.key]?.value,
+    );
+    if (sliderChanged) {
+      _refreshParameterCurves();
+      _refreshParameterPlots3D();
     }
     _syncController();
     if (mounted) setState(() {});
@@ -1204,13 +1222,43 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _parameters.putIfAbsent(name, MathParameter.new);
       }
     });
+    _persistSceneSliderParameters();
     _refreshParameterCurves();
     _refreshParameterPlots3D();
-    _reconcileSceneSliderParameters();
     if (!wasInvalid && _hasInvalidDomainOrder()) {
       _showError('参数变化后，定义域端点或范围无效。');
     }
     _syncController();
+  }
+
+  void _persistSceneSliderParameters() {
+    final records =
+        widget.controller?.sceneRecords ?? _localSceneHistory.records;
+    final updates = [
+      for (final record in records)
+        if (record.kind == 'slider' &&
+            record.label != null &&
+            _parameters[record.label] != null)
+          record.copyWith(
+            parameters: {
+              ...record.parameters,
+              'value': _parameters[record.label]!.value,
+              'min': _parameters[record.label]!.min,
+              'max': _parameters[record.label]!.max,
+              'step': _parameters[record.label]!.step,
+            },
+          ),
+    ];
+    if (updates.isEmpty) return;
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecords(updates);
+    } else {
+      _localSceneHistory.putAll(updates);
+      _restoredSnapshot = _makeSnapshot().withSceneRecords(
+        _localSceneHistory.records,
+      );
+    }
   }
 
   void _restoreSnapshot(

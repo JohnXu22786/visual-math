@@ -266,6 +266,38 @@ void main() {
     );
   });
 
+  test(
+    'degenerate paths hit only at their vertex and vector polygons are rigid',
+    () {
+      final first = Math2DConstruction.point('a', const Math2DPoint(1, 1));
+      final second = Math2DConstruction.point('b', const Math2DPoint(1, 1));
+      final segment = Math2DConstruction.path(
+        id: 'zero',
+        tool: Math2DToolId.segment,
+        points: [first, second],
+      );
+      expect(
+        Math2DConstruction.nearestPath(const Math2DPoint(200, 120), [
+          first,
+          second,
+          segment,
+        ], const Math2DViewport(-10, -6, 10, 6, 400, 240)),
+        isNull,
+      );
+      final third = Math2DConstruction.point('c', const Math2DPoint(2, 3));
+      final vectorPolygon = Math2DConstruction.path(
+        id: 'vectors',
+        tool: Math2DToolId.vectorPolygon,
+        points: [
+          first,
+          Math2DConstruction.point('d', const Math2DPoint(3, 1)),
+          third,
+        ],
+      );
+      expect(vectorPolygon.payload['rigid'], isTrue);
+    },
+  );
+
   test('derived points resolve dependency chains and regular polygons stay regular', () {
     final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
     final b = Math2DConstruction.point('b', const Math2DPoint(2, 0));
