@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/math_2d_tool.dart';
 import '../models/math_3d_object.dart';
+import '../models/math_3d_relationship.dart';
 import '../models/math_3d_scene.dart';
 import '../models/math_3d_tool.dart';
 import '../models/definite_integral.dart';
@@ -38,6 +39,8 @@ import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
 import '../widgets/math_worksheet.dart';
+import '../models/worksheet_analysis.dart';
+import '../widgets/math_data_panel.dart';
 import 'math_workspace_options.dart';
 
 /// A complete math workspace with formula editing, graphing, and 3D geometry.
@@ -173,6 +176,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
   Timer? _noticeTimer;
   List<Object3D> _lastReportedScene = const [];
   MathDrawingSnapshot? _restoredSnapshot;
+  final _displacedAttachments = <String, PointAttachment>{};
+  final _displacedDependencies = <String, ConstructionDependency>{};
+  final _previewSelection = <String, Map<String, dynamic>>{};
+  final _previewBase = <String, MathWorksheetData?>{};
+  final _dataUndo = <String, List<Map<String, dynamic>>>{};
+  final _dataRedo = <String, List<Map<String, dynamic>>>{};
   final Map<String, MathWorksheetData> _worksheets = {};
   final Map<String, MathWorksheetHistory> _worksheetHistory = {};
   final ValueNotifier<List<Offset>> _worksheetPoints2D = ValueNotifier(
@@ -1208,9 +1217,21 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _recordingRestoreBaseline = markSaved;
     _restorePending = true;
     _restoredSnapshot = snapshot;
+    _displacedAttachments.clear();
+    _displacedDependencies.clear();
+    _previewSelection.clear();
+    _previewBase.clear();
+    _dataUndo.clear();
+    _dataRedo.clear();
     _worksheets
       ..clear()
       ..addAll(snapshot.worksheets);
+    for (final sheet in _worksheets.values) {
+      // A deleted source must not be revived by a newly allocated row.
+      final ids = sheet.analysisOptions['formulaColumnIds'];
+      if (ids is Map)
+        _FormulaState._knownIds.addAll(ids.values.whereType<String>());
+    }
     for (final history in _worksheetHistory.values) {
       history.clear();
     }
@@ -1320,10 +1341,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       );
       _canvas3DKey.currentState?.setObjects(snapshot.scene3D);
       _refreshWorksheetPoints3D();
-      _canvas3DKey.currentState?.restoreDocumentRelationships(
-        pointAttachments: snapshot.pointAttachments3D,
-        constructionDependencies: snapshot.constructionDependencies3D,
-      );
+      _restoreWorksheetRelationships(snapshot);
       _canvas3DKey.currentState?.setTool(snapshot.activeTool);
       _publish3DChange();
       _tabController.animateTo(restoredView == ViewMode.mode2D ? 0 : 1);
@@ -4623,48 +4641,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
         : const SizedBox.shrink(),
   );
 
-  List<(String, double)> _sampledValues() {
-    final result = <(String, double)>[];
-    for (final formula in _formulas) {
-      final source = formula.controller.text.trim();
-      if (source.isEmpty) continue;
-      final parameters = {
-        for (final name in _activeParameterNames)
-          if (_parameters[name] != null) name: _parameters[name]!.value,
-      };
-      if (_currentView == ViewMode.mode3D) {
-        final expression = Expression3D.surface(
-          source,
-          parameterValues: parameters,
-        );
-        if (!expression.isValid ||
-            expression.type != Expression3DType.surface) {
-          continue;
-        }
-        for (var index = -5; index <= 5; index++) {
-          final x = index.toDouble();
-          final z = expression.evaluateSurface(x, 0);
-          if (z.isFinite) result.add(('${formula.id}:$x', z));
-        }
-      } else {
-        final expression = MathExpression.fromInput(
-          source,
-          parameterValues: parameters,
-        );
-        if (!expression.isValid ||
-            expression.type != MathExpressionType.explicit) {
-          continue;
-        }
-        for (var index = -5; index <= 5; index++) {
-          final x = index.toDouble();
-          final y = expression.evaluator(x);
-          if (y.isFinite) result.add(('${formula.id}:$x', y));
-        }
-      }
-    }
-    return result;
-  }
-
   Widget _buildSampleTable(ColorScheme cs) {
     final mode = _currentView == ViewMode.mode3D ? '3d' : '2d';
     final data = _linkedWorksheetData(mode);
@@ -4679,7 +4655,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
           if (_parameters[name] != null) name: _parameters[name]!.value,
       },
       onChanged: (worksheet) {
+        _previewBase.remove(mode);
+        _previewSelection.remove(mode);
+        final previous = _worksheets[mode];
         _worksheets[mode] = worksheet;
+        if (previous?.analysisOptions['fitId'] != null) {
+          _setAnalysis(worksheet, _output(previous!));
+        }
         if (mode == '2d') {
           _worksheetPoints2D.value = _worksheetGraphPoints(
             worksheet,
@@ -4706,6 +4688,15 @@ class MathDrawingPageState extends State<MathDrawingPage>
           if (_parameters[name] != null) name: _parameters[name]!.value,
       },
     );
+    final scatter = worksheet.analysisOptions['scatterAxes'];
+    if (scatter is List &&
+        scatter.length == 2 &&
+        scatter.every((v) => v is String)) {
+      return [
+        for (final p in dataPoints(evaluated, scatter.cast<String>()))
+          Offset(p[0], p[1]),
+      ];
+    }
     final graphColumn = _linkedFormulaColumn(worksheet, 0);
     return [
       for (final row in evaluated.rows)
@@ -4739,25 +4730,68 @@ class MathDrawingPageState extends State<MathDrawingPage>
         for (final entry in saved.calculatedColumns.entries)
           if (!managedColumns.contains(entry.key)) entry.key: entry.value,
     };
+    // Keep a selected formula column bound to its row across deletion,
+    // insertion and undo. Reserve missing sources so another row cannot
+    // silently inherit a fit or scatter axis.
+    final savedIds =
+        (saved?.rawSources.isEmpty ?? true) &&
+            _previewSelection.containsKey(mode)
+        ? _previewSelection[mode]!['formulaColumnIds']
+        : saved?.analysisOptions['formulaColumnIds'];
+    final ids = <String, String>{
+      if (savedIds is Map)
+        for (final entry in savedIds.entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String: entry.value as String,
+    };
+    final columnById = {
+      for (final entry in ids.entries) entry.value: entry.key,
+    };
     final linked = <String, String>{};
     final usedColumns = <String>{
       ...userColumns.keys,
       ...?saved?.rawSources.keys,
+      ...?_worksheetHistory[mode]?.reservedColumns,
     };
+    // Do not let an auto-generated formula name take over a missing raw
+    // axis, including one that can still be restored by data undo.
+    for (final options in [
+      if (saved != null) saved.analysisOptions,
+      ...?_dataUndo[mode],
+      ...?_dataRedo[mode],
+    ]) {
+      for (final key in ['dataAxes', 'fitAxes', 'scatterAxes']) {
+        final axes = options[key];
+        if (axes is List) {
+          usedColumns.addAll(
+            axes.whereType<String>().where((name) => !ids.containsKey(name)),
+          );
+        }
+      }
+    }
     for (var index = 0; index < _formulas.length; index++) {
+      if (_worksheets.values.any(
+        (sheet) => sheet.analysisOptions['fitId'] == _formulas[index].id,
+      ))
+        continue;
       final source = _formulas[index].controller.text.trim();
       if (source.isEmpty) continue;
-      var key = 'f${index + 1}';
-      if (usedColumns.contains(key)) {
+      final rowId = _formulas[index].id;
+      var key = columnById[rowId] ?? 'f${index + 1}';
+      bool unavailable(String name) =>
+          usedColumns.contains(name) ||
+          (ids.containsKey(name) && ids[name] != rowId);
+      if (unavailable(key)) {
         final base = 'formula_${index + 1}';
         key = base;
         var suffix = 2;
-        while (usedColumns.contains(key)) {
+        while (unavailable(key)) {
           key = '${base}_$suffix';
           suffix++;
         }
       }
       usedColumns.add(key);
+      ids[key] = rowId;
       linked[key] = source;
     }
     return MathWorksheetData(
@@ -4767,12 +4801,22 @@ class MathDrawingPageState extends State<MathDrawingPage>
       sampling: saved?.sampling ?? const {},
       analysisOptions: {
         if (saved != null) ...saved.analysisOptions,
+        if ((saved?.rawSources.isEmpty ?? true) &&
+            _previewSelection[mode]?['dataAxes'] != null)
+          'dataAxes': _previewSelection[mode]!['dataAxes'],
         'linkedFormulaColumns': linked.keys.toList(),
+        'formulaColumnIds': ids,
       },
     );
   }
 
   void _refreshLinkedWorksheetPoints() {
+    for (final mode in ['2d', '3d']) {
+      if (_worksheets[mode]?.analysisOptions['fitId'] != null) {
+        final sheet = _linkedWorksheetData(mode);
+        _refreshDataFit(sheet, _evaluateData(sheet));
+      }
+    }
     final data2D = _worksheets['2d'];
     if (data2D != null) {
       final points = _worksheetGraphPoints(
@@ -4788,6 +4832,54 @@ class MathDrawingPageState extends State<MathDrawingPage>
     }
   }
 
+  void _restoreWorksheetRelationships(MathDrawingSnapshot snapshot) {
+    final canvas = _canvas3DKey.currentState;
+    if (canvas == null) return;
+    // Older clouds numbered only valid points. Match those IDs to the same
+    // ordered samples once at restore, before resolving any scene links.
+    const prefix = 'worksheet-p09:';
+    final saved = {
+      for (final item in snapshot.scene3D)
+        if (item.documentId.startsWith(prefix)) item.documentId: item,
+    };
+    final current = canvas.objects
+        .where((item) => item.documentId.startsWith(prefix))
+        .toList();
+    final remap = <String, String>{};
+    if (saved.length == current.length &&
+        current.indexed.every(
+          (pair) => saved['$prefix${pair.$1}']?.point == pair.$2.point,
+        )) {
+      for (final (index, item) in current.indexed) {
+        remap['$prefix$index'] = item.documentId;
+      }
+    }
+    String resolve(String id) => remap[id] ?? id;
+    canvas.restoreDocumentRelationships(
+      pointAttachments: [
+        for (final link in snapshot.pointAttachments3D)
+          PointAttachment(
+            pointId: resolve(link.pointId),
+            targetId: resolve(link.targetId),
+          ),
+      ],
+      constructionDependencies: [
+        for (final link in snapshot.constructionDependencies3D)
+          ConstructionDependency(
+            objectId: resolve(link.objectId),
+            tool: link.tool,
+            inputPoints: link.inputPoints,
+            sourcePointIds: [
+              for (final id in link.sourcePointIds)
+                if (id == null) null else resolve(id),
+            ],
+            workingPlaneNormal: link.workingPlaneNormal,
+            polygonSides: link.polygonSides,
+          ),
+      ],
+    );
+  }
+
   void _refreshWorksheetPoints3D([MathWorksheetData? worksheet]) {
     final canvas = _canvas3DKey.currentState;
     if (canvas == null) return;
@@ -4801,14 +4893,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 if (_parameters[name] != null) name: _parameters[name]!.value,
             },
           );
-    final retained = canvas.objects
-        .where((object) => !object.documentId.startsWith('worksheet-p09:'))
-        .toList();
     final points = <Object3D>[];
-    for (final row in evaluated.rows) {
-      final x = row.values['x'];
-      final y = row.values['y'];
-      final z = row.values[_linkedFormulaColumn(data!, 0)] ?? row.values['z'];
+    final rowIds = data == null
+        ? const <int>[]
+        : worksheetRowIds(data, evaluated.rows.length);
+    for (final (index, row) in evaluated.rows.indexed) {
+      final scatter = data!.analysisOptions['scatterAxes'];
+      final custom = scatter is List && scatter.length == 3;
+      final x = row.values[custom ? scatter[0] : 'x'];
+      final y = row.values[custom ? scatter[1] : 'y'];
+      final z = custom
+          ? row.values[scatter[2]]
+          : row.values[_linkedFormulaColumn(data, 0)] ?? row.values['z'];
       if (x == null ||
           y == null ||
           z == null ||
@@ -4817,13 +4913,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
           !z.isFinite) {
         continue;
       }
-      final index = points.length;
       points.add(
         Object3D.point(
           Point3D(x, y, z),
           color: 0xFF6750A4,
           label: 'W${index + 1}',
-        ).copyWith(documentId: 'worksheet-p09:$index'),
+        ).copyWith(documentId: 'worksheet-p09:${rowIds[index]}'),
       );
     }
     final current = canvas.objects
@@ -4835,39 +4930,311 @@ class MathDrawingPageState extends State<MathDrawingPage>
           final previous = current[index];
           final next = points[index];
           return previous.documentId == next.documentId &&
+              previous.label == next.label &&
               previous.point.x == next.point.x &&
               previous.point.y == next.point.y &&
               previous.point.z == next.point.z;
         }).every((same) => same);
     if (unchanged) return;
-    canvas.setObjects([...retained, ...points], notify: false);
+    // Both worksheet and analysis undo can bring the same source back.
+    // Retain only links displaced by the temporary absence of that source.
+    final absent = current.map((p) => p.documentId).toSet()
+      ..removeAll(points.map((p) => p.documentId));
+    for (final link in canvas.documentPointAttachments) {
+      if (absent.contains(link.pointId) || absent.contains(link.targetId)) {
+        _displacedAttachments[link.pointId] = link;
+      }
+    }
+    for (final link in canvas.documentConstructionDependencies) {
+      if (link.sourcePointIds.any(absent.contains)) {
+        _displacedDependencies[link.objectId] = link;
+      }
+    }
+    canvas.replaceWorksheetPoints(
+      points,
+      recoveredAttachments: _displacedAttachments.values.toList(),
+      recoveredDependencies: _displacedDependencies.values.toList(),
+    );
+    final ids = canvas.objects.map((o) => o.documentId).toSet();
+    _displacedAttachments.removeWhere(
+      (key, link) => ids.contains(key) && ids.contains(link.targetId),
+    );
+    _displacedDependencies.removeWhere(
+      (key, link) =>
+          !ids.contains(key) ||
+          link.sourcePointIds.every((id) => id == null || ids.contains(id)),
+    );
+  }
+
+  MathWorksheetData _analysisSheet(String mode) {
+    final data = _linkedWorksheetData(mode);
+    if (data.rawSources.isNotEmpty) return data;
+    // Match the initial worksheet grid without persisting a visit to the tab.
+    return MathWorksheetData(
+      mode: mode,
+      rawSources: {
+        'x': [for (var i = -5; i <= 5; i++) '$i'],
+        'y': List.filled(11, '0'),
+        if (mode == '3d') 'z': List.filled(11, '0'),
+      },
+      calculatedColumns: data.calculatedColumns,
+      sampling: data.sampling,
+      analysisOptions: data.analysisOptions,
+    );
+  }
+
+  EvaluatedWorksheet _evaluateData(MathWorksheetData sheet) =>
+      evaluateWorksheet(
+        sheet,
+        parameterValues: {
+          for (final name in _activeParameterNames)
+            if (_parameters[name] != null) name: _parameters[name]!.value,
+        },
+      );
+
+  void _setAnalysis(MathWorksheetData data, Map<String, dynamic> changes) {
+    _worksheets[data.mode] = MathWorksheetData(
+      mode: data.mode,
+      rawSources: data.rawSources,
+      calculatedColumns: data.calculatedColumns,
+      sampling: data.sampling,
+      analysisOptions: {
+        ...data.analysisOptions,
+        ...changes,
+      }..removeWhere((key, value) => changes.containsKey(key) && value == null),
+    );
+  }
+
+  Map<String, dynamic> _output(MathWorksheetData data) => {
+    for (final key in [
+      'scatterAxes',
+      'fitKind',
+      'fitAxes',
+      'fitId',
+      'fitSource',
+    ])
+      key: data.analysisOptions[key],
+  };
+
+  void _applyData(
+    String mode,
+    Map<String, dynamic> changes, {
+    bool undo = false,
+    bool redo = false,
+  }) {
+    final data = _analysisSheet(mode);
+    final previous = _output(data);
+    if (_worksheets[mode]?.rawSources.isEmpty ?? true) {
+      _previewBase[mode] = _worksheets[mode];
+    }
+    final history = (undo ? _dataRedo : _dataUndo).putIfAbsent(mode, () => []);
+    history.add(previous);
+    if (history.length > 50) {
+      history.removeAt(0);
+      if (!undo) _previewBase.remove(mode);
+    }
+    if (!undo && !redo) _dataRedo[mode]?.clear();
+    final oldId = previous['fitId'];
+    if (changes.containsKey('fitId') &&
+        oldId != null &&
+        oldId != changes['fitId']) {
+      final row = _formulas
+          .where(
+            (f) => f.id == oldId && f.controller.text == previous['fitSource'],
+          )
+          .firstOrNull;
+      if (row != null) {
+        previous['removedFitRow'] = _formulaEntryForSnapshot(row);
+        if (_activeFormula == row) _changeActiveFormula(null);
+        _removeCommittedPlots(row.id);
+        _formulas.remove(row);
+        if (_formulas.isEmpty) {
+          _formulas.add(
+            _FormulaState(
+              controller: TextEditingController(),
+              color: formulaPalette.first,
+            ),
+          );
+          _autoColorCycleStarted = false;
+          _analysisFormulaIdentity = null;
+        }
+        row.controller.dispose();
+        row.domainMinController.dispose();
+        row.domainMaxController.dispose();
+      }
+    }
+    if (changes['fitId'] != null && changes['fitId'] == oldId) {
+      changes['fitSource'] = previous['fitSource'];
+    }
+    // Presentation belongs only to in-memory history, never worksheet JSON.
+    final removed = changes.remove('removedFitRow');
+    _setAnalysis(data, changes);
+    final id = changes['fitId'];
+    if (id is String && !_formulas.any((f) => f.id == id)) {
+      _formulas.add(
+        removed is FormulaEntry
+            ? (_formulaStateFromEntry(removed)..controller.clear())
+            : _FormulaState(
+                id: id,
+                controller: TextEditingController(),
+                color: formulaPalette[_formulas.length % formulaPalette.length],
+              ),
+      );
+      _setAnalysis(_worksheets[mode]!, {'fitSource': ''});
+    }
+    if (undo && _dataUndo[mode]!.isEmpty && _previewBase.containsKey(mode)) {
+      _previewSelection[mode] = {
+        'dataAxes': data.analysisOptions['dataAxes'],
+        'formulaColumnIds': data.analysisOptions['formulaColumnIds'],
+      };
+      final original = _previewBase.remove(mode);
+      if (original == null) {
+        _worksheets.remove(mode);
+        if (mode == '2d') {
+          _worksheetPoints2D.value = const [];
+        } else {
+          _refreshWorksheetPoints3D();
+        }
+      } else {
+        _worksheets[mode] = original;
+      }
+    }
+    setState(() {});
+    _syncController();
+  }
+
+  void _refreshDataFit(MathWorksheetData sheet, EvaluatedWorksheet evaluated) {
+    final options = sheet.analysisOptions;
+    final id = options['fitId'];
+    if (id is! String) return;
+    final row = _formulas.where((f) => f.id == id).firstOrNull;
+    // A manual formula edit breaks the link and becomes user-owned.
+    if (row == null || row.controller.text != options['fitSource']) {
+      _setAnalysis(sheet, {
+        'fitKind': null,
+        'fitAxes': null,
+        'fitId': null,
+        'fitSource': null,
+      });
+      // Keep scatter transitions independently undoable. Never replay the
+      // detached formula, even if it shared a history entry with scatter.
+      for (final stack in [_dataUndo[sheet.mode], _dataRedo[sheet.mode]]) {
+        if (stack == null) continue;
+        Object? current = options['scatterAxes'];
+        for (var i = stack.length - 1; i >= 0; i--) {
+          final axes = stack[i]['scatterAxes'];
+          if (axes == current ||
+              (axes is List && current is List && listEquals(axes, current))) {
+            stack.removeAt(i);
+          } else {
+            stack[i] = {'scatterAxes': axes};
+            current = axes;
+          }
+        }
+      }
+      if (_dataUndo[sheet.mode]?.isEmpty ?? true)
+        _previewBase.remove(sheet.mode);
+      return;
+    }
+    final axes = options['fitAxes'];
+    final kind = Fit.values
+        .where(
+          (k) =>
+              k.name == options['fitKind'] && k.spatial == (sheet.mode == '3d'),
+        )
+        .firstOrNull;
+    if (kind == null ||
+        axes is! List ||
+        axes.length != (kind.spatial ? 3 : 2) ||
+        axes.any((key) => key is! String))
+      return;
+    var source =
+        fitData(
+          kind,
+          dataPoints(evaluated, axes.whereType<String>().toList()),
+        )?.expression ??
+        '';
+    if (row.controller.text == source) return;
+    if (source.isNotEmpty && hasEmptyFitMesh(kind, source)) source = '';
+    if (row.controller.text == source) return;
+    row.replaceSource();
+    row.controller.text = source;
+    _setAnalysis(sheet, {'fitSource': source});
+    row.hiddenPlot2D = null;
+    row.hiddenPlot3D = null;
+    if (source.isEmpty) {
+      _removeCommittedPlots(id);
+    } else if (!kind.spatial) {
+      row.committedText2D = source;
+      final entry = _formulaEntryForSnapshot(row).copyWith(visible: true);
+      if (!row.visible) row.hiddenPlot2D = entry;
+      _plottedFormulas = [
+        for (final previous in _plottedFormulas)
+          if (previous.id != id) previous,
+        if (row.visible) entry,
+      ];
+      _refreshParameterCurves();
+    } else {
+      row.committedText3D = source;
+      final canvas = _canvas3DKey.currentState;
+      final object = _sampleFormula3D(
+        source,
+        row.color.toARGB32(),
+      )?.copyWith(formulaRowId: id, documentId: 'formula-plot-3d:$id');
+      if (!row.visible) row.hiddenPlot3D = object;
+      if (canvas != null)
+        canvas.replaceFormulaObjects([
+          for (final item in canvas.objects)
+            if (item.formulaRowId != null && item.formulaRowId != id) item,
+          if (object != null && row.visible) object,
+        ]);
+    }
   }
 
   Widget _buildDataPanel(ColorScheme cs) {
-    final values = _sampledValues().map((row) => row.$2).toList()..sort();
-    if (values.isEmpty) {
-      return const Center(child: Text('统计 · 暂无可统计样本'));
-    }
-    final mean = values.reduce((a, b) => a + b) / values.length;
-    final median = values.length.isOdd
-        ? values[values.length ~/ 2]
-        : (values[values.length ~/ 2 - 1] + values[values.length ~/ 2]) / 2;
-    return ListView(
-      scrollDirection: Axis.horizontal,
-      children: [
-        Center(
-          child: Wrap(
-            spacing: 16,
-            children: [
-              Chip(label: Text('统计  n=${values.length}')),
-              Chip(label: Text('均值  ${mean.toStringAsPrecision(5)}')),
-              Chip(label: Text('中位数  ${median.toStringAsPrecision(5)}')),
-              Chip(label: Text('最小值  ${values.first.toStringAsPrecision(5)}')),
-              Chip(label: Text('最大值  ${values.last.toStringAsPrecision(5)}')),
-            ],
-          ),
-        ),
-      ],
+    final spatial = _currentView == ViewMode.mode3D;
+    final mode = spatial ? '3d' : '2d';
+    final data = _analysisSheet(mode);
+    final options = data.analysisOptions;
+    final undo = _dataUndo[mode], redo = _dataRedo[mode];
+    return MathDataPanel(
+      key: ValueKey('data:$mode'),
+      sheet: _evaluateData(data),
+      spatial: spatial,
+      capped:
+          data.rawSources.values.any((v) => v.length > 2000) ||
+          data.rawSources.length + data.calculatedColumns.length > 32,
+      options: options,
+      label: widget.options.presentation.labels.resolve,
+      onSelect: (axes) {
+        if (_worksheets[mode]?.rawSources.isEmpty ?? true) {
+          setState(
+            () => _previewSelection[mode] = {
+              'dataAxes': axes,
+              'formulaColumnIds': options['formulaColumnIds'],
+            },
+          );
+          return;
+        }
+        setState(() => _setAnalysis(data, {'dataAxes': axes}));
+        _syncController();
+      },
+      onApply: (axes, kind) => _applyData(
+        mode,
+        kind == null
+            ? {'scatterAxes': axes}
+            : {
+                'fitKind': kind.name,
+                'fitAxes': axes,
+                'fitId': options['fitId'] ?? _FormulaState._newId(),
+              },
+      ),
+      undo: undo == null || undo.isEmpty
+          ? null
+          : () => _applyData(mode, undo.removeLast(), undo: true),
+      redo: redo == null || redo.isEmpty
+          ? null
+          : () => _applyData(mode, redo.removeLast(), redo: true),
     );
   }
 

@@ -105,17 +105,18 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('选择工具'));
+    final points = find.widgetWithText(ChoiceChip, ToolGroup.points.label);
+    await tester.ensureVisible(points);
+    await tester.tap(points);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text(ToolGroup.points.label));
-    await tester.tap(find.text(ToolGroup.points.label));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(ToolInfo.all[ConstructionTool.point]!.name));
+    final point = find.text(ToolInfo.all[ConstructionTool.point]!.name);
+    await tester.ensureVisible(point);
+    await tester.tap(point);
     await tester.pumpAndSettle();
     expect(activeTool, ConstructionTool.point);
     expect(canvasKey.currentState!.constructionInstruction, isNotEmpty);
 
-    await tester.tapAt(const Offset(400, 360));
+    await tester.tapAt(tester.getCenter(find.byType(MathCanvas3D)));
     await tester.pumpAndSettle();
     expect(canvasKey.currentState!.objects, hasLength(1));
     expect(canvasKey.currentState!.objects.single.type, Object3DType.point);
