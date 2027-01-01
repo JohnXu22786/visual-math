@@ -139,4 +139,77 @@ void main() {
     expect(history.records, isEmpty);
     expect(history.undo(), isFalse);
   });
+
+  test(
+    'dependent points, lists, fixed segments, and equal vectors persist refs',
+    () {
+      final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
+      final b = Math2DConstruction.point('b', const Math2DPoint(3, 0));
+      final c = Math2DConstruction.point('c', const Math2DPoint(5, 4));
+      final midpoint = Math2DConstruction.midpoint('m', a, b);
+      expect(
+        Math2DConstruction.resolvePoint(midpoint, [a, b]),
+        const Math2DPoint(1.5, 0),
+      );
+      expect(Math2DConstruction.pointList('list', [a, b, c]).dependencyIds, [
+        'a',
+        'b',
+        'c',
+      ]);
+
+      final fixed = Math2DConstruction.fixedLengthSegment('fixed', a, b);
+      final fixedEnd = fixed.first;
+      expect(fixedEnd.dependencyIds, ['a', 'b']);
+      expect(
+        Math2DConstruction.resolvePoint(fixedEnd, [a, b]).x,
+        closeTo(3, 1e-8),
+      );
+      final movedDirection = b.copyWith(parameters: {'x': 0, 'y': 3});
+      final rotated = Math2DConstruction.resolvePoint(fixedEnd, [
+        a,
+        movedDirection,
+      ]);
+      expect(rotated.x, closeTo(0, 1e-8));
+      expect(rotated.y, closeTo(3, 1e-8));
+
+      final vector = Math2DConstruction.equalVector('v', a, b, c);
+      expect(vector.first.dependencyIds, ['a', 'b', 'c']);
+      expect(
+        Math2DConstruction.resolvePoint(vector.first, [a, b, c]),
+        const Math2DPoint(8, 4),
+      );
+      expect(vector.last.payload['tool'], Math2DToolId.equalVector.name);
+    },
+  );
+
+  test('line constructions retain dependencies and resolve live endpoints', () {
+    final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(4, 0));
+    final through = Math2DConstruction.point('c', const Math2DPoint(2, 3));
+    for (final tool in [
+      Math2DToolId.perpendicularLine,
+      Math2DToolId.perpendicularBisector,
+      Math2DToolId.parallelLine,
+      Math2DToolId.angleBisector,
+    ]) {
+      final inputs = tool == Math2DToolId.perpendicularBisector
+          ? [a, b]
+          : [a, b, through];
+      final result = Math2DConstruction.constructionLine(
+        id: tool.name,
+        tool: tool,
+        inputs: inputs,
+      );
+      final path = result.last;
+      expect(path.dependencyIds, hasLength(2));
+      expect(
+        result.take(2).map((endpoint) => endpoint.dependencyIds),
+        everyElement(orderedEquals(inputs.map((p) => p.id))),
+      );
+      expect(
+        Math2DConstruction.resolvePoint(result.first, inputs).x.isFinite,
+        isTrue,
+      );
+    }
+  });
 }

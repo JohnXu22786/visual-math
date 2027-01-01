@@ -308,7 +308,8 @@ class MathCanvasState extends State<MathCanvas> {
       }
       return;
     }
-    if (tool == Math2DToolId.polyline && _constructionPoints.length >= 2) {
+    if ({Math2DToolId.polyline, Math2DToolId.list}.contains(tool) &&
+        _constructionPoints.length >= 2) {
       final first = _constructionPoints.first;
       final at = viewport.toCanvas(
         Math2DPoint(first.parameters['x']!, first.parameters['y']!),
@@ -340,6 +341,17 @@ class MathCanvasState extends State<MathCanvas> {
           'p06-p-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}',
           viewport.toMath(Math2DPoint(position.dx, position.dy)),
         );
+    if (tool == Math2DToolId.complexPoint) {
+      if (hit == null) {
+        widget.onConstructionCommitted?.call([
+          Math2DConstruction.complexPoint(
+            'p06-complex-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}',
+            viewport.toMath(Math2DPoint(position.dx, position.dy)),
+          ),
+        ]);
+      }
+      return;
+    }
     if (tool == Math2DToolId.point) {
       if (hit == null) {
         if (widget.onConstructionCommitted != null) {
@@ -348,6 +360,39 @@ class MathCanvasState extends State<MathCanvas> {
           widget.onConstructionCreated!(point);
         }
       }
+      return;
+    }
+    const derivedPointTools = {
+      Math2DToolId.midpoint,
+      Math2DToolId.perpendicularLine,
+      Math2DToolId.perpendicularBisector,
+      Math2DToolId.parallelLine,
+      Math2DToolId.angleBisector,
+      Math2DToolId.fixedLengthSegment,
+      Math2DToolId.equalVector,
+    };
+    if (tool == Math2DToolId.list) {
+      if (_constructionPoints.length >= 2 &&
+          hit?.id == _constructionPoints.first.id) {
+        _finishConstruction(tool);
+        return;
+      }
+      if (_constructionPoints.any((candidate) => candidate.id == point.id))
+        return;
+      setState(() => _constructionPoints.add(point));
+      return;
+    }
+    if (derivedPointTools.contains(tool)) {
+      if (_constructionPoints.any((candidate) => candidate.id == point.id))
+        return;
+      final required = switch (tool) {
+        Math2DToolId.midpoint ||
+        Math2DToolId.perpendicularBisector ||
+        Math2DToolId.fixedLengthSegment => 2,
+        _ => 3,
+      };
+      setState(() => _constructionPoints.add(point));
+      if (_constructionPoints.length == required) _finishConstruction(tool);
       return;
     }
     const paths = {
@@ -400,6 +445,31 @@ class MathCanvasState extends State<MathCanvas> {
             first: points.first,
             second: points.last,
             sides: widget.polygonSides,
+          ),
+        );
+      } else if (tool == Math2DToolId.midpoint) {
+        additions.add(Math2DConstruction.midpoint(id, points[0], points[1]));
+      } else if (tool == Math2DToolId.list) {
+        additions.add(Math2DConstruction.pointList(id, points));
+      } else if (tool == Math2DToolId.fixedLengthSegment) {
+        additions.addAll(
+          Math2DConstruction.fixedLengthSegment(id, points[0], points[1]),
+        );
+      } else if (tool == Math2DToolId.equalVector) {
+        additions.addAll(
+          Math2DConstruction.equalVector(id, points[0], points[1], points[2]),
+        );
+      } else if (const {
+        Math2DToolId.perpendicularLine,
+        Math2DToolId.perpendicularBisector,
+        Math2DToolId.parallelLine,
+        Math2DToolId.angleBisector,
+      }.contains(tool)) {
+        additions.addAll(
+          Math2DConstruction.constructionLine(
+            id: id,
+            tool: tool,
+            inputs: points,
           ),
         );
       } else {

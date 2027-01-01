@@ -255,6 +255,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.basic,
       Icons.tune,
       steps: [MathToolStepDefinition.number('设置参数范围和初始值')],
+      wired: true,
     ),
     Math2DToolId.intersectionPoint: Math2DToolInfo(
       Math2DToolId.intersectionPoint,
@@ -421,6 +422,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.number('输入实部'),
         MathToolStepDefinition.number('输入虚部'),
       ],
+      wired: true,
     ),
     Math2DToolId.list: Math2DToolInfo(
       Math2DToolId.list,
@@ -428,6 +430,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.list_alt,
       steps: [MathToolStepDefinition.text('输入点或数值列表')],
+      wired: true,
     ),
     Math2DToolId.midpoint: Math2DToolInfo(
       Math2DToolId.midpoint,
@@ -438,6 +441,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第一个点'),
         MathToolStepDefinition.point('选择第二个点'),
       ],
+      wired: true,
     ),
     Math2DToolId.perpendicularLine: Math2DToolInfo(
       Math2DToolId.perpendicularLine,
@@ -448,6 +452,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择垂线经过点'),
         MathToolStepDefinition.object('选择目标直线'),
       ],
+      wired: true,
     ),
     Math2DToolId.perpendicularBisector: Math2DToolInfo(
       Math2DToolId.perpendicularBisector,
@@ -458,6 +463,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第一个端点'),
         MathToolStepDefinition.point('选择第二个端点'),
       ],
+      wired: true,
     ),
     Math2DToolId.parallelLine: Math2DToolInfo(
       Math2DToolId.parallelLine,
@@ -468,6 +474,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择经过点'),
         MathToolStepDefinition.object('选择方向直线'),
       ],
+      wired: true,
     ),
     Math2DToolId.angleBisector: Math2DToolInfo(
       Math2DToolId.angleBisector,
@@ -479,6 +486,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择角顶点'),
         MathToolStepDefinition.point('选择另一边上的点'),
       ],
+      wired: true,
     ),
     Math2DToolId.tangent: Math2DToolInfo(
       Math2DToolId.tangent,
@@ -552,8 +560,8 @@ abstract final class Math2DToolCatalog {
       steps: [
         MathToolStepDefinition.point('选择起点'),
         MathToolStepDefinition.point('选择方向点'),
-        MathToolStepDefinition.number('输入线段长度'),
       ],
+      wired: true,
     ),
     Math2DToolId.equalVector: Math2DToolInfo(
       Math2DToolId.equalVector,
@@ -561,9 +569,11 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.lines,
       Icons.compare_arrows,
       steps: [
-        MathToolStepDefinition.point('选择起点'),
-        MathToolStepDefinition.point('选择方向点'),
+        MathToolStepDefinition.point('选择原向量起点'),
+        MathToolStepDefinition.point('选择原向量终点'),
+        MathToolStepDefinition.point('选择复制向量起点'),
       ],
+      wired: true,
     ),
     Math2DToolId.polarDiameter: Math2DToolInfo(
       Math2DToolId.polarDiameter,
@@ -884,6 +894,16 @@ abstract final class Math2DToolCatalog {
     Math2DToolId.rigidPolygon,
     Math2DToolId.pointOnObject,
     Math2DToolId.attachDetachPoint,
+    Math2DToolId.slider,
+    Math2DToolId.complexPoint,
+    Math2DToolId.list,
+    Math2DToolId.midpoint,
+    Math2DToolId.perpendicularLine,
+    Math2DToolId.perpendicularBisector,
+    Math2DToolId.parallelLine,
+    Math2DToolId.angleBisector,
+    Math2DToolId.fixedLengthSegment,
+    Math2DToolId.equalVector,
   };
   static List<Math2DToolInfo> forGroup(
     Math2DToolGroup group, {

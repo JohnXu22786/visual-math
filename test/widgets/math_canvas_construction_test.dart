@@ -104,4 +104,65 @@ void main() {
     expect(updates.single.parameters['x'], greaterThan(0));
     expect(updates.single.id, 'p');
   });
+
+  testWidgets(
+    'complex point and midpoint tools commit their intended records',
+    (tester) async {
+      final created = <List<MathSceneRecord>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 240,
+              child: MathCanvas(
+                constructionTool: Math2DToolId.complexPoint,
+                onConstructionCommitted: created.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(140, 100));
+      await tester.pump();
+      expect(created.single.single.payload['representation'], 'complex');
+
+      final first = MathSceneRecord(
+        id: 'first',
+        kind: 'point',
+        parameters: const {'x': -2.0, 'y': 0.0},
+        payload: const {'mode': '2D', 'geometry': 'point'},
+      );
+      final second = MathSceneRecord(
+        id: 'second',
+        kind: 'point',
+        parameters: const {'x': 2.0, 'y': 0.0},
+        payload: const {'mode': '2D', 'geometry': 'point'},
+      );
+      created.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 240,
+              child: MathCanvas(
+                constructionRecords: [first, second],
+                constructionTool: Math2DToolId.midpoint,
+                onConstructionCommitted: created.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(160, 120));
+      await tester.tapAt(const Offset(240, 120));
+      await tester.pump();
+      expect(created, hasLength(1));
+      expect(created.single.last.payload['rule'], 'midpoint');
+      expect(created.single.last.dependencyIds, ['first', 'second']);
+    },
+  );
 }
