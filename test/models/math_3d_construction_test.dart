@@ -2,6 +2,201 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  test(
+    'parallel and perpendicular constructions preserve their directions',
+    () {
+      final parallel = ConstructionState(tool: ConstructionTool.parallelLine);
+      for (final point in const [
+        Point3D(1, 1, 0),
+        Point3D(0, 0, 0),
+        Point3D(2, 0, 0),
+      ]) {
+        parallel.addPoint(point);
+      }
+      expect(parallel.result!.type, Object3DType.line);
+      expect(
+        (parallel.result!.pointB - parallel.result!.pointA).y,
+        closeTo(0, 1e-12),
+      );
+
+      final perpendicular = ConstructionState(
+        tool: ConstructionTool.perpendicularLine,
+      );
+      for (final point in const [
+        Point3D(1, 1, 0),
+        Point3D(0, 0, 0),
+        Point3D(2, 0, 0),
+      ]) {
+        perpendicular.addPoint(point);
+      }
+      expect(perpendicular.result!.type, Object3DType.line);
+      expect(
+        (perpendicular.result!.pointB - perpendicular.result!.pointA).x,
+        closeTo(0, 1e-12),
+      );
+      expect(
+        (perpendicular.result!.pointB - perpendicular.result!.pointA).y.abs(),
+        greaterThan(0.9),
+      );
+    },
+  );
+
+  test(
+    'angle bisector produces the internal bisector of its selected angle',
+    () {
+      final construction = ConstructionState(
+        tool: ConstructionTool.angleBisector,
+      );
+      for (final point in const [
+        Point3D(1, 0, 0),
+        Point3D.origin,
+        Point3D(0, 1, 0),
+      ]) {
+        construction.addPoint(point);
+      }
+      final bisector = construction.result!;
+      expect(bisector.type, Object3DType.line);
+      expect(
+        (bisector.pointB - bisector.pointA).x,
+        closeTo((bisector.pointB - bisector.pointA).y, 1e-12),
+      );
+    },
+  );
+
+  test('equal vector places the matching displacement at its new origin', () {
+    final construction = ConstructionState(tool: ConstructionTool.equalVector);
+    construction.addPoint(const Point3D(1, 0, 0));
+    construction.addPoint(const Point3D(3, 1, 0));
+    construction.addPoint(const Point3D(0, 2, 0));
+
+    final vector = construction.result!;
+    expect(vector.type, Object3DType.vector);
+    expect(vector.point, const Point3D(0, 2, 0));
+    expect(vector.vector, const Vector3D(2, 1, 0));
+  });
+
+  test('prism and cone extrusion create finite closed solids', () {
+    final prism = ConstructionState(tool: ConstructionTool.prism);
+    for (final point in const [
+      Point3D.origin,
+      Point3D(2, 0, 0),
+      Point3D(0, 2, 0),
+      Point3D(0, 0, 3),
+    ]) {
+      prism.addPoint(point);
+    }
+    expect(prism.result!.type, Object3DType.polyhedron);
+    expect(prism.result!.vertices, const [
+      Point3D.origin,
+      Point3D(2, 0, 0),
+      Point3D(0, 2, 0),
+      Point3D(0, 0, 3),
+      Point3D(2, 0, 3),
+      Point3D(0, 2, 3),
+    ]);
+    expect(prism.result!.indices, hasLength(24));
+    expect(prism.result!.indices, [
+      0,
+      2,
+      1,
+      3,
+      4,
+      5,
+      0,
+      1,
+      4,
+      0,
+      4,
+      3,
+      1,
+      2,
+      5,
+      1,
+      5,
+      4,
+      2,
+      0,
+      3,
+      2,
+      3,
+      5,
+    ]);
+    expect(
+      prism.result!.vertices.every(
+        (point) => point.x.isFinite && point.y.isFinite && point.z.isFinite,
+      ),
+      isTrue,
+    );
+
+    final cone = ConstructionState(tool: ConstructionTool.extrudeCone);
+    for (final point in const [
+      Point3D.origin,
+      Point3D(2, 0, 0),
+      Point3D(0, 0, 3),
+    ]) {
+      cone.addPoint(point);
+    }
+    final expectedConeIndices = <int>[];
+    for (var segment = 0; segment < 24; segment++) {
+      final next = (segment + 1) % 24;
+      expectedConeIndices.addAll([
+        0,
+        next + 1,
+        segment + 1,
+        segment + 1,
+        next + 1,
+        25,
+      ]);
+    }
+    expect(cone.result!.type, Object3DType.polyhedron);
+    expect(cone.result!.vertices, hasLength(26));
+    expect(cone.result!.indices, hasLength(144));
+    expect(cone.result!.indices, expectedConeIndices);
+    expect(cone.result!.vertices.first, Point3D.origin);
+    expect(cone.result!.vertices.last, const Point3D(0, 0, 3));
+    for (final ringPoint in cone.result!.vertices.skip(1).take(24)) {
+      expect(ringPoint.z, closeTo(0, 1e-9));
+      expect(ringPoint.distanceTo(Point3D.origin), closeTo(2, 1e-9));
+    }
+    expect(
+      cone.result!.vertices.every(
+        (point) => point.x.isFinite && point.y.isFinite && point.z.isFinite,
+      ),
+      isTrue,
+    );
+  });
+
+  test('parallel plane and symmetry constructions return expected points', () {
+    final plane = ConstructionState(tool: ConstructionTool.parallelPlane);
+    for (final point in const [
+      Point3D.origin,
+      Point3D(1, 0, 0),
+      Point3D(0, 1, 0),
+      Point3D(0, 0, 4),
+    ]) {
+      plane.addPoint(point);
+    }
+    expect(plane.result!.type, Object3DType.plane);
+    expect(plane.result!.planeA, closeTo(0, 1e-12));
+    expect(plane.result!.planeB, closeTo(0, 1e-12));
+    expect(plane.result!.planeC, closeTo(1, 1e-12));
+    expect(plane.result!.planeD, closeTo(4, 1e-12));
+
+    final central = ConstructionState(tool: ConstructionTool.centralSymmetry);
+    central.addPoint(const Point3D(2, 1, 0));
+    central.addPoint(const Point3D(1, 0, 0));
+    expect(central.result!.type, Object3DType.point);
+    expect(central.result!.point, const Point3D(0, -1, 0));
+
+    final axial = ConstructionState(tool: ConstructionTool.axialSymmetry);
+    axial.addPoint(const Point3D(2, 1, 0));
+    axial.addPoint(const Point3D(0, -1, 0));
+    axial.addPoint(const Point3D(0, 1, 0));
+    expect(axial.result!.type, Object3DType.point);
+    expect(axial.result!.point.x, closeTo(-2, 1e-12));
+    expect(axial.result!.point.y, closeTo(1, 1e-12));
+  });
+
   test('distance construction labels a finite distance', () {
     final state = ConstructionState(tool: ConstructionTool.distance);
 
