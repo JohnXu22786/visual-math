@@ -1748,6 +1748,84 @@ void main() {
       },
     );
 
+    testWidgets(
+      'undoing slider deletion refreshes a changed formula parameter',
+      (tester) async {
+        final document = MathDrawingDocument(
+          name: 'Deleted slider drawing',
+          drawing: MathDrawingSnapshot(
+            formulas: [
+              FormulaEntry(
+                rawExpression: 'A*x',
+                parsed: MathExpression.fromInput('A*x'),
+              ),
+            ],
+            parameters: const {},
+            activeView: ViewMode.mode2D,
+            activeTool: ConstructionTool.move,
+            viewport2D: Viewport.defaultViewport(),
+            camera3D: const Camera3D(),
+            projection3D: ProjectionType.parallel,
+            scene3D: const [],
+            sceneRecords: [
+              MathSceneRecord(
+                id: 'slider-a',
+                kind: 'slider',
+                label: 'A',
+                parameters: const {
+                  'value': 1.0,
+                  'min': -5.0,
+                  'max': 5.0,
+                  'step': 0.1,
+                },
+                payload: const {'mode': '2D', 'geometry': 'slider'},
+              ),
+            ],
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MathDrawingPage(
+                initialDocument: document,
+                initialShowWebView: false,
+                options: const MathWorkspaceOptions(showScaffold: false),
+              ),
+            ),
+            localizationsDelegates: const [
+              DefaultMaterialLocalizations.delegate,
+              DefaultWidgetsLocalizations.delegate,
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+        final before = canvas.curvePoints;
+        await tester.tap(find.byTooltip('对象操作：A'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('删除对象').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('删除对象').last);
+        await tester.pumpAndSettle();
+        final controls = tester.widget<MathParameterControls>(
+          find.byType(MathParameterControls),
+        );
+        controls.onChanged('A', controls.parameters['A']!.withValue(3));
+        await tester.pumpAndSettle();
+        expect(
+          canvas.curvePoints.first['y'],
+          closeTo(before.first['y']! * 3, 1e-6),
+        );
+        await tester.tap(find.byTooltip('撤销场景操作'));
+        await tester.pumpAndSettle();
+        expect(
+          canvas.curvePoints.first['y'],
+          closeTo(before.first['y']!, 1e-6),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     testWidgets('implicit slider drag previews then settles the contour', (
       tester,
     ) async {

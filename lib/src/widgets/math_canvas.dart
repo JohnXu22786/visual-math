@@ -284,6 +284,8 @@ class MathCanvasState extends State<MathCanvas> {
           );
       final canAttach =
           hitPath != null &&
+          hit.dependencyIds.isEmpty &&
+          hit.payload['rule'] == null &&
           !rigidVertex &&
           !Math2DConstruction.dependsOn(
             hitPath,
@@ -3033,7 +3035,7 @@ class MathCanvasState extends State<MathCanvas> {
         _dragStartRecord != null &&
         (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
             dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
-      if (_dragBatchPreview.length > 1 &&
+      if (_dragBatchPreview.isNotEmpty &&
           widget.onConstructionCommitted != null) {
         widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
       } else {
@@ -3146,14 +3148,27 @@ class MathCanvasState extends State<MathCanvas> {
     final deltaX = desired.x - previous.x;
     final deltaY = desired.y - previous.y;
     if (rigids.isNotEmpty && start.dependencyIds.isNotEmpty) {
+      final recordsById = {
+        for (final record in widget.constructionRecords) record.id: record,
+      };
       final rootsById = <String, MathSceneRecord>{};
+      final visited = <String>{};
+      void addIndependentRoots(String id) {
+        if (!visited.add(id)) return;
+        final record = recordsById[id];
+        if (record == null) return;
+        if (record.dependencyIds.isEmpty) {
+          rootsById[id] = record;
+          return;
+        }
+        for (final dependencyId in record.dependencyIds) {
+          addIndependentRoots(dependencyId);
+        }
+      }
+
       for (final polygon in rigids) {
         for (final id in polygon.dependencyIds) {
-          for (final candidate in widget.constructionRecords.where(
-            (record) => record.id == id,
-          )) {
-            if (candidate.dependencyIds.isEmpty) rootsById[id] = candidate;
-          }
+          addIndependentRoots(id);
         }
       }
       _dragBatchPreview = [
@@ -3316,7 +3331,7 @@ class MathCanvasState extends State<MathCanvas> {
         widget.onConstructionUpdated != null &&
         (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
             dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
-      if (_dragBatchPreview.length > 1 &&
+      if (_dragBatchPreview.isNotEmpty &&
           widget.onConstructionCommitted != null) {
         widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
       } else {

@@ -768,4 +768,118 @@ void main() {
     await tester.pump();
     expect(updates, isEmpty);
   });
+
+  testWidgets('a derived midpoint cannot attach to another path', (
+    tester,
+  ) async {
+    final a = Math2DConstruction.point('a', const Math2DPoint(-4, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(4, 0));
+    final midpoint = Math2DConstruction.midpoint('m', a, b);
+    final c = Math2DConstruction.point('c', const Math2DPoint(0, 4));
+    final diagonalStart = Math2DConstruction.point(
+      'diagonal-start',
+      const Math2DPoint(-2, -2),
+    );
+    final diagonalEnd = Math2DConstruction.point(
+      'diagonal-end',
+      const Math2DPoint(2, 2),
+    );
+    final unrelated = Math2DConstruction.path(
+      id: 'unrelated',
+      tool: Math2DToolId.segment,
+      points: [diagonalStart, diagonalEnd],
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [
+                a,
+                b,
+                c,
+                midpoint,
+                unrelated,
+                diagonalStart,
+                diagonalEnd,
+              ],
+              constructionTool: Math2DToolId.attachDetachPoint,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+    );
+    await tester.pump();
+    expect(updates, isEmpty);
+  });
+
+  testWidgets('one-root regular polygon vertex drag commits the root', (
+    tester,
+  ) async {
+    final root = Math2DConstruction.point('root', const Math2DPoint(-4, 0));
+    final generated = MathSceneRecord(
+      id: 'offset',
+      kind: 'point',
+      dependencyIds: const ['root', 'root'],
+      parameters: const {'x': -2, 'y': 0, 'length': 2, 'angle': 0},
+      payload: const {'mode': '2D', 'geometry': 'point', 'rule': 'fixedLength'},
+    );
+    final regular = Math2DConstruction.regularPolygon(
+      id: 'single-root',
+      first: root,
+      second: generated,
+      sides: 4,
+      records: [root, generated],
+    );
+    final records = [root, generated, ...regular];
+    final vertex = records.firstWhere(
+      (record) => record.id == 'single-root-p2',
+    );
+    final location = Math2DConstruction.resolvePoint(vertex, records);
+    final canvasPoint = const Math2DViewport(
+      -10,
+      -6,
+      10,
+      6,
+      400,
+      240,
+    ).toCanvas(location);
+    final commits = <List<MathSceneRecord>>[];
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: records,
+              constructionTool: Math2DToolId.move,
+              onConstructionCommitted: commits.add,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) +
+          Offset(canvasPoint.x, canvasPoint.y),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(commits, hasLength(1));
+    expect(commits.single, hasLength(1));
+    expect(commits.single.single.id, 'root');
+    expect(updates, isEmpty);
+  });
 }

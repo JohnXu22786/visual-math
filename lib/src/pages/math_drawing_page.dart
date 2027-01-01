@@ -1000,9 +1000,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final hasNewRecord = records.any(
       (record) => !previousRecordIds.contains(record.id),
     );
+    final sliderNames = {
+      ..._sceneSliderParameterNames,
+      for (final record in records)
+        if (_sceneSliderParameterName(record) case final name?) name,
+    };
     final oldSliderValues = {
-      for (final name in _sceneSliderParameterNames)
-        name: _parameters[name]?.value,
+      for (final name in sliderNames) name: _parameters[name]?.value,
     };
     _localSceneHistory = MathSceneHistory(records);
     _reconcileSceneSliderParameters(records: records);
@@ -1247,7 +1251,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final updates = [
       for (final record in records)
         if (_sceneSliderParameterName(record) case final name?
-            when _parameters.containsKey(name))
+            when _parameters.containsKey(name) &&
+                _mathParameterForSceneSlider(record) != null)
           record.copyWith(
             parameters: {
               ...record.parameters,
@@ -5939,9 +5944,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _refreshLocalSceneHistoryAfterStep() {
+    final sliderNames = {
+      ..._sceneSliderParameterNames,
+      for (final record in _localSceneHistory.records)
+        if (_sceneSliderParameterName(record) case final name?) name,
+    };
     final previousSliderValues = {
-      for (final name in _sceneSliderParameterNames)
-        name: _parameters[name]?.value,
+      for (final name in sliderNames) name: _parameters[name]?.value,
     };
     _reconcileSceneSliderParameters(records: _localSceneHistory.records);
     final changed = previousSliderValues.entries.any(
@@ -6210,15 +6219,32 @@ class MathDrawingPageState extends State<MathDrawingPage>
     if (mounted) setState(() {});
   }
 
+  MathParameter? _mathParameterForSceneSlider(MathSceneRecord record) {
+    if (_sceneSliderParameterName(record) == null) return null;
+    try {
+      return MathParameter(
+        value: record.parameters['value'] ?? 0,
+        min: record.parameters['min'] ?? -10,
+        max: record.parameters['max'] ?? 10,
+        step: record.parameters['step'] ?? 0.1,
+      );
+    } on ArgumentError {
+      return null;
+    }
+  }
+
   void _reconcileSceneSliderParameters({List<MathSceneRecord>? records}) {
     final currentRecords =
         records ??
         widget.controller?.sceneRecords ??
         _localSceneHistory.records;
-    final sliders = {
-      for (final record in currentRecords)
-        if (_sceneSliderParameterName(record) case final name?) name: record,
-    };
+    final sliders = <String, MathParameter>{};
+    for (final record in currentRecords) {
+      final name = _sceneSliderParameterName(record);
+      if (name == null) continue;
+      final parameter = _mathParameterForSceneSlider(record);
+      if (parameter != null) sliders[name] = parameter;
+    }
     final retained = <String>{
       ..._activeParameterNames.difference(_sceneSliderParameterNames),
       ..._current3DParameterNames(),
@@ -6237,15 +6263,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       for (final stale in _sceneSliderParameterNames.difference(nextNames)) {
         if (!retained.contains(stale)) _parameters.remove(stale);
       }
-      for (final entry in sliders.entries) {
-        final record = entry.value;
-        _parameters[entry.key] = MathParameter(
-          value: record.parameters['value'] ?? 0,
-          min: record.parameters['min'] ?? -10,
-          max: record.parameters['max'] ?? 10,
-          step: record.parameters['step'] ?? 0.1,
-        );
-      }
+      _parameters.addAll(sliders);
       _sceneSliderParameterNames = sliders.keys.toSet();
       _activeParameterNames = nextNames;
     }
