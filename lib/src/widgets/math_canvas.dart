@@ -413,7 +413,7 @@ class MathCanvasState extends State<MathCanvas> {
         if (widget.onConstructionCommitted != null) {
           widget.onConstructionCommitted!([point]);
         } else {
-          widget.onConstructionCreated!(point);
+          widget.onConstructionCreated?.call(point);
         }
       }
       return;
@@ -3032,8 +3032,9 @@ class MathCanvasState extends State<MathCanvas> {
       start,
       widget.constructionRecords,
     );
-    final deltaX = point.x - previous.x;
-    final deltaY = point.y - previous.y;
+    final desired = target == null ? candidate : point;
+    final deltaX = desired.x - previous.x;
+    final deltaY = desired.y - previous.y;
     if (rigid != null && start.dependencyIds.isNotEmpty) {
       final roots = [
         for (final id in rigid.dependencyIds)

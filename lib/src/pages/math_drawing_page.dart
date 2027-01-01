@@ -5908,7 +5908,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _restoredSnapshot = _makeSnapshot().withSceneRecords(
       _localSceneHistory.records,
     );
-    _reconcileSceneSliderParameters();
+    _refreshLocalSceneHistoryAfterStep();
     _syncController();
     if (mounted) setState(() {});
   }
@@ -5924,9 +5924,23 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _restoredSnapshot = _makeSnapshot().withSceneRecords(
       _localSceneHistory.records,
     );
-    _reconcileSceneSliderParameters();
+    _refreshLocalSceneHistoryAfterStep();
     _syncController();
     if (mounted) setState(() {});
+  }
+
+  void _refreshLocalSceneHistoryAfterStep() {
+    final previousSliderValues = {
+      for (final name in _sceneSliderParameterNames)
+        name: _parameters[name]?.value,
+    };
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    final changed = previousSliderValues.entries.any(
+      (entry) => entry.value != _parameters[entry.key]?.value,
+    );
+    if (!changed) return;
+    _refreshParameterCurves();
+    _refreshParameterPlots3D();
   }
 
   Widget _buildSceneHistoryActions(ColorScheme cs) => Padding(

@@ -394,4 +394,77 @@ void main() {
     expect(moved['b']!.parameters['x'], closeTo(1, 0.05));
     expect(moved['c']!.parameters['x'], closeTo(-1, 0.05));
   });
+
+  testWidgets('generated regular polygon vertex drag moves its defining edge', (
+    tester,
+  ) async {
+    final first = Math2DConstruction.point('a', const Math2DPoint(-4, 0));
+    final second = Math2DConstruction.point('b', const Math2DPoint(0, 0));
+    final regular = Math2DConstruction.regularPolygon(
+      id: 'square',
+      first: first,
+      second: second,
+      sides: 4,
+    );
+    final records = [first, second, ...regular];
+    final generated = records.firstWhere((record) => record.id == 'square-p2');
+    final location = Math2DConstruction.resolvePoint(generated, records);
+    const viewport = Math2DViewport(-10, -6, 10, 6, 400, 240);
+    final canvasPoint = viewport.toCanvas(location);
+    final updates = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: records,
+              constructionTool: Math2DToolId.move,
+              onConstructionCommitted: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) +
+          Offset(canvasPoint.x, canvasPoint.y),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    final moved = {for (final point in updates.single) point.id: point};
+    expect(moved['a']!.parameters['x'], closeTo(-3, 0.05));
+    expect(moved['b']!.parameters['x'], closeTo(1, 0.05));
+  });
+
+  testWidgets('edit callbacks alone do not enable point creation', (
+    tester,
+  ) async {
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionTool: Math2DToolId.point,
+              onConstructionUpdated: updates.add,
+              onConstructionDeleted: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(100, 100),
+    );
+    await tester.pump();
+    expect(updates, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 }

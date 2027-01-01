@@ -1644,6 +1644,69 @@ void main() {
     MathParameterControls controls(WidgetTester tester) => tester
         .widget<MathParameterControls>(find.byType(MathParameterControls));
 
+    testWidgets('local scene undo refreshes slider driven curves', (
+      tester,
+    ) async {
+      final expression = MathExpression.fromInput('A*x');
+      final document = MathDrawingDocument(
+        name: 'Slider drawing',
+        drawing: MathDrawingSnapshot(
+          formulas: [FormulaEntry(rawExpression: 'A*x', parsed: expression)],
+          parameters: const {},
+          activeView: ViewMode.mode2D,
+          activeTool: ConstructionTool.move,
+          viewport2D: Viewport.defaultViewport(),
+          camera3D: const Camera3D(),
+          projection3D: ProjectionType.parallel,
+          scene3D: const [],
+          sceneRecords: [
+            MathSceneRecord(
+              id: 'slider-a',
+              kind: 'slider',
+              label: 'A',
+              parameters: const {
+                'value': 1.0,
+                'min': -5.0,
+                'max': 5.0,
+                'step': 0.1,
+              },
+              payload: const {'mode': '2D', 'geometry': 'slider'},
+            ),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathDrawingPage(
+              initialDocument: document,
+              initialShowWebView: false,
+              options: const MathWorkspaceOptions(showScaffold: false),
+            ),
+          ),
+          localizationsDelegates: const [
+            DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
+      final before = canvas.curvePoints;
+      final controls = tester.widget<MathParameterControls>(
+        find.byType(MathParameterControls),
+      );
+      controls.onChanged('A', controls.parameters['A']!.withValue(3));
+      await tester.pumpAndSettle();
+      final changed = canvas.curvePoints;
+      expect(changed.first['y'], closeTo(before.first['y']! * 3, 1e-6));
+      await tester.tap(find.byTooltip('撤销场景操作'));
+      await tester.pumpAndSettle();
+      final restored = canvas.curvePoints;
+      expect(restored.first['y'], closeTo(before.first['y']!, 1e-6));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'shared sliders update committed curves without submitting drafts',
       (tester) async {
