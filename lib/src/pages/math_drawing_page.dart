@@ -6199,6 +6199,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _localSceneHistory.records,
     );
     _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    if (record.kind == 'slider') {
+      _refreshParameterCurves();
+      _refreshParameterPlots3D();
+    }
     _syncController();
     if (mounted) setState(() {});
   }
@@ -6842,6 +6846,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
                             (record) =>
                                 record.payload['geometry'] == 'point' ||
                                 record.payload['geometry'] == 'path' ||
+                                record.payload['geometry'] == 'media' ||
+                                record.kind == 'slider' ||
                                 record.payload['geometry'] == 'polygon',
                           )
                           .toList(growable: false),
