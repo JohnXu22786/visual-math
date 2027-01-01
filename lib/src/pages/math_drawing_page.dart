@@ -134,6 +134,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   bool _needsRestore3DReplot = false;
   _WorkspacePanel? _panelFor2D = _WorkspacePanel.formula;
   _WorkspacePanel? _panelFor3D = _WorkspacePanel.formula;
+  Math2DToolId? _active2DTool;
   double _panelHeight2D = 220;
   double _panelHeight3D = 220;
   bool _panelHeightResized2D = false;
@@ -974,11 +975,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _toolBeforeObjectToggle = null;
     }
     setState(() {
-      if ((widget.options.show3DTools ||
-              widget.options.threeDToolsBuilder != null) &&
-          _panelFor3D == _WorkspacePanel.formula) {
-        _panelFor3D = _WorkspacePanel.tools;
-      }
+      _panelFor3D = null;
       if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
@@ -2434,6 +2431,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _dismissKeyboard();
     await _flushEditors();
     if (!mounted) return;
+    _cancel2DTool(MathToolCancellationReason.viewChanged);
     setState(() {
       if (_currentView != view) _drawingRevision++;
       _currentView = view;
@@ -2494,6 +2492,34 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _setActiveTool(tool);
   }
 
+  void _select2DTool(Math2DToolId tool) {
+    _cancel2DTool(MathToolCancellationReason.toolChanged);
+    setState(() {
+      _active2DTool = tool;
+      _panelFor2D = null;
+    });
+    switch (tool) {
+      case Math2DToolId.fitView:
+        _fit2DCanvas();
+      case Math2DToolId.zoomIn:
+        _zoomIn2DCanvas();
+      case Math2DToolId.zoomOut:
+        _zoomOut2DCanvas();
+      case Math2DToolId.plotFormula:
+        _plotExplicitly();
+    }
+  }
+
+  void _cancel2DTool(MathToolCancellationReason reason) {
+    if (_active2DTool == null) return;
+    switch (reason) {
+      case MathToolCancellationReason.user:
+      case MathToolCancellationReason.toolChanged:
+      case MathToolCancellationReason.viewChanged:
+        setState(() => _active2DTool = null);
+    }
+  }
+
   void _setPolygonSides(int sides) {
     final clipped = sides.clamp(3, 12);
     if (clipped == _polygonSides) return;
@@ -2511,6 +2537,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       activeView: _currentView,
       setActiveView: _setActiveView,
       active3DTool: _current3DTool,
+      active2DTool: _active2DTool,
       formulaCount: _formulas.length,
       polygonSides: _polygonSides,
       toolInstruction: _current3DTool == ConstructionTool.move
@@ -2530,6 +2557,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
       editorLocation:
           editor?.location ?? (_fallbackEditorAvailable ? '公式' : null),
       select3DTool: _select3DTool,
+      select2DTool: _select2DTool,
+      cancel2DTool: _cancel2DTool,
       setPolygonSides: _setPolygonSides,
       setFormulaExpression: _setFormulaExpression,
       formulaExpression: (index) => index >= 0 && index < _formulas.length
@@ -2566,6 +2595,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     await _flushEditors();
     if (!mounted || (_tabController.index == 0) != (target == ViewMode.mode2D))
       return;
+    _cancel2DTool(MathToolCancellationReason.viewChanged);
     setState(() {
       _currentView = target;
     });
@@ -4387,11 +4417,26 @@ class MathDrawingPageState extends State<MathDrawingPage>
                   cs,
                   '适合视图',
                   Icons.filter_center_focus,
-                  _fit2DCanvas,
+                  () => _select2DTool(Math2DToolId.fitView),
                 ),
-                _panelAction(cs, '放大', Icons.zoom_in, _zoomIn2DCanvas),
-                _panelAction(cs, '缩小', Icons.zoom_out, _zoomOut2DCanvas),
-                _panelAction(cs, '绘制公式', Icons.play_arrow, _plotExplicitly),
+                _panelAction(
+                  cs,
+                  '放大',
+                  Icons.zoom_in,
+                  () => _select2DTool(Math2DToolId.zoomIn),
+                ),
+                _panelAction(
+                  cs,
+                  '缩小',
+                  Icons.zoom_out,
+                  () => _select2DTool(Math2DToolId.zoomOut),
+                ),
+                _panelAction(
+                  cs,
+                  '绘制公式',
+                  Icons.play_arrow,
+                  () => _select2DTool(Math2DToolId.plotFormula),
+                ),
               ],
             )
           : const SizedBox.shrink(),
@@ -6122,6 +6167,79 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                   const SizedBox.shrink(),
                                 ),
                               ),
+                              if (_panelFor3D == null &&
+                                  _current3DTool != ConstructionTool.move &&
+                                  ToolInfo.all[_current3DTool]!.behavior !=
+                                      ToolBehavior.command)
+                                Positioned(
+                                  top: 8,
+                                  left: 8,
+                                  right: 60,
+                                  child: Material(
+                                    color: cs.surfaceContainerLow,
+                                    elevation: 2,
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        12,
+                                        8,
+                                        4,
+                                        8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  '${widget.options.presentation.labels.resolve(ToolInfo.all[_current3DTool]!.group.label)} / ${widget.options.presentation.labels.resolve(ToolInfo.all[_current3DTool]!.name)}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .labelLarge,
+                                                ),
+                                                Text(
+                                                  _currentToolInstruction() ??
+                                                      widget
+                                                          .options
+                                                          .presentation
+                                                          .labels
+                                                          .resolve(
+                                                            ToolInfo
+                                                                .all[_current3DTool]!
+                                                                .tooltip,
+                                                          ),
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodySmall,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: widget
+                                                .options
+                                                .presentation
+                                                .labels
+                                                .resolve('取消当前工具'),
+                                            onPressed: () => _setActiveTool(
+                                              ConstructionTool.move,
+                                            ),
+                                            icon: const Icon(Icons.close),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),

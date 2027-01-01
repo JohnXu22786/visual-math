@@ -157,6 +157,47 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('picker search finds translated tools across groups', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(412, 840));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var selected = ConstructionTool.move;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: selected,
+              onToolSelected: (tool) => setState(() => selected = tool),
+              labelResolver: (source) => source == '正六面体' ? 'Cube' : source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    final initialTiles = find.byType(TextButton);
+    expect(initialTiles, findsNWidgets(5));
+    final firstRowTop = tester.getRect(initialTiles.at(0)).top;
+    for (var index = 0; index < 4; index++) {
+      expect(tester.getRect(initialTiles.at(index)).top, firstRowTop);
+    }
+    expect(tester.getRect(initialTiles.at(4)).top, greaterThan(firstRowTop));
+    await tester.tap(find.byTooltip('搜索工具'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'cube');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cube'), findsOneWidget);
+    expect(find.text('棱锥'), findsNothing);
+    await tester.tap(find.text('Cube'));
+    await tester.pumpAndSettle();
+    expect(selected, ConstructionTool.cube);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'unified row has no external shortcuts and long-press returns to Move',
     (tester) async {

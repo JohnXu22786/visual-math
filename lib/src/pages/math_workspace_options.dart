@@ -99,6 +99,22 @@ enum MathWorkspaceDensity { comfortable, compact }
 /// Anchor for the built-in 2D canvas actions.
 enum MathWorkspaceControlPlacement { bottomEnd, bottomStart }
 
+/// Stable identifiers for built-in actions available in the 2D tools panel.
+enum Math2DToolId { fitView, zoomIn, zoomOut, plotFormula }
+
+/// Typed input kinds used by interactive construction tools.
+///
+/// The current 2D panel only exposes actions that are already wired. These
+/// input kinds let later construction tools describe their steps without
+/// encoding input semantics in display strings.
+enum MathToolStepInputType { point, object, number, angle, text }
+
+/// Why an in-progress construction was cancelled.
+enum MathToolCancellationReason { user, toolChanged, viewChanged }
+
+void _ignore2DToolSelection(Math2DToolId _) {}
+void _ignoreToolCancellation(MathToolCancellationReason _) {}
+
 /// Selects which pointer families can manipulate package-owned canvases.
 class MathWorkspaceInteractionPolicy {
   final bool allowTouchGestures;
@@ -188,6 +204,9 @@ class MathWorkspaceRegionActions {
   /// The currently selected 3D construction tool.
   final ConstructionTool active3DTool;
 
+  /// The selected built-in 2D tool action, if one has been chosen.
+  final Math2DToolId? active2DTool;
+
   /// The number of formula rows currently in the workspace.
   final int formulaCount;
 
@@ -217,6 +236,12 @@ class MathWorkspaceRegionActions {
 
   /// Selects a 3D construction tool.
   final ValueChanged<ConstructionTool> select3DTool;
+
+  /// Selects a wired built-in 2D tool action by its stable identifier.
+  final ValueChanged<Math2DToolId> select2DTool;
+
+  /// Cancels the active 2D tool step with an explicit reason.
+  final ValueChanged<MathToolCancellationReason> cancel2DTool;
 
   /// Updates the polygon side count used by polygon tools.
   /// Sets the regular polygon's side count, clamped to the range 3–12.
@@ -279,6 +304,7 @@ class MathWorkspaceRegionActions {
     required this.activeView,
     required this.setActiveView,
     required this.active3DTool,
+    this.active2DTool,
     required this.formulaCount,
     required this.polygonSides,
     required this.toolInstruction,
@@ -289,6 +315,8 @@ class MathWorkspaceRegionActions {
     required this.activeFormulaLabel,
     required this.editorLocation,
     required this.select3DTool,
+    this.select2DTool = _ignore2DToolSelection,
+    this.cancel2DTool = _ignoreToolCancellation,
     required this.setPolygonSides,
     required this.setFormulaExpression,
     required this.formulaExpression,

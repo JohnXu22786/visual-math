@@ -151,6 +151,66 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('2D tool actions expose a typed current identifier', (
+    tester,
+  ) async {
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: MathWorkspaceOptions(
+          show3D: false,
+          initialView: ViewMode.mode2D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          canvas2DActionsBuilder: (_, content, regionActions) {
+            actions = regionActions;
+            return content;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(actions.active2DTool, isNull);
+    actions.select2DTool(Math2DToolId.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, Math2DToolId.zoomIn);
+    actions.cancel2DTool(MathToolCancellationReason.user);
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('2D action selection cancels when the view tab changes', (
+    tester,
+  ) async {
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: MathWorkspaceOptions(
+          initialView: ViewMode.mode2D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          viewSelectorBuilder: (_, content, regionActions) {
+            actions = regionActions;
+            return content;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    actions.select2DTool(Math2DToolId.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, Math2DToolId.zoomIn);
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final english in [false, true]) {
     testWidgets(
       'integral pickers keep long expressions reachable in ${english ? 'English' : 'Chinese'}',
@@ -672,6 +732,15 @@ void main() {
       expect(canvas.activeTool, ConstructionTool.move);
 
       actions.select3DTool(ConstructionTool.segment);
+      await tester.pumpAndSettle();
+      expect(find.byType(Math3DToolbar), findsNothing);
+      expect(find.text('直线与多边形 / 线段'), findsOneWidget);
+      await tester.tap(find.byTooltip('取消当前工具'));
+      await tester.pumpAndSettle();
+      expect(canvas.activeTool, ConstructionTool.move);
+      actions.select3DTool(ConstructionTool.segment);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('工具').first);
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();

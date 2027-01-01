@@ -5,7 +5,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../models/math_3d_tool.dart';
-import 'math_ui_tokens.dart';
 
 /// A single active-tool row opens the responsive 3D tool picker.
 class Math3DToolbar extends StatefulWidget {
@@ -365,6 +364,8 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
   late ToolGroup _group = widget.initialGroup;
   final ScrollController _categoryController = ScrollController();
   final ScrollController _contentController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
+  bool _searchOpen = false;
   final GlobalKey _selectedGroupKey = GlobalKey();
   final GlobalKey _selectedToolKey = GlobalKey();
   bool? _isPortrait;
@@ -461,6 +462,7 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
     widget.labelsVisible.removeListener(_onLabelsChanged);
     _categoryController.dispose();
     _contentController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -469,6 +471,21 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
     final cs = Theme.of(context).colorScheme;
     final media = MediaQuery.sizeOf(context);
     final scale = MediaQuery.textScalerOf(context).scale(1);
+    final query = _searchController.text.trim().toLowerCase();
+    final searching = _searchOpen && query.isNotEmpty;
+    final visibleTools = searching
+        ? ToolInfo.all.values
+              .where((info) {
+                final translatedName = label(info.name).toLowerCase();
+                final translatedGroup = label(info.group.label).toLowerCase();
+                return translatedName.contains(query) ||
+                    translatedGroup.contains(query) ||
+                    info.name.toLowerCase().contains(query) ||
+                    info.group.label.toLowerCase().contains(query);
+              })
+              .map((info) => info.tool)
+              .toList()
+        : _group.tools;
     final labelsVisible = widget.labelsVisible.value;
     final isPortrait = media.height >= media.width;
     final content = ConstrainedBox(
@@ -493,57 +510,111 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
                     ),
                   ),
                   IconButton(
+                    tooltip: label(_searchOpen ? '关闭搜索' : '搜索工具'),
+                    onPressed: () => setState(() {
+                      _searchOpen = !_searchOpen;
+                      _searchController.clear();
+                    }),
+                    icon: Icon(_searchOpen ? Icons.arrow_back : Icons.search),
+                  ),
+                  IconButton(
                     tooltip: label('关闭'),
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
                   ),
                 ],
               ),
-              Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerSignal: _handleCategoryPointerSignal,
-                child: SingleChildScrollView(
-                  controller: _categoryController,
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final group in ToolGroup.visible)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            key: group == _group ? _selectedGroupKey : null,
-                            label: Text(label(group.label)),
-                            selected: _group == group,
-                            selectedColor: cs.primaryContainer,
-                            labelStyle: TextStyle(
-                              color: _group == group
-                                  ? cs.onPrimaryContainer
-                                  : cs.onSurfaceVariant,
+              if (_searchOpen)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: label('搜索工具'),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: label('清除'),
+                              onPressed: () =>
+                                  setState(_searchController.clear),
+                              icon: const Icon(Icons.clear),
                             ),
-                            onSelected: (_) => setState(() {
-                              _group = group;
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (_contentController.hasClients) {
-                                  _contentController.jumpTo(0);
-                                }
-                              });
-                            }),
-                          ),
-                        ),
-                    ],
+                    ),
+                    onChanged: (_) => setState(() {}),
                   ),
                 ),
-              ),
+              if (!_searchOpen)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      label(_group.label),
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontSize: 15,
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              if (!_searchOpen)
+                Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerSignal: _handleCategoryPointerSignal,
+                  child: SingleChildScrollView(
+                    controller: _categoryController,
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final group in ToolGroup.visible)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              key: group == _group ? _selectedGroupKey : null,
+                              label: Text(label(group.label)),
+                              selected: _group == group,
+                              selectedColor: cs.primaryContainer,
+                              labelStyle: TextStyle(
+                                color: _group == group
+                                    ? cs.onPrimaryContainer
+                                    : cs.onSurfaceVariant,
+                              ),
+                              onSelected: (_) => setState(() {
+                                _group = group;
+                                WidgetsBinding.instance.addPostFrameCallback((
+                                  _,
+                                ) {
+                                  if (_contentController.hasClients) {
+                                    _contentController.jumpTo(0);
+                                  }
+                                });
+                              }),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               const SizedBox(height: 8),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final minCellWidth = 112 * scale.clamp(1, 1.8);
+                  final minCellWidth = 84 * scale.clamp(1, 1.8);
                   final columns = (constraints.maxWidth / minCellWidth)
                       .floor()
-                      .clamp(3, 6);
-                  final tools = _group.tools;
+                      .clamp(2, 6);
+                  final tools = visibleTools;
                   final cellWidth = (constraints.maxWidth / columns).toDouble();
-                  final minCellHeight = (96 * scale.clamp(1, 1.8)).toDouble();
+                  final minCellHeight = (80 * scale.clamp(1, 1.4)).toDouble();
+                  if (tools.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(child: Text(label('没有匹配的工具'))),
+                    );
+                  }
                   return Wrap(
                     children: [
                       for (final tool in tools)
@@ -638,7 +709,6 @@ class _ToolButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textScale = MediaQuery.textScalerOf(context).scale(1);
     return Tooltip(
       message: labelResolver?.call(info.tooltip) ?? info.tooltip,
       child: Semantics(
@@ -657,10 +727,10 @@ class _ToolButton extends StatelessWidget {
                 ? colorScheme.onPrimaryContainer
                 : colorScheme.onSurface,
             backgroundColor: selected
-                ? colorScheme.primaryContainer
+                ? colorScheme.secondaryContainer
                 : colorScheme.surface,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
+              borderRadius: BorderRadius.circular(18),
             ),
           ),
           onPressed: onPressed,
@@ -674,7 +744,7 @@ class _ToolButton extends StatelessWidget {
                     nameOverride ??
                     info.name,
                 textAlign: TextAlign.center,
-                maxLines: compact ? (textScale >= 2.3 ? 2 : 3) : null,
+                maxLines: compact ? 2 : null,
                 overflow: compact ? TextOverflow.ellipsis : null,
               ),
             ],
