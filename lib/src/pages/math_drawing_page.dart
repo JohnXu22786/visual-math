@@ -8,6 +8,7 @@ import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/math_2d_tool.dart';
 import '../models/math_3d_object.dart';
 import '../models/math_3d_scene.dart';
 import '../models/math_3d_tool.dart';
@@ -25,6 +26,7 @@ import '../models/formula_entry.dart';
 import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
 import '../widgets/math_3d_toolbar.dart';
+import '../widgets/math_tool_picker_grid.dart';
 import '../widgets/math_formula_field.dart';
 import '../widgets/math_algebra_row.dart';
 import '../widgets/math_keyboard.dart';
@@ -135,6 +137,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   bool _needsRestore3DReplot = false;
   _WorkspacePanel? _panelFor2D = _WorkspacePanel.formula;
   _WorkspacePanel? _panelFor3D = _WorkspacePanel.formula;
+  Math2DToolId? _active2DTool;
+  Math2DWorkspaceAction? _active2DAction;
   double _panelHeight2D = 220;
   double _panelHeight3D = 220;
   bool _panelHeightResized2D = false;
@@ -362,7 +366,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       setProjection3D: (projection) =>
           _canvas3DKey.currentState?.setProjectionType(projection),
       setScene3D: _setScene3D,
-      setTool: _setActiveTool,
+      setTool: _controllerSetActiveTool,
       setView: _controllerSetActiveView,
       setFormulas: _setFormulas,
       setParameters: _setParameters,
@@ -429,7 +433,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         setProjection3D: (projection) =>
             _canvas3DKey.currentState?.setProjectionType(projection),
         setScene3D: _setScene3D,
-        setTool: _setActiveTool,
+        setTool: _controllerSetActiveTool,
         setView: _controllerSetActiveView,
         setFormulas: _setFormulas,
         setParameters: _setParameters,
@@ -984,7 +988,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _recheckOpenAfterInputSettles?.call();
   }
 
-  void _setActiveTool(ConstructionTool tool) {
+  void _setActiveTool(
+    ConstructionTool tool, {
+    bool collapseToolsPanel = false,
+  }) {
     if (tool == ConstructionTool.showHideObject &&
         _current3DTool != ConstructionTool.showHideObject) {
       _toolBeforeObjectToggle = _current3DTool;
@@ -992,11 +999,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _toolBeforeObjectToggle = null;
     }
     setState(() {
-      if ((widget.options.show3DTools ||
-              widget.options.threeDToolsBuilder != null) &&
-          _panelFor3D == _WorkspacePanel.formula) {
-        _panelFor3D = _WorkspacePanel.tools;
-      }
+      if (collapseToolsPanel) _panelFor3D = null;
       if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
@@ -1004,6 +1007,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _syncController();
     _canvas3DKey.currentState?.setTool(tool);
     widget.controller?.onToolChanged?.call(tool);
+  }
+
+  void _controllerSetActiveTool(ConstructionTool tool) {
+    _setActiveTool(tool);
+    if (tool != ConstructionTool.move && widget.options.show3DTools) {
+      setState(() => _panelFor3D = _WorkspacePanel.tools);
+    }
   }
 
   String _resolveToolInstruction(String source) {
@@ -2466,6 +2476,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _dismissKeyboard();
     await _flushEditors();
     if (!mounted) return;
+    _cancel2DTool(MathToolCancellationReason.viewChanged);
     setState(() {
       if (_currentView != view) _drawingRevision++;
       _currentView = view;
@@ -2526,6 +2537,70 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _setActiveTool(tool);
   }
 
+  void _select3DToolFromPanel(ConstructionTool tool) {
+    if (ToolInfo.all[tool]!.behavior == ToolBehavior.command) {
+      _select3DTool(tool);
+      return;
+    }
+    _setActiveTool(tool, collapseToolsPanel: true);
+  }
+
+  void _select2DTool(Math2DToolId tool) {
+    switch (tool) {
+      case Math2DToolId.fitView:
+        _select2DAction(Math2DWorkspaceAction.fitView, legacyTool: tool);
+        return;
+      case Math2DToolId.zoomIn:
+        _select2DAction(Math2DWorkspaceAction.zoomIn, legacyTool: tool);
+        return;
+      case Math2DToolId.zoomOut:
+        _select2DAction(Math2DWorkspaceAction.zoomOut, legacyTool: tool);
+        return;
+      case Math2DToolId.plotFormula:
+        _select2DAction(Math2DWorkspaceAction.plotFormula, legacyTool: tool);
+        return;
+      default:
+        break;
+    }
+    _cancel2DTool(MathToolCancellationReason.toolChanged);
+    setState(() {
+      _active2DTool = tool;
+      _panelFor2D = null;
+    });
+  }
+
+  void _select2DAction(Math2DWorkspaceAction tool, {Math2DToolId? legacyTool}) {
+    _cancel2DTool(MathToolCancellationReason.toolChanged);
+    setState(() {
+      _active2DTool = legacyTool;
+      _active2DAction = tool;
+      _panelFor2D = null;
+    });
+    switch (tool) {
+      case Math2DWorkspaceAction.fitView:
+        _fit2DCanvas();
+      case Math2DWorkspaceAction.zoomIn:
+        _zoomIn2DCanvas();
+      case Math2DWorkspaceAction.zoomOut:
+        _zoomOut2DCanvas();
+      case Math2DWorkspaceAction.plotFormula:
+        _plotExplicitly();
+    }
+  }
+
+  void _cancel2DTool(MathToolCancellationReason reason) {
+    if (_active2DTool == null && _active2DAction == null) return;
+    switch (reason) {
+      case MathToolCancellationReason.user:
+      case MathToolCancellationReason.toolChanged:
+      case MathToolCancellationReason.viewChanged:
+        setState(() {
+          _active2DTool = null;
+          _active2DAction = null;
+        });
+    }
+  }
+
   void _setPolygonSides(int sides) {
     final clipped = sides.clamp(3, 12);
     if (clipped == _polygonSides) return;
@@ -2543,6 +2618,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
       activeView: _currentView,
       setActiveView: _setActiveView,
       active3DTool: _current3DTool,
+      active2DTool: _active2DTool,
+      active2DAction: _active2DAction,
       formulaCount: _formulas.length,
       polygonSides: _polygonSides,
       toolInstruction: _current3DTool == ConstructionTool.move
@@ -2562,6 +2639,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       editorLocation:
           editor?.location ?? (_fallbackEditorAvailable ? '公式' : null),
       select3DTool: _select3DTool,
+      select2DTool: _select2DTool,
+      select2DAction: _select2DAction,
+      cancel2DTool: _cancel2DTool,
       setPolygonSides: _setPolygonSides,
       setFormulaExpression: _setFormulaExpression,
       formulaExpression: (index) => index >= 0 && index < _formulas.length
@@ -2598,6 +2678,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     await _flushEditors();
     if (!mounted || (_tabController.index == 0) != (target == ViewMode.mode2D))
       return;
+    _cancel2DTool(MathToolCancellationReason.viewChanged);
     setState(() {
       _currentView = target;
     });
@@ -4454,31 +4535,43 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                _panelAction(
-                  cs,
-                  '适合视图',
-                  Icons.filter_center_focus,
-                  _fit2DCanvas,
+                MathToolPickerGrid<Math2DWorkspaceAction>(
+                  items: Math2DWorkspaceAction.values,
+                  selected: _active2DAction,
+                  nameOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => '适合视图',
+                    Math2DWorkspaceAction.zoomIn => '放大',
+                    Math2DWorkspaceAction.zoomOut => '缩小',
+                    Math2DWorkspaceAction.plotFormula => '绘制公式',
+                  },
+                  tooltipOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => '适合视图',
+                    Math2DWorkspaceAction.zoomIn => '放大',
+                    Math2DWorkspaceAction.zoomOut => '缩小',
+                    Math2DWorkspaceAction.plotFormula => '绘制公式',
+                  },
+                  iconOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => Icons.filter_center_focus,
+                    Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
+                    Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
+                    Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
+                  },
+                  labelResolver: widget.options.presentation.labels.resolve,
+                  onSelected: _select2DAction,
                 ),
-                _panelAction(cs, '放大', Icons.zoom_in, _zoomIn2DCanvas),
-                _panelAction(cs, '缩小', Icons.zoom_out, _zoomOut2DCanvas),
-                _panelAction(cs, '绘制公式', Icons.play_arrow, _plotExplicitly),
+                Math2DToolCatalogPicker(
+                  selected: _active2DTool,
+                  onSelected: _select2DTool,
+                  labelResolver: widget.options.presentation.labels.resolve,
+                ),
               ],
             )
           : const SizedBox.shrink(),
     );
   }
-
-  Widget _panelAction(
-    ColorScheme cs,
-    String label,
-    IconData icon,
-    VoidCallback action,
-  ) => TextButton.icon(onPressed: action, icon: Icon(icon), label: Text(label));
 
   Widget _build3DToolsPanel(ColorScheme cs) => _workspaceRegion(
     widget.options.threeDToolsBuilder,
@@ -4486,6 +4579,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ? Math3DToolbar(
             key: _math3DToolbarKey,
             activeTool: _current3DTool,
+            useCompactGroupedEntries: true,
             polygonSides: _polygonSides,
             labelResolver: widget.options.presentation.labels.resolve,
             onPolygonSidesChanged: _setPolygonSides,
@@ -4497,7 +4591,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 _canvas3DKey.currentState?.showLabels ??
                 _restoredSnapshot?.showLabels3D ??
                 true,
-            onToolSelected: _select3DTool,
+            onToolSelected: _select3DToolFromPanel,
           )
         : const SizedBox.shrink(),
   );
@@ -6572,6 +6666,79 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                   const SizedBox.shrink(),
                                 ),
                               ),
+                              if (_panelFor3D == null &&
+                                  _current3DTool != ConstructionTool.move &&
+                                  ToolInfo.all[_current3DTool]!.behavior !=
+                                      ToolBehavior.command)
+                                Positioned(
+                                  top: 8,
+                                  left: 8,
+                                  right: 60,
+                                  child: Material(
+                                    color: cs.surfaceContainerLow,
+                                    elevation: 2,
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        12,
+                                        8,
+                                        4,
+                                        8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  '${widget.options.presentation.labels.resolve(ToolInfo.all[_current3DTool]!.group.label)} / ${widget.options.presentation.labels.resolve(ToolInfo.all[_current3DTool]!.name)}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .labelLarge,
+                                                ),
+                                                Text(
+                                                  _currentToolInstruction() ??
+                                                      widget
+                                                          .options
+                                                          .presentation
+                                                          .labels
+                                                          .resolve(
+                                                            ToolInfo
+                                                                .all[_current3DTool]!
+                                                                .tooltip,
+                                                          ),
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodySmall,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: widget
+                                                .options
+                                                .presentation
+                                                .labels
+                                                .resolve('取消当前工具'),
+                                            onPressed: () => _setActiveTool(
+                                              ConstructionTool.move,
+                                            ),
+                                            icon: const Icon(Icons.close),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),

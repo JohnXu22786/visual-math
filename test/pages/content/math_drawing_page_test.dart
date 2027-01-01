@@ -151,6 +151,71 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  testWidgets('2D tool actions expose a typed current identifier', (
+    tester,
+  ) async {
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: MathWorkspaceOptions(
+          show3D: false,
+          initialView: ViewMode.mode2D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          canvas2DActionsBuilder: (_, content, regionActions) {
+            actions = regionActions;
+            return content;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(actions.active2DTool, isNull);
+    actions.select2DAction(Math2DWorkspaceAction.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
+    // The original enum members and callback remain usable by embedding hosts.
+    actions.select2DTool(Math2DToolId.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, Math2DToolId.zoomIn);
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
+    actions.cancel2DTool(MathToolCancellationReason.user);
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('2D action selection cancels when the view tab changes', (
+    tester,
+  ) async {
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      _buildTestApp(
+        options: MathWorkspaceOptions(
+          initialView: ViewMode.mode2D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          viewSelectorBuilder: (_, content, regionActions) {
+            actions = regionActions;
+            return content;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    actions.select2DAction(Math2DWorkspaceAction.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    expect(actions.active2DTool, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final english in [false, true]) {
     testWidgets(
       'integral pickers keep long expressions reachable in ${english ? 'English' : 'Chinese'}',
@@ -637,54 +702,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeView, ViewMode.mode3D);
   });
-  testWidgets(
-    'Escape dismisses the picker first, then returns the 3D tool to Move',
-    (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(800, 600);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
-      late MathWorkspaceRegionActions actions;
-      await tester.pumpWidget(
-        _buildTestApp(
-          initialMathematicalMode: true,
-          options: MathWorkspaceOptions(
-            show2D: false,
-            initialView: ViewMode.mode3D,
-            showScaffold: false,
-            showFormulaEditor: false,
-            showParameterControls: false,
-            threeDToolsBuilder: (_, content, regionActions) {
-              actions = regionActions;
-              return content;
-            },
-          ),
+  testWidgets('Escape returns an active 3D tool to Move', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    late MathWorkspaceRegionActions actions;
+    await tester.pumpWidget(
+      _buildTestApp(
+        initialMathematicalMode: true,
+        options: MathWorkspaceOptions(
+          show2D: false,
+          initialView: ViewMode.mode3D,
+          showScaffold: false,
+          showFormulaEditor: false,
+          showParameterControls: false,
+          threeDToolsBuilder: (_, content, regionActions) {
+            actions = regionActions;
+            return content;
+          },
         ),
-      );
-      await tester.pumpAndSettle();
-      final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
-      // Escape should work on the focused 3D region without requiring a prior
-      // canvas click.
-      actions.select3DTool(ConstructionTool.segment);
-      await tester.pumpAndSettle();
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(canvas.activeTool, ConstructionTool.move);
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    // Escape should work on the focused 3D region without requiring a prior
+    // canvas click.
+    actions.select3DTool(ConstructionTool.segment);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(canvas.activeTool, ConstructionTool.move);
 
-      actions.select3DTool(ConstructionTool.segment);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('选择工具'));
-      await tester.pumpAndSettle();
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(find.text('选择工具'), findsNothing);
-      expect(canvas.activeTool, ConstructionTool.segment);
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(canvas.activeTool, ConstructionTool.move);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    actions.select3DTool(ConstructionTool.segment);
+    await tester.pumpAndSettle();
+    expect(find.byType(Math3DToolbar), findsOneWidget);
+    expect(find.text('直线与多边形 / 线段'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(canvas.activeTool, ConstructionTool.move);
+    expect(tester.takeException(), isNull);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Escape returns to Move from a keyboard-focused view tab', (
     tester,
@@ -745,11 +804,12 @@ void main() {
     await tester.pumpAndSettle();
     final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
     expect(canvas.showLabels, isTrue);
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     actions.select3DTool(ConstructionTool.showHideLabels);
     await tester.pumpAndSettle();
     expect(canvas.showLabels, isFalse);
+    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.pumpAndSettle();
     expect(find.text('显示标签'), findsOneWidget);
     await tester.tap(find.text('显示标签'));
     await tester.pumpAndSettle();
@@ -921,18 +981,16 @@ void main() {
       final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
       controller.setScene3D([Object3D.point(Point3D.origin)]);
       await tester.pumpAndSettle();
-
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
       await tester.tap(find.text(ToolGroup.points.label));
       await tester.pumpAndSettle();
       await tester.tap(find.text(ToolInfo.all[ConstructionTool.point]!.name));
       await tester.pumpAndSettle();
       expect(canvas.activeTool, ConstructionTool.point);
-
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(ToolGroup.basic.label));
+      await tester.tap(find.text('工具').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(ToolGroup.edit.label));
       await tester.pumpAndSettle();
       await tester.tap(
         find.text(ToolInfo.all[ConstructionTool.showHideObject]!.name),
@@ -973,12 +1031,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
 
     tester.view.physicalSize = const Size(800, 360);
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 600);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(ToolGroup.edit.label));
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
@@ -989,17 +1048,11 @@ void main() {
       tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
       ConstructionTool.deleteObject,
     );
+    await tester.tap(find.text('工具').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(Math3DToolbar), findsOneWidget);
     expect(
-      find.descendant(
-        of: find.byType(OutlinedButton),
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is Text &&
-              (widget.textSpan?.toPlainText() ?? widget.data ?? '').contains(
-                ToolInfo.all[ConstructionTool.deleteObject]!.name,
-              ),
-        ),
-      ),
+      find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -1444,16 +1497,28 @@ void main() {
       final canvas = find.byType(MathCanvas3D);
       final state = tester.state<MathCanvas3DState>(canvas);
       state.setObjects([Object3D.sphere(center: Point3D.origin, radius: 1)]);
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(ToolGroup.points.label));
+      final toolbar = find.byType(Math3DToolbar);
+      final pointsGroup = find.descendant(
+        of: toolbar,
+        matching: find.text(ToolGroup.points.label),
+      );
+      await tester.ensureVisible(pointsGroup);
+      await tester.tap(pointsGroup);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('对象上的点'));
+      final pointOnObject = find.descendant(
+        of: toolbar,
+        matching: find.text('对象上的点'),
+      );
+      await tester.ensureVisible(pointOnObject);
+      await tester.tap(pointOnObject);
       await tester.pumpAndSettle();
 
       await tester.tapAt(tester.getCenter(canvas) + const Offset(0, 150));
       await tester.pumpAndSettle();
       expect(state.objects, hasLength(1));
+      await tester.tap(find.text('工具').first);
+      await tester.pumpAndSettle();
       expect(find.textContaining('请点击现有对象上的位置'), findsOneWidget);
 
       await tester.tapAt(tester.getCenter(canvas));
@@ -1498,7 +1563,6 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('工具').first);
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('选择工具'));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text(ToolGroup.solids.label));
         await tester.tap(find.text(ToolGroup.solids.label));
@@ -1541,8 +1605,6 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('工具').first);
         await tester.pumpAndSettle();
-
-        await tester.tap(find.byTooltip('选择工具'));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('其它'));
         await tester.pumpAndSettle();
@@ -1569,10 +1631,7 @@ void main() {
         canvasWidget.onToolInstruction?.call('再点击目标对象');
         await tester.pumpAndSettle();
 
-        final toolbar = tester.widget<Math3DToolbar>(
-          find.byType(Math3DToolbar),
-        );
-        expect(toolbar.instruction, 'Tap the target object');
+        expect(find.byType(Math3DToolbar), findsNothing);
         expect(find.textContaining('Tap the target object'), findsOneWidget);
         expect(find.textContaining('再点击目标对象'), findsNothing);
       },

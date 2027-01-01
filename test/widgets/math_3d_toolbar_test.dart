@@ -5,28 +5,33 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
-  test(
-    'visible categories contain every tool exactly once with canonical groups',
-    () {
-      final grouped = [for (final group in ToolGroup.visible) ...group.tools];
-      expect(grouped.toSet(), ToolInfo.all.keys.toSet());
-      expect(grouped, hasLength(grouped.toSet().length));
-      for (final group in ToolGroup.visible) {
-        for (final tool in group.tools) {
-          expect(ToolInfo.all[tool]!.group, group, reason: '$tool');
-        }
+  test('74 compact entries cover the full 3D tool catalog', () {
+    final grouped = [
+      for (final group in ToolGroup.visible) ...ToolInfo.groupedEntries[group]!,
+    ];
+    expect(grouped, hasLength(74));
+    expect(ToolInfo.groupedEntryCount, 74);
+    expect(
+      ToolInfo.all.values.map((info) => info.iconData).toSet(),
+      hasLength(68),
+    );
+    expect(grouped.toSet(), ToolInfo.all.keys.toSet());
+    for (final group in ToolGroup.visible) {
+      for (final tool in ToolInfo.groupedEntries[group]!) {
+        expect(ToolInfo.all, contains(tool), reason: '$tool');
       }
-      expect(ToolGroup.visible, isNot(contains(ToolGroup.edit)));
-      expect(ToolGroup.basic.tools, [
-        ConstructionTool.move,
-        ConstructionTool.deleteObject,
-        ConstructionTool.showHideLabels,
-        ConstructionTool.showHideObject,
-        ConstructionTool.viewDirection,
-      ]);
-      expect(ToolGroup.points.tools.first, ConstructionTool.point);
-    },
-  );
+    }
+    expect(ToolGroup.visible, contains(ToolGroup.edit));
+    expect(ToolGroup.basic.tools, [
+      ConstructionTool.move,
+      ConstructionTool.deleteObject,
+      ConstructionTool.showHideLabels,
+      ConstructionTool.showHideObject,
+      ConstructionTool.viewDirection,
+    ]);
+    expect(ToolGroup.circles.tools, contains(ConstructionTool.circle));
+    expect(ToolGroup.points.tools.first, ConstructionTool.point);
+  });
   testWidgets('initially selected tool is visible in a narrow toolbar', (
     tester,
   ) async {
@@ -44,7 +49,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final tool = find.textContaining('正多边形');
+    final tool = find.textContaining('正多边形').first;
     final rect = tester.getRect(tool);
     expect(rect.left, greaterThanOrEqualTo(0));
     expect(rect.right, lessThanOrEqualTo(390));
@@ -68,7 +73,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Sides: '), findsOneWidget);
-    expect(find.byTooltip('选择工具'), findsOneWidget);
+    expect(find.byTooltip('搜索工具'), findsOneWidget);
   });
 
   testWidgets('compact Move retains explicit host instructions', (
@@ -134,11 +139,9 @@ void main() {
 
     expect(
       find.textContaining(ToolInfo.all[ConstructionTool.move]!.name),
-      findsOneWidget,
+      findsWidgets,
     );
     expect(find.byType(DropdownButton<ToolGroup>), findsNothing);
-    await tester.tap(find.byTooltip('选择工具'));
-    await tester.pumpAndSettle();
     expect(active, ConstructionTool.move);
     final solidsCategory = find.text(ToolGroup.solids.label);
     await tester.ensureVisible(solidsCategory);
@@ -157,8 +160,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('picker search finds translated tools across groups', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(412, 840));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var selected = ConstructionTool.move;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Math3DToolbar(
+              activeTool: selected,
+              useCompactGroupedEntries: true,
+              onToolSelected: (tool) => setState(() => selected = tool),
+              labelResolver: (source) => source == '正六面体' ? 'Cube' : source,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final initialTiles = find.byType(TextButton);
+    expect(initialTiles, findsNWidgets(8));
+    final firstRowTop = tester.getRect(initialTiles.at(0)).top;
+    for (var index = 0; index < 4; index++) {
+      expect(tester.getRect(initialTiles.at(index)).top, firstRowTop);
+    }
+    expect(tester.getRect(initialTiles.at(4)).top, greaterThan(firstRowTop));
+    await tester.tap(find.byTooltip('搜索工具'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'cube');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cube'), findsOneWidget);
+    expect(find.text('棱锥'), findsNothing);
+    await tester.tap(find.text('Cube'));
+    await tester.pumpAndSettle();
+    expect(selected, ConstructionTool.cube);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
-    'unified row has no external shortcuts and long-press returns to Move',
+    'inline picker has no external shortcuts and long-press returns to Move',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 800);
@@ -177,16 +221,23 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(IconButton), findsNothing);
-      expect(find.byType(OutlinedButton), findsOneWidget);
-      await tester.longPress(find.byType(OutlinedButton));
+      expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
+      expect(
+        find.byType(TextButton),
+        findsNWidgets(
+          ToolInfo.groupedEntries[ToolInfo.all[active]!.group]!.length,
+        ),
+      );
+      await tester.longPress(
+        find.textContaining(ToolInfo.all[active]!.name).first,
+      );
       await tester.pumpAndSettle();
       expect(active, ConstructionTool.move);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('compact trigger fully identifies long active tool names', (
+  testWidgets('compact inline header fully identifies long active tool names', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -225,13 +276,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining(name),
-          findsOneWidget,
-          reason: '$size, $name',
-        );
-        final trigger = tester.getRect(find.byType(OutlinedButton));
-        final activeLabel = tester.getRect(find.text(name));
+        expect(find.textContaining(name), findsWidgets, reason: '$size, $name');
+        final trigger = tester.getRect(find.byType(Math3DToolbar));
+        final activeLabel = tester.getRect(find.textContaining(name).first);
         expect(activeLabel.left, greaterThanOrEqualTo(trigger.left));
         expect(activeLabel.right, lessThanOrEqualTo(trigger.right));
         expect(activeLabel.bottom, lessThanOrEqualTo(trigger.bottom));
@@ -246,7 +293,9 @@ void main() {
     }
   });
 
-  testWidgets('toolbar remains a single row at wide widths', (tester) async {
+  testWidgets('toolbar shows its canonical inline category at wide widths', (
+    tester,
+  ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 600);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -261,8 +310,11 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(OutlinedButton), findsOneWidget);
-    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
+    expect(
+      find.byType(TextButton),
+      findsNWidgets(ToolInfo.groupedEntries[ToolGroup.lines]!.length),
+    );
     expect(find.text('直线与多边形 / 线段'), findsOneWidget);
     final triggerLabel = tester.widget<Text>(
       find.byWidgetPredicate(
@@ -337,7 +389,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.specialLines.label));
     await tester.tap(find.text(ToolGroup.specialLines.label));
@@ -351,7 +402,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('active tool uses its canonical category after picker closes', (
+  testWidgets('active tool uses its canonical category in the inline picker', (
     tester,
   ) async {
     var active = ConstructionTool.intersectionCurve;
@@ -367,14 +418,13 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     expect(find.text(ToolGroup.curves.label), findsOneWidget);
     await tester.tap(find.text(ToolInfo.all[active]!.name));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('曲线 / ${ToolInfo.all[active]!.name}'),
-      findsOneWidget,
+      findsWidgets,
     );
     expect(tester.takeException(), isNull);
   });
@@ -412,7 +462,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final activeName = find.text(labels['圆(圆心, 法向量与半径)']!);
+    final activeName = find.textContaining(labels['圆(圆心, 法向量与半径)']!).first;
     expect(tester.getRect(activeName).height, lessThanOrEqualTo(48));
     expect(
       tester
@@ -428,7 +478,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('wide toolbar still uses one outlined row', (tester) async {
+  testWidgets('wide toolbar shows inline groups and tool cards', (
+    tester,
+  ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 800);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -438,16 +490,17 @@ void main() {
         home: Scaffold(
           body: Math3DToolbar(
             activeTool: ConstructionTool.move,
+            useCompactGroupedEntries: true,
             onToolSelected: (_) {},
           ),
         ),
       ),
     );
-    expect(find.byType(OutlinedButton), findsOneWidget);
-    expect(find.byType(TextButton), findsNothing);
+    expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
+    expect(find.byType(TextButton), findsNWidgets(8));
   });
 
-  testWidgets('compact picker can be cancelled and fits short landscape', (
+  testWidgets('inline groups fit short landscape without selecting a tool', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -476,15 +529,15 @@ void main() {
               ToolInfo.all[active]!.name,
             ),
       ),
-      findsOneWidget,
+      findsWidgets,
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     expect(
       tester.getRect(find.byType(Math3DToolbar)).bottom,
       lessThanOrEqualTo(240),
     );
-    await tester.tapAt(const Offset(470, 10));
+    await tester.ensureVisible(find.text(ToolGroup.solids.label));
+    await tester.tap(find.text(ToolGroup.solids.label));
     await tester.pumpAndSettle();
     expect(active, ConstructionTool.regularPolygon);
     expect(tester.takeException(), isNull);
@@ -510,7 +563,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.points.label));
     await tester.tap(find.text(ToolGroup.points.label));
@@ -520,8 +572,6 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(active, ConstructionTool.point);
-
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     final pointsChip = tester.widget<ChoiceChip>(
       find
@@ -532,14 +582,11 @@ void main() {
           .first,
     );
     expect(pointsChip.selected, isTrue);
-    expect(find.byTooltip('关闭'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
     expect(active, ConstructionTool.point);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('command selection leaves active tool group unchanged', (
+  testWidgets('command selection preserves the browsing category', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -563,10 +610,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text(ToolGroup.basic.label));
-    await tester.tap(find.text(ToolGroup.basic.label));
+    await tester.ensureVisible(find.text(ToolGroup.edit.label));
+    await tester.tap(find.text(ToolGroup.edit.label));
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
@@ -578,28 +624,28 @@ void main() {
         (widget) =>
             widget is Text &&
             widget.textSpan?.toPlainText().contains(
-                  '${ToolGroup.lines.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
+                  '${ToolGroup.edit.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
                 ) ==
                 true,
       ),
       findsOneWidget,
     );
-
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
-    final linesChip = tester.widget<ChoiceChip>(
+    final editChip = tester.widget<ChoiceChip>(
       find
           .ancestor(
-            of: find.text(ToolGroup.lines.label).first,
+            of: find.text(ToolGroup.edit.label).first,
             matching: find.byType(ChoiceChip),
           )
           .first,
     );
-    expect(linesChip.selected, isTrue);
+    expect(editChip.selected, isTrue);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('picker opens at requested compact breakpoints', (tester) async {
+  testWidgets('inline picker remains available at compact breakpoints', (
+    tester,
+  ) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
@@ -615,22 +661,21 @@ void main() {
           home: Scaffold(
             body: Math3DToolbar(
               activeTool: ConstructionTool.move,
+              useCompactGroupedEntries: true,
               onToolSelected: (_) {},
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
-      expect(find.text('选择工具'), findsOneWidget, reason: '$size');
+      expect(find.text(ToolGroup.basic.label), findsOneWidget, reason: '$size');
+      expect(find.byType(TextButton), findsNWidgets(8), reason: '$size');
       expect(tester.takeException(), isNull, reason: '$size');
-      await tester.tap(find.byTooltip('关闭'));
-      await tester.pumpAndSettle();
     }
   });
 
-  testWidgets('canceling browsing preserves the active tool category', (
+  testWidgets('search toggle preserves the selected browsing category', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -638,19 +683,21 @@ void main() {
         home: Scaffold(
           body: Math3DToolbar(
             activeTool: ConstructionTool.move,
+            useCompactGroupedEntries: true,
             onToolSelected: (_) {},
           ),
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.solids.label));
     await tester.tap(find.text(ToolGroup.solids.label));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('关闭'));
+    await tester.tap(find.byTooltip('搜索工具'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('选择工具'));
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.pumpAndSettle();
     await tester.pumpAndSettle();
     final solidsChip = tester.widget<ChoiceChip>(
       find
@@ -660,16 +707,7 @@ void main() {
           )
           .first,
     );
-    expect(solidsChip.selected, isFalse);
-    final basicChip = tester.widget<ChoiceChip>(
-      find
-          .ancestor(
-            of: find.text(ToolGroup.basic.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
-    );
-    expect(basicChip.selected, isTrue);
+    expect(solidsChip.selected, isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -690,7 +728,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     final categoryStrip = find.byWidgetPredicate(
       (widget) =>
@@ -732,14 +769,11 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('picker presentation follows rotation while open', (
-    tester,
-  ) async {
+  testWidgets('inline picker presentation follows rotation', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 800);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -754,7 +788,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     final categoryStrip = find.byWidgetPredicate(
       (widget) =>
@@ -777,7 +810,7 @@ void main() {
 
     tester.view.physicalSize = const Size(800, 360);
     await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
     var solidsChip = tester.widget<ChoiceChip>(
       find
           .ancestor(
@@ -802,12 +835,10 @@ void main() {
     );
     expect(solidsChip.selected, isTrue);
     expectSelectedGroupVisible();
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('category hover does not lock picker after rotation', (
+  testWidgets('category hover does not lock inline picker after rotation', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -829,7 +860,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(ToolGroup.lines.label));
     await tester.pumpAndSettle();
@@ -895,7 +925,6 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
       final cardName = find.text(
         'Perpendicular bisector plane with a very long localized label',
@@ -906,12 +935,10 @@ void main() {
         closeTo(textScale, 0.01),
       );
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byTooltip('关闭'));
-      await tester.pumpAndSettle();
     }
   });
 
-  testWidgets('short landscape large-text picker scrolls to tools', (
+  testWidgets('short landscape inline tools scroll with large text', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -937,9 +964,8 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
     expect(tester.takeException(), isNull);
 
     final categoryStrip = find.byWidgetPredicate(
@@ -961,7 +987,7 @@ void main() {
       find
           .descendant(
             of: find.descendant(
-              of: find.byType(Dialog),
+              of: find.byType(Math3DToolbar),
               matching: contentStrip,
             ),
             matching: find.byType(Scrollable),
@@ -1030,7 +1056,7 @@ void main() {
       ),
     );
     final toolbar = tester.getRect(find.byType(Math3DToolbar));
-    expect(toolbar.height, lessThanOrEqualTo(60));
+    expect(toolbar.height, lessThanOrEqualTo(120));
     expect(toolbar.bottom, lessThanOrEqualTo(360));
     expect(
       tester
@@ -1084,11 +1110,18 @@ void main() {
     final instructionWidget = tester.widget<Text>(find.text(instruction));
     expect(instructionWidget.maxLines, isNull);
     expect(instructionWidget.overflow, isNull);
-    final scrollable = tester.state<ScrollableState>(
-      find.descendant(
-        of: find.byType(Math3DToolbar),
-        matching: find.byType(Scrollable),
+    final verticalContent = find.descendant(
+      of: find.byType(Math3DToolbar),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is SingleChildScrollView &&
+            widget.scrollDirection == Axis.vertical,
       ),
+    );
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(of: verticalContent, matching: find.byType(Scrollable))
+          .first,
     );
     expect(scrollable.position.maxScrollExtent, greaterThan(0));
     expect(
@@ -1134,7 +1167,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('English:选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('English:${ToolGroup.edit.label}'));
+    await tester.tap(find.text('English:${ToolGroup.edit.label}'));
     await tester.pumpAndSettle();
     final labelToggle = find.text('English:隐藏标签');
     await tester.tap(labelToggle);
@@ -1145,8 +1180,6 @@ void main() {
     update(() => language = 'French');
     await tester.pump();
     expect(find.text('French:命令：French:标签已隐藏'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('French:选择工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('French:视图方向'));
     await tester.pump();
@@ -1169,7 +1202,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.edit.label));
+    await tester.tap(find.text(ToolGroup.edit.label));
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
@@ -1177,7 +1212,6 @@ void main() {
     await tester.pump();
     expect(find.text('命令：已请求切换标签显示'), findsOneWidget);
     expect(find.text('命令：标签已隐藏'), findsNothing);
-    await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     expect(
       find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
@@ -1208,7 +1242,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('选择工具'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(ToolGroup.edit.label));
+    await tester.tap(find.text(ToolGroup.edit.label));
     await tester.pumpAndSettle();
     await tester.tap(find.text('隐藏标签'));
     await tester.pump();
@@ -1284,7 +1320,6 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.tap(find.byTooltip('选择工具'));
       await tester.pumpAndSettle();
       final lineAndPolygonCategory = find.text('直线与多边形');
       await tester.ensureVisible(lineAndPolygonCategory);
@@ -1325,7 +1360,11 @@ void main() {
       update(() => sides = 3);
       await tester.pump();
       expect(key.currentState!.constructionPreview, isNull);
-      await tester.longPress(find.byTooltip('选择工具'));
+      await tester.longPress(
+        find
+            .textContaining(ToolInfo.all[ConstructionTool.regularPolygon]!.name)
+            .first,
+      );
       await tester.pumpAndSettle();
       expect(key.currentState!.activeTool, ConstructionTool.move);
       expect(tester.takeException(), isNull);

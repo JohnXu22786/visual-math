@@ -101,12 +101,7 @@ void main() {
         tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).objects,
         hasLength(2),
       );
-      await tester.tap(find.byTooltip('Choose tool'));
-      await tester.pumpAndSettle();
-      expect(find.text('Choose tool'), findsOneWidget);
-      expect(find.text('Points'), findsOneWidget);
-      await tester.tap(find.byType(ChoiceChip).at(1));
-      await tester.pumpAndSettle();
+      await _selectGroup(tester, 'Points');
       await tester.ensureVisible(find.text('Point').first);
       await tester.tap(find.text('Point').first);
       await tester.pumpAndSettle();
@@ -119,11 +114,7 @@ void main() {
         find.byType(MathCanvas3D),
       );
       final labelsWereVisible = sceneState.showLabels;
-      await tester.tap(find.byTooltip('Choose tool'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(ChoiceChip).first);
-      await tester.pumpAndSettle();
-      await tester.pumpAndSettle();
+      await _selectGroup(tester, 'Basic');
       await tester.ensureVisible(find.text('Show or hide labels').first);
       await tester.tap(find.text('Show or hide labels').first);
       await tester.pumpAndSettle();
@@ -158,11 +149,7 @@ void main() {
       expect(scene.objects, hasLength(1));
       expect(scene.objects.single.label, 'Origin');
       expect(find.textContaining('Objects: 1'), findsOneWidget);
-      await tester.tap(find.byTooltip('Choose tool'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(ChoiceChip).at(2));
-      await tester.pumpAndSettle();
-      await tester.pumpAndSettle();
+      await _selectGroup(tester, 'Lines');
       await tester.ensureVisible(find.text('Regular polygon').first);
       await tester.tap(find.text('Regular polygon').first);
       await tester.pumpAndSettle();
@@ -398,4 +385,13 @@ Future<void> _navigate(WidgetTester tester, Size size, String demo) async {
     await tester.tap(target);
   }
   await tester.pumpAndSettle();
+}
+
+Future<void> _selectGroup(WidgetTester tester, String label) async {
+  final chip = find.widgetWithText(ChoiceChip, label);
+  await tester.ensureVisible(chip);
+  await tester.pumpAndSettle();
+  await tester.tap(chip);
+  await tester.pumpAndSettle();
+  expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
 }

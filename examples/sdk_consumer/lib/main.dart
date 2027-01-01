@@ -408,19 +408,19 @@ class _ConsumerAppState extends State<ConsumerApp> {
             }
           },
         );
-        final compactToolbarHeight = (constraints.maxHeight - 48 - 64)
+        final toolbarHeight = (constraints.maxHeight - 48 - 64)
             .clamp(100.0, 240.0)
             .toDouble();
         return Column(
           children: [
             compactLandscape
-                ? SizedBox(
-                    height: compactToolbarHeight,
-                    child: SingleChildScrollView(child: toolbar),
-                  )
+                ? SizedBox(height: toolbarHeight, child: toolbar)
                 : Padding(
                     padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                    child: toolbar,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: toolbarHeight),
+                      child: toolbar,
+                    ),
                   ),
             controls,
             Expanded(
