@@ -931,4 +931,28 @@ void main() {
       );
     }
   });
+  testWidgets('unsupported scene style values use safe paint defaults', (
+    tester,
+  ) async {
+    final first = Math2DConstruction.point('style-a', const Math2DPoint(-2, 0));
+    final second = Math2DConstruction.point('style-b', const Math2DPoint(2, 0));
+    final path = Math2DConstruction.path(
+      id: 'style-path',
+      tool: Math2DToolId.segment,
+      points: [first, second],
+    ).copyWith(style: const {'strokeWidth': '2', 'fillOpacity': '0.4'});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(constructionRecords: [first, second, path]),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -271,8 +271,14 @@ abstract final class Math2DConstruction {
     double width,
     double height,
   ) {
-    if (![start.x, start.y, end.x, end.y, width, height]
-        .every((value) => value.isFinite)) {
+    if (![
+      start.x,
+      start.y,
+      end.x,
+      end.y,
+      width,
+      height,
+    ].every((value) => value.isFinite)) {
       return null;
     }
     final dx = end.x - start.x;
@@ -360,51 +366,12 @@ abstract final class Math2DConstruction {
   static Math2DPoint resolvePoint(
     MathSceneRecord point,
     Iterable<MathSceneRecord> records,
-  ) {
-    final byId = {for (final record in records) record.id: record};
-    final cache = <String, Math2DPoint>{};
-    final visiting = <String>{};
-    Math2DPoint resolve(String id) {
-      final cached = cache[id];
-      if (cached != null) return cached;
-      final current = byId[id];
-      if (current == null || !visiting.add(id)) {
-        return Math2DPoint(
-          current?.parameters['x'] ?? 0,
-          current?.parameters['y'] ?? 0,
-        );
-      }
-      final resolvedDependencies = <String, Math2DPoint>{
-        for (final dependencyId in current.dependencyIds)
-          if (byId[dependencyId]?.kind == 'point')
-            dependencyId: resolve(dependencyId),
-      };
-      final resolvedRecords = [
-        for (final record in byId.values)
-          if (resolvedDependencies[record.id] case final location?)
-            record.copyWith(
-              parameters: {
-                ...record.parameters,
-                'x': location.x,
-                'y': location.y,
-              },
-            )
-          else
-            record,
-      ];
-      final result = _resolvePointDirect(current, resolvedRecords);
-      visiting.remove(id);
-      cache[id] = result;
-      return result;
-    }
-
-    if (!byId.containsKey(point.id)) byId[point.id] = point;
-    return resolve(point.id);
-  }
+  ) => _Math2DPointResolver(records, extra: point).resolve(point.id);
 
   static Math2DPoint _resolvePointDirect(
     MathSceneRecord point,
     Iterable<MathSceneRecord> records,
+    Math2DPoint Function(String id) resolveDependency,
   ) {
     final x = point.parameters['x'] ?? 0;
     final y = point.parameters['y'] ?? 0;
@@ -581,7 +548,7 @@ abstract final class Math2DConstruction {
     if (target == null || (target.kind != 'path' && target.kind != 'polygon')) {
       return Math2DPoint(x, y);
     }
-    final vertices = _pathPoints(target, records);
+    final vertices = _pathPoints(target, records, resolveDependency);
     final segmentIndex = point.parameters['segment']?.toInt();
     final fraction = point.parameters['t'];
     if (segmentIndex != null && fraction != null && vertices.length >= 2) {
@@ -602,12 +569,15 @@ abstract final class Math2DConstruction {
 
   static List<Math2DPoint> _pathPoints(
     MathSceneRecord path,
-    Iterable<MathSceneRecord> records,
-  ) {
+    Iterable<MathSceneRecord> records, [
+    Math2DPoint Function(String id)? resolveDependency,
+  ]) {
     final byId = {for (final record in records) record.id: record};
+    final resolver =
+        resolveDependency ?? _Math2DPointResolver(byId.values).resolve;
     return [
       for (final id in path.dependencyIds)
-        if (byId[id]?.kind == 'point') resolvePoint(byId[id]!, byId.values),
+        if (byId[id]?.kind == 'point') resolver(id),
     ];
   }
 
@@ -930,5 +900,56 @@ abstract final class Math2DConstruction {
       }
     }
     return nearest;
+  }
+}
+
+class _Math2DPointResolver {
+  _Math2DPointResolver(
+    Iterable<MathSceneRecord> records, {
+    MathSceneRecord? extra,
+  }) : _byId = {for (final record in records) record.id: record} {
+    if (extra != null) _byId.putIfAbsent(extra.id, () => extra);
+  }
+
+  final Map<String, MathSceneRecord> _byId;
+  final Map<String, Math2DPoint> _cache = {};
+  final Set<String> _visiting = {};
+
+  Math2DPoint resolve(String id) {
+    final cached = _cache[id];
+    if (cached != null) return cached;
+    final current = _byId[id];
+    if (current == null || !_visiting.add(id)) {
+      return Math2DPoint(
+        current?.parameters['x'] ?? 0,
+        current?.parameters['y'] ?? 0,
+      );
+    }
+    final resolvedDependencies = <String, Math2DPoint>{
+      for (final dependencyId in current.dependencyIds)
+        if (_byId[dependencyId]?.kind == 'point')
+          dependencyId: resolve(dependencyId),
+    };
+    final resolvedRecords = [
+      for (final record in _byId.values)
+        if (resolvedDependencies[record.id] case final location?)
+          record.copyWith(
+            parameters: {
+              ...record.parameters,
+              'x': location.x,
+              'y': location.y,
+            },
+          )
+        else
+          record,
+    ];
+    final result = Math2DConstruction._resolvePointDirect(
+      current,
+      resolvedRecords,
+      resolve,
+    );
+    _visiting.remove(id);
+    _cache[id] = result;
+    return result;
   }
 }

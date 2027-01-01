@@ -3031,10 +3031,7 @@ class MathCanvasState extends State<MathCanvas> {
     }
     if (_constructionPointer != event.pointer) return;
     final dragged = _dragPreview;
-    if (dragged != null &&
-        _dragStartRecord != null &&
-        (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
-            dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
+    if (dragged != null && _hasConstructionDragChanges()) {
       if (_dragBatchPreview.isNotEmpty &&
           widget.onConstructionCommitted != null) {
         widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
@@ -3048,6 +3045,24 @@ class MathCanvasState extends State<MathCanvas> {
       _dragBatchPreview = const [];
       _dragStartRecord = null;
     });
+  }
+
+  bool _hasConstructionDragChanges() {
+    if (_dragBatchPreview.isEmpty) return false;
+    final recordsById = {
+      for (final record in widget.constructionRecords) record.id: record,
+    };
+    for (final edited in _dragBatchPreview) {
+      final original = recordsById[edited.id];
+      if (original == null ||
+          original.parameters.length != edited.parameters.length ||
+          edited.parameters.entries.any(
+            (entry) => original.parameters[entry.key] != entry.value,
+          )) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _onConstructionPointerCancel(PointerCancelEvent event) {
@@ -3128,33 +3143,29 @@ class MathCanvasState extends State<MathCanvas> {
         .toList();
     final movedPointIds = <String>{start.id};
     final rigids = <MathSceneRecord>[];
-    var foundConnectedPolygon = true;
-    while (foundConnectedPolygon) {
-      foundConnectedPolygon = false;
+    final rootsById = <String, MathSceneRecord>{};
+    final expandedPointIds = <String>{};
+    var foundConnectedGeometry = true;
+    while (foundConnectedGeometry) {
+      foundConnectedGeometry = false;
       for (final polygon in rigidCandidates) {
         if (!rigids.contains(polygon) &&
             polygon.dependencyIds.any(movedPointIds.contains)) {
           rigids.add(polygon);
+          final previousPointCount = movedPointIds.length;
           movedPointIds.addAll(polygon.dependencyIds);
-          foundConnectedPolygon = true;
+          if (movedPointIds.length != previousPointCount) {
+            foundConnectedGeometry = true;
+          }
+          foundConnectedGeometry = true;
         }
       }
-    }
-    final previous = Math2DConstruction.resolvePoint(
-      start,
-      widget.constructionRecords,
-    );
-    final desired = target == null ? candidate : point;
-    final deltaX = desired.x - previous.x;
-    final deltaY = desired.y - previous.y;
-    if (rigids.isNotEmpty) {
       final recordsById = {
         for (final record in widget.constructionRecords) record.id: record,
       };
-      final rootsById = <String, MathSceneRecord>{};
-      final visited = <String>{};
       void addIndependentRoots(String id) {
-        if (!visited.add(id)) return;
+        if (!expandedPointIds.add(id)) return;
+        if (movedPointIds.add(id)) foundConnectedGeometry = true;
         final record = recordsById[id];
         if (record == null) return;
         if (record.dependencyIds.isEmpty) {
@@ -3171,6 +3182,15 @@ class MathCanvasState extends State<MathCanvas> {
           addIndependentRoots(id);
         }
       }
+    }
+    final previous = Math2DConstruction.resolvePoint(
+      start,
+      widget.constructionRecords,
+    );
+    final desired = target == null ? candidate : point;
+    final deltaX = desired.x - previous.x;
+    final deltaY = desired.y - previous.y;
+    if (rigids.isNotEmpty) {
       _dragBatchPreview = [
         for (final candidate in rootsById.values)
           candidate.copyWith(
@@ -3327,10 +3347,8 @@ class MathCanvasState extends State<MathCanvas> {
   void _onScaleEnd(ScaleEndDetails details) {
     final dragged = _dragPreview;
     if (dragged != null &&
-        _dragStartRecord != null &&
         widget.onConstructionUpdated != null &&
-        (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
-            dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
+        _hasConstructionDragChanges()) {
       if (_dragBatchPreview.isNotEmpty &&
           widget.onConstructionCommitted != null) {
         widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
@@ -4479,10 +4497,14 @@ class GraphPainter extends CustomPainter {
       final color = colorValue is int
           ? Color(colorValue)
           : const Color(0xff2457c5);
+      final rawStrokeWidth = record.style['strokeWidth'];
+      final strokeWidth = rawStrokeWidth is num && rawStrokeWidth.isFinite
+          ? rawStrokeWidth.toDouble()
+          : 2.0;
       final stroke = Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = (record.style['strokeWidth'] as num?)?.toDouble() ?? 2;
+        ..strokeWidth = strokeWidth > 0 ? strokeWidth : 2;
       if (record.id == selectedConstructionId) stroke.strokeWidth += 2;
       final path = Path()..moveTo(vertices.first.dx, vertices.first.dy);
       for (final vertex in vertices.skip(1)) {
@@ -4509,11 +4531,12 @@ class GraphPainter extends CustomPainter {
       }
       if (record.kind == 'polygon') {
         path.close();
+        final rawFillOpacity = record.style['fillOpacity'];
         final opacity =
-            ((record.style['fillOpacity'] as num?)?.toDouble() ?? 0.12).clamp(
-              0.0,
-              1.0,
-            );
+            (rawFillOpacity is num && rawFillOpacity.isFinite
+                    ? rawFillOpacity.toDouble()
+                    : 0.12)
+                .clamp(0.0, 1.0);
         canvas.drawPath(
           path,
           Paint()
