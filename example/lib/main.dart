@@ -209,6 +209,41 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
     'Could not save the math input preference.',
   );
 
+  ThemeData _theme(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: brightness,
+        ).copyWith(
+          primary: dark ? const Color(0xff84d7c9) : const Color(0xff006d61),
+          secondaryContainer: dark
+              ? const Color(0xff214d47)
+              : const Color(0xffc9eee6),
+          onSecondaryContainer: dark
+              ? const Color(0xff84d7c9)
+              : const Color(0xff006d61),
+          surface: dark ? const Color(0xff101615) : const Color(0xfff8fcfa),
+          onSurface: dark ? const Color(0xffe3eae7) : const Color(0xff182320),
+          onSurfaceVariant: dark
+              ? const Color(0xffaebcb8)
+              : const Color(0xff526460),
+          surfaceContainerLow: dark
+              ? const Color(0xff17201f)
+              : const Color(0xfff0f7f4),
+          surfaceContainer: dark
+              ? const Color(0xff1c2624)
+              : const Color(0xffeaf3f0),
+          surfaceContainerHigh: dark
+              ? const Color(0xff263532)
+              : const Color(0xffe2f0eb),
+          outlineVariant: dark
+              ? const Color(0xff323f3d)
+              : const Color(0xffdbe6e2),
+        );
+    return ThemeData(colorScheme: scheme, useMaterial3: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_preferencesLoaded) return const SizedBox.expand();
@@ -218,17 +253,8 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
       supportedLocales: const [Locale('en'), Locale('zh')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       themeMode: _themeMode,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
       home: AnimatedSwitcher(
         duration: const Duration(milliseconds: 240),
         reverseDuration: const Duration(milliseconds: 240),
@@ -684,7 +710,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
           presentation: MathWorkspacePresentation(
             reserveFormulaRow: true,
             sideBySide3DTools: short,
-            canvasInset: short ? EdgeInsets.zero : null,
+            canvasInset: EdgeInsets.zero,
+            controlInset: const EdgeInsets.fromLTRB(17, 0, 17, 13),
+            showSceneHistoryActions: false,
             labels: widget.isEnglish
                 ? _englishAppWorkspaceLabels(
                     translate: _englishFileWorkspaceLabel,
@@ -808,7 +836,9 @@ class _VisualMathShellState extends State<_VisualMathShell> {
       bottomNavigationBar: wide || (_selectedIndex == 0 && _keyboardOpen)
           ? null
           : NavigationBar(
-              height: short ? 48 : null,
+              backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+              indicatorColor: Theme.of(context).colorScheme.secondaryContainer,
+              height: short ? 48 : 80,
               labelBehavior: short
                   ? NavigationDestinationLabelBehavior.alwaysHide
                   : null,
@@ -1264,6 +1294,19 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
   hideFormula: 'Hide formula',
   showFormula: 'Show formula',
   plotFormula: 'Plot',
+  hideObject: 'Hide object',
+  showObject: 'Show object',
+  objectColor: 'Object color',
+  renameObject: 'Rename object',
+  deleteObjectAction: 'Delete object',
+  objectActionsTooltip: 'Object actions for {name}',
+  deleteObjectTitle: 'Delete object?',
+  deleteObjectConfirmation: 'Delete “{name}”?',
+  deleteObjectWithDependentsConfirmation:
+      'Delete “{name}” and {count} related objects?',
+  save: 'Save',
+  undoSceneEdit: 'Undo scene edit',
+  redoSceneEdit: 'Redo scene edit',
   fit2DCanvas: 'Fit graph',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
@@ -1277,6 +1320,10 @@ MathWorkspaceLabels _englishAppWorkspaceLabels({
 // Unmapped text intentionally remains the package's source-language label.
 String englishWorkspaceLabel(String source) =>
     const {
+      '公式': 'Formula',
+      '工具': 'Tools',
+      '表格': 'Table',
+      '数据': 'Data',
       '3D 绘图工具': '3D graph tools',
       '分析与测量': 'Analysis and measurement',
       '视图与显示': 'View and display',

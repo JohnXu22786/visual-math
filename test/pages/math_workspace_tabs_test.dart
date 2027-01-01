@@ -154,12 +154,12 @@ void main() {
       );
     }
 
-    for (final panel in ['工具', '表格', '数据']) {
+    for (final (panel, height) in [('工具', 312), ('表格', 321), ('数据', 281)]) {
       await tester.tap(find.text(panel).first);
       await tester.pumpAndSettle();
       expect(
         tester.getSize(find.byKey(const Key('workspace-panel-content'))).height,
-        352,
+        height,
         reason:
             '$panel should use its phone panel height independent of formulas',
       );
@@ -185,6 +185,34 @@ void main() {
     await tester.drag(handle, const Offset(0, 40));
     await tester.pumpAndSettle();
     expect(tester.getSize(panel).height, closeTo(112, 6));
+    for (final (mode, canvas) in [('2D', MathCanvas), ('3D', MathCanvas3D)]) {
+      await tester.tap(find.text(mode));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('工具').first);
+      await tester.pumpAndSettle();
+      await tester.drag(handle, const Offset(0, 800));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(panel).height, greaterThan(410));
+      expect(
+        tester.getSize(find.byType(canvas)).height,
+        greaterThanOrEqualTo(140),
+      );
+      final plot = tester.getRect(find.byType(canvas));
+      for (final icon in [
+        Icons.center_focus_strong_outlined,
+        Icons.add_rounded,
+        Icons.remove_rounded,
+      ]) {
+        final controls = find.byIcon(icon).hitTestable();
+        expect(
+          List.generate(
+            controls.evaluate().length,
+            (index) => tester.getCenter(controls.at(index)),
+          ).any(plot.contains),
+          isTrue,
+        );
+      }
+    }
     expect(tester.takeException(), isNull);
   });
 

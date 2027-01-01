@@ -46,6 +46,7 @@ class MathFormulaField extends StatefulWidget {
   final VoidCallback? onReadyChanged;
   final VoidCallback? onCaretChanged;
   final Color? fillColor;
+  final bool showOutline;
   final ValueChanged<bool> onModeChanged;
   final VoidCallback onActivate;
   final VoidCallback? onActivationStarted;
@@ -84,6 +85,7 @@ class MathFormulaField extends StatefulWidget {
     this.onReadyChanged,
     this.onCaretChanged,
     this.fillColor,
+    this.showOutline = true,
   });
 
   /// Whether this platform can run the bundled MathLive editor.
@@ -1692,7 +1694,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
             height: _formulaRowHeight,
             decoration: BoxDecoration(
               color: widget.fillColor ?? cs.surfaceContainerLow,
-              border: Border.all(color: cs.outline),
+              border: Border.all(
+                color: widget.showOutline ? cs.outline : Colors.transparent,
+              ),
               borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
             ),
             child: Row(
@@ -1867,6 +1871,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                 horizontal: 8,
                 vertical: 6,
               ),
+              enabledBorder: widget.showOutline ? null : InputBorder.none,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(MathUiTokens.cornerRadius),
               ),

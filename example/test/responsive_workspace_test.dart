@@ -8,6 +8,78 @@ import 'startup_test_utils.dart';
 
 void main() {
   testWidgets(
+    'short phone retains both canvases and controls after maximum drag',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'visual_math_app_language': 'en',
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 480);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        await buildTestExampleApp(const MathDrawingStorage()),
+      );
+      await pumpStartupToWorkspace(tester);
+      for (final (mode, canvas) in [('2D', MathCanvas), ('3D', MathCanvas3D)]) {
+        await tester.tap(find.text(mode));
+        await tester.pumpAndSettle();
+        await tester.drag(
+          find.byKey(const Key('workspace-panel-resize')),
+          const Offset(0, 500),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byType(canvas)).height,
+          greaterThanOrEqualTo(120),
+        );
+        for (final label in ['Zoom in', 'Zoom out']) {
+          expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+        }
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+
+  testWidgets('English drawing bar follows scene history across panels', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'visual_math_app_language': 'en'});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 892);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      await buildTestExampleApp(const MathDrawingStorage()),
+    );
+    await pumpStartupToWorkspace(tester);
+    final controller = tester
+        .widget<MathDrawingPage>(find.byType(MathDrawingPage))
+        .controller!;
+    final undo = find.byTooltip('Undo scene edit');
+    expect(
+      tester
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.undo_rounded),
+          )
+          .onPressed,
+      isNull,
+    );
+    controller.setSceneRecord(MathSceneRecord(id: 'asset', kind: 'media'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Table').first);
+    await tester.pumpAndSettle();
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(controller.sceneRecords, isEmpty);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Redo scene edit'));
+    await tester.pumpAndSettle();
+    expect(controller.sceneRecords.single.id, 'asset');
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets(
     'three focused formulas keep a visible graph when landscape splits the shell',
     (tester) async {
       final previousPlatform = debugDefaultTargetPlatformOverride;

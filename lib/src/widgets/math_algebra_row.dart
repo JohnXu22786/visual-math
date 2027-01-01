@@ -30,39 +30,35 @@ class MathAlgebraRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 12, right: 2),
+    padding: const EdgeInsets.only(top: 1),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 52),
+      constraints: const BoxConstraints(minHeight: 56),
       child: Row(
         children: [
           SizedBox.square(
             dimension: 48,
-            child: Center(
-              child: Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: color,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: colorScheme.outlineVariant),
-                ),
+            child: IconButton(
+              tooltip: labels.resolve(
+                visible ? labels.hideObject : labels.showObject,
+              ),
+              onPressed: () => onAction(MathAlgebraAction.visibility),
+              icon: Icon(
+                visible ? Icons.check_circle : Icons.radio_button_unchecked,
+                color: color,
+                size: 21,
               ),
             ),
           ),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            child: DefaultTextStyle(
+              style: Theme.of(context).textTheme.bodyLarge!
+                  .copyWith(color: colorScheme.onSurface),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  Text(
-                    value,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: colorScheme.onSurfaceVariant),
-                  ),
+                  const Text(' = '),
+                  Text(value, maxLines: 2, overflow: TextOverflow.ellipsis),
                 ],
               ),
             ),
