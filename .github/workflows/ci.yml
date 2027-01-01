@@ -18,9 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           fetch-depth: 0
       - uses: subosito/flutter-action@v2
+        id: flutter-setup
         with:
           flutter-version: 3.47.8
           cache: true
@@ -29,6 +31,9 @@ jobs:
         run: flutter pub get
       - name: Resolve example dependencies
         working-directory: example
+        run: flutter pub get
+      - name: Resolve SDK consumer dependencies
+        working-directory: examples/sdk_consumer
         run: flutter pub get
       - name: Check changed Dart formatting
         env:
@@ -52,14 +57,19 @@ jobs:
         working-directory: example
         run: flutter analyze --fatal-warnings --fatal-infos
       - uses: actions/setup-node@v4
+        id: node-setup
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: tools/math_editor_test/package-lock.json
       - name: Install JavaScript test dependencies
+        id: js-deps
+        if: ${{ !cancelled() && steps.node-setup.outcome == 'success' }}
         working-directory: tools/math_editor_test
         run: npm ci
       - name: Run MathLive bridge tests
+        if: ${{ !cancelled() && steps.js-deps.outcome == 'success' }}
         working-directory: tools/math_editor_test
         run: npm test
       - name: Check CI workflow split
@@ -71,6 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
+        id: flutter-setup
         with:
           flutter-version: 3.47.8
           cache: true
@@ -80,9 +91,12 @@ jobs:
       - name: Run package tests
         run: flutter test
       - name: Resolve example dependencies
+        id: example-dependencies
+        if: ${{ !cancelled() && steps.flutter-setup.outcome == 'success' }}
         working-directory: example
         run: flutter pub get
       - name: Run example widget tests when present
+        if: ${{ !cancelled() && steps.example-dependencies.outcome == 'success' }}
         working-directory: example
         shell: bash
         run: |

@@ -24,6 +24,24 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("flutter-version: any", ci)
         self.assertIn("Run MathLive bridge tests", ci)
 
+    def test_quality_resolves_consumer_before_package_analysis(self):
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        quality = ci.split("  quality:\n", 1)[1].split("  package-and-example-tests:\n", 1)[0]
+        resolve_consumer = quality.index("Resolve SDK consumer dependencies")
+        analyze_package = quality.index("Analyze package")
+        self.assertLess(resolve_consumer, analyze_package)
+        self.assertIn("working-directory: examples/sdk_consumer", quality)
+
+    def test_bridge_and_example_tests_continue_after_sibling_failures(self):
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        quality = ci.split("  quality:\n", 1)[1].split("  package-and-example-tests:\n", 1)[0]
+        package_and_example = ci.split("  package-and-example-tests:\n", 1)[1].split("  sdk-consumer:\n", 1)[0]
+        self.assertIn("if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}", quality)
+        self.assertIn("if: ${{ !cancelled() && steps.node-setup.outcome == 'success' }}", quality)
+        self.assertIn("if: ${{ !cancelled() && steps.js-deps.outcome == 'success' }}", quality)
+        self.assertIn("if: ${{ !cancelled() && steps.flutter-setup.outcome == 'success' }}", package_and_example)
+        self.assertIn("if: ${{ !cancelled() && steps.example-dependencies.outcome == 'success' }}", package_and_example)
+
     def test_main_sdk_runtime_keeps_three_smoke_jobs(self):
         runtime = (WORKFLOWS / "sdk-runtime.yml").read_text()
         jobs = re.findall(r"^  ([a-z][a-z0-9_-]*):$", runtime.split("jobs:\n", 1)[1], re.MULTILINE)
