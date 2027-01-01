@@ -165,4 +165,84 @@ void main() {
       expect(created.single.last.dependencyIds, ['first', 'second']);
     },
   );
+
+  testWidgets('canceling a pending segment drops its first point', (
+    tester,
+  ) async {
+    final created = <List<MathSceneRecord>>[];
+    final key = GlobalKey<MathCanvasState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              key: key,
+              constructionTool: Math2DToolId.segment,
+              onConstructionCommitted: created.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(100, 100));
+    key.currentState!.cancelConstruction();
+    await tester.tapAt(const Offset(200, 120));
+    await tester.tapAt(const Offset(300, 140));
+    await tester.pump();
+    expect(created, hasLength(1));
+    expect(created.single, hasLength(3));
+    expect(created.single.first.parameters['x'], isNot(closeTo(-5, 0.2)));
+  });
+
+  testWidgets('perpendicular construction selects an existing line object', (
+    tester,
+  ) async {
+    final first = MathSceneRecord(
+      id: 'line-a',
+      kind: 'point',
+      parameters: const {'x': -4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final second = MathSceneRecord(
+      id: 'line-b',
+      kind: 'point',
+      parameters: const {'x': 4.0, 'y': 0.0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final line = MathSceneRecord(
+      id: 'base-line',
+      kind: 'path',
+      dependencyIds: ['line-a', 'line-b'],
+      payload: const {'mode': '2D', 'geometry': 'path', 'tool': 'line'},
+    );
+    final created = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, line],
+              constructionTool: Math2DToolId.perpendicularLine,
+              onConstructionCommitted: created.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 60));
+    await tester.tapAt(const Offset(250, 120));
+    await tester.pump();
+    expect(created, hasLength(1));
+    expect(created.single.last.kind, 'path');
+    final derivedEndpoint = created.single.firstWhere(
+      (record) => record.payload['rule'] == 'perpendicularLine',
+    );
+    expect(derivedEndpoint.dependencyIds, hasLength(3));
+  });
 }

@@ -211,6 +211,19 @@ class MathCanvasState extends State<MathCanvas> {
   int? _constructionPointer;
   int _constructionId = 0;
 
+  void cancelConstruction() {
+    if (!mounted) return;
+    setState(() {
+      _constructionPoints.clear();
+      _styleSource = null;
+      _selectedConstructionId = null;
+      _constructionPointer = null;
+      _dragStartRecord = null;
+      _dragPreview = null;
+      _dragBatchPreview = const [];
+    });
+  }
+
   void _handleConstructionTap(Offset position) {
     final tool = widget.constructionTool;
     if (tool == null ||
@@ -230,8 +243,9 @@ class MathCanvasState extends State<MathCanvas> {
     );
     final hit = Math2DConstruction.nearestPoint(
       Math2DPoint(position.dx, position.dy),
-      widget.constructionRecords,
+      [...widget.constructionRecords, ..._constructionPoints],
       viewport,
+      includeHidden: tool == Math2DToolId.toggleObject,
     );
     final hitPath = Math2DConstruction.nearestPath(
       Math2DPoint(position.dx, position.dy),
@@ -335,6 +349,26 @@ class MathCanvasState extends State<MathCanvas> {
         return;
       }
     }
+    if ((tool == Math2DToolId.perpendicularLine ||
+            tool == Math2DToolId.parallelLine) &&
+        _constructionPoints.length == 1 &&
+        hitPath?.kind == 'path' &&
+        hitPath!.dependencyIds.length >= 2) {
+      final byId = {
+        for (final record in widget.constructionRecords) record.id: record,
+      };
+      final first = byId[hitPath.dependencyIds[0]];
+      final second = byId[hitPath.dependencyIds[1]];
+      if (first != null && second != null) {
+        setState(() => _constructionPoints.addAll([first, second]));
+        _finishConstruction(tool);
+      }
+      return;
+    }
+    if ((tool == Math2DToolId.perpendicularLine ||
+            tool == Math2DToolId.parallelLine) &&
+        _constructionPoints.isNotEmpty)
+      return;
     final point =
         hit ??
         Math2DConstruction.point(
@@ -438,44 +472,65 @@ class MathCanvasState extends State<MathCanvas> {
       }
       final id =
           'p06-${tool.name}-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}';
-      if (tool == Math2DToolId.regularPolygon && points.length == 2) {
-        additions.addAll(
-          Math2DConstruction.regularPolygon(
-            id: id,
-            first: points.first,
-            second: points.last,
-            sides: widget.polygonSides,
-          ),
+      try {
+        if (tool == Math2DToolId.regularPolygon && points.length == 2) {
+          additions.addAll(
+            Math2DConstruction.regularPolygon(
+              id: id,
+              first: points.first,
+              second: points.last,
+              sides: widget.polygonSides,
+              records: widget.constructionRecords,
+            ),
+          );
+        } else if (tool == Math2DToolId.midpoint) {
+          additions.add(Math2DConstruction.midpoint(id, points[0], points[1]));
+        } else if (tool == Math2DToolId.list) {
+          additions.add(Math2DConstruction.pointList(id, points));
+        } else if (tool == Math2DToolId.fixedLengthSegment) {
+          additions.addAll(
+            Math2DConstruction.fixedLengthSegment(
+              id,
+              points[0],
+              points[1],
+              records: widget.constructionRecords,
+            ),
+          );
+        } else if (tool == Math2DToolId.equalVector) {
+          additions.addAll(
+            Math2DConstruction.equalVector(
+              id,
+              points[0],
+              points[1],
+              points[2],
+              records: widget.constructionRecords,
+            ),
+          );
+        } else if (const {
+          Math2DToolId.perpendicularLine,
+          Math2DToolId.perpendicularBisector,
+          Math2DToolId.parallelLine,
+          Math2DToolId.angleBisector,
+        }.contains(tool)) {
+          additions.addAll(
+            Math2DConstruction.constructionLine(
+              id: id,
+              tool: tool,
+              inputs: points,
+              records: widget.constructionRecords,
+            ),
+          );
+        } else {
+          additions.add(
+            Math2DConstruction.path(id: id, tool: tool, points: points),
+          );
+        }
+      } on ArgumentError catch (error) {
+        widget.onError?.call(
+          error.message?.toString() ?? 'Invalid construction.',
         );
-      } else if (tool == Math2DToolId.midpoint) {
-        additions.add(Math2DConstruction.midpoint(id, points[0], points[1]));
-      } else if (tool == Math2DToolId.list) {
-        additions.add(Math2DConstruction.pointList(id, points));
-      } else if (tool == Math2DToolId.fixedLengthSegment) {
-        additions.addAll(
-          Math2DConstruction.fixedLengthSegment(id, points[0], points[1]),
-        );
-      } else if (tool == Math2DToolId.equalVector) {
-        additions.addAll(
-          Math2DConstruction.equalVector(id, points[0], points[1], points[2]),
-        );
-      } else if (const {
-        Math2DToolId.perpendicularLine,
-        Math2DToolId.perpendicularBisector,
-        Math2DToolId.parallelLine,
-        Math2DToolId.angleBisector,
-      }.contains(tool)) {
-        additions.addAll(
-          Math2DConstruction.constructionLine(
-            id: id,
-            tool: tool,
-            inputs: points,
-          ),
-        );
-      } else {
-        additions.add(
-          Math2DConstruction.path(id: id, tool: tool, points: points),
-        );
+        setState(_constructionPoints.clear);
+        return;
       }
       if (widget.onConstructionCommitted != null) {
         widget.onConstructionCommitted!(List.unmodifiable(additions));
@@ -1340,6 +1395,15 @@ class MathCanvasState extends State<MathCanvas> {
   @override
   void didUpdateWidget(MathCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.constructionTool != widget.constructionTool) {
+      _constructionPoints.clear();
+      _styleSource = null;
+      _selectedConstructionId = null;
+      _constructionPointer = null;
+      _dragStartRecord = null;
+      _dragPreview = null;
+      _dragBatchPreview = const [];
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(this);
       _boundController = null;
@@ -2878,6 +2942,16 @@ class MathCanvasState extends State<MathCanvas> {
     });
   }
 
+  void _onConstructionPointerCancel(PointerCancelEvent event) {
+    if (_constructionPointer != event.pointer) return;
+    setState(() {
+      _constructionPointer = null;
+      _dragPreview = null;
+      _dragBatchPreview = const [];
+      _dragStartRecord = null;
+    });
+  }
+
   void _updateConstructionDrag(Offset position) {
     final (minY, maxY) = _effectiveYBounds();
     final viewport = Math2DViewport(
@@ -2890,19 +2964,34 @@ class MathCanvasState extends State<MathCanvas> {
     );
     final candidate = viewport.toMath(Math2DPoint(position.dx, position.dy));
     final start = _dragStartRecord!;
-    final point =
+    final target =
         start.payload['constraint'] == 'path' && start.dependencyIds.isNotEmpty
-        ? Math2DConstruction.projectToPath(
-            candidate,
-            widget.constructionRecords.firstWhere(
-              (record) => record.id == start.dependencyIds.first,
-            ),
-            widget.constructionRecords,
+        ? widget.constructionRecords
+              .where((record) => record.id == start.dependencyIds.first)
+              .firstOrNull
+        : null;
+    final moved = target == null
+        ? start.copyWith(
+            parameters: {
+              ...start.parameters,
+              'x': candidate.x,
+              'y': candidate.y,
+            },
           )
-        : candidate;
-    final moved = start.copyWith(
-      parameters: {...start.parameters, 'x': point.x, 'y': point.y},
-    );
+        : Math2DConstruction.constrainToPath(
+            start.id,
+            candidate,
+            target,
+            widget.constructionRecords,
+          ).copyWith(
+            style: start.style,
+            label: start.label,
+            visible: start.visible,
+          );
+    final point = Math2DConstruction.resolvePoint(moved, [
+      ...widget.constructionRecords.where((record) => record.id != moved.id),
+      moved,
+    ]);
     final rigid = widget.constructionRecords
         .where(
           (record) =>
@@ -3952,7 +4041,7 @@ class MathCanvasState extends State<MathCanvas> {
             onPointerDown: _onConstructionPointerDown,
             onPointerMove: _onConstructionPointerMove,
             onPointerUp: _onConstructionPointerUp,
-            onPointerCancel: _onConstructionPointerUp,
+            onPointerCancel: _onConstructionPointerCancel,
             onPointerSignal: widget.allowMouseGestures
                 ? _onPointerSignal
                 : null,
@@ -4183,9 +4272,7 @@ class GraphPainter extends CustomPainter {
     );
     final records = [...constructionRecords, ...previewPoints];
     final points = <String, Offset>{};
-    for (final record in records.where(
-      (record) => record.kind == 'point' && record.visible,
-    )) {
+    for (final record in records.where((record) => record.kind == 'point')) {
       if (!record.parameters.containsKey('x') ||
           !record.parameters.containsKey('y'))
         continue;
@@ -4210,6 +4297,7 @@ class GraphPainter extends CustomPainter {
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = (record.style['strokeWidth'] as num?)?.toDouble() ?? 2;
+      if (record.id == selectedConstructionId) stroke.strokeWidth += 2;
       final path = Path()..moveTo(vertices.first.dx, vertices.first.dy);
       for (final vertex in vertices.skip(1)) {
         path.lineTo(vertex.dx, vertex.dy);
@@ -4257,35 +4345,56 @@ class GraphPainter extends CustomPainter {
         );
       }
       canvas.drawPath(path, stroke);
-      if (record.kind == 'path' &&
-          tool == Math2DToolId.vector.name &&
-          vertices.length == 2) {
-        final tip = vertices.last;
-        final direction = vertices.last - vertices.first;
-        if (direction.distance > 0) {
-          final unit = direction / direction.distance;
-          final perpendicular = Offset(-unit.dy, unit.dx);
-          final base = tip - unit * 9;
-          final arrow = Path()
-            ..moveTo(tip.dx, tip.dy)
-            ..lineTo(
-              base.dx + perpendicular.dx * 4,
-              base.dy + perpendicular.dy * 4,
-            )
-            ..lineTo(
-              base.dx - perpendicular.dx * 4,
-              base.dy - perpendicular.dy * 4,
-            )
-            ..close();
-          canvas.drawPath(arrow, Paint()..color = color);
+      final isVector =
+          tool == Math2DToolId.vector.name ||
+          tool == Math2DToolId.equalVector.name;
+      final vectorPolygon = tool == Math2DToolId.vectorPolygon.name;
+      if ((isVector && vertices.length == 2) || vectorPolygon) {
+        final edgeCount = vectorPolygon ? vertices.length : 1;
+        for (var edge = 0; edge < edgeCount; edge++) {
+          _drawVectorHead(
+            canvas,
+            vertices[edge],
+            vertices[(edge + 1) % vertices.length],
+            color,
+          );
         }
+      }
+      if (record.payload['showLabel'] != false) {
+        final label = record.label?.trim().isNotEmpty == true
+            ? record.label!
+            : record.id;
+        final center = Offset(
+          vertices.map((point) => point.dx).reduce((a, b) => a + b) /
+              vertices.length,
+          vertices.map((point) => point.dy).reduce((a, b) => a + b) /
+              vertices.length,
+        );
+        final text = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: const TextStyle(color: Color(0xff2457c5), fontSize: 12),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: size.width);
+        text.paint(canvas, center + const Offset(5, -16));
       }
     }
     for (final entry in points.entries) {
+      final record = records
+          .where((candidate) => candidate.id == entry.key)
+          .firstOrNull;
+      if (record == null ||
+          (!record.visible &&
+              !previewPoints.any((point) => point.id == entry.key)))
+        continue;
       final preview = previewPoints.any((point) => point.id == entry.key);
+      final styleColor = record.style['color'];
       final paint = Paint()
         ..color = preview
             ? const Color(0xff2457c5).withValues(alpha: 0.65)
+            : styleColor is int
+            ? Color(styleColor)
             : const Color(0xff2457c5);
       canvas.drawCircle(
         entry.value,
@@ -4302,10 +4411,7 @@ class GraphPainter extends CustomPainter {
             ..strokeWidth = 1.5,
         );
       }
-      final record = records
-          .where((candidate) => candidate.id == entry.key)
-          .firstOrNull;
-      if (record != null && record.payload['showLabel'] != false) {
+      if (record.payload['showLabel'] != false) {
         final text = TextPainter(
           text: TextSpan(
             text: record.label?.trim().isNotEmpty == true
@@ -4348,6 +4454,20 @@ class GraphPainter extends CustomPainter {
         paint,
       );
     }
+  }
+
+  void _drawVectorHead(Canvas canvas, Offset start, Offset tip, Color color) {
+    final direction = tip - start;
+    if (direction.distance <= 0) return;
+    final unit = direction / direction.distance;
+    final perpendicular = Offset(-unit.dy, unit.dx);
+    final base = tip - unit * 9;
+    final arrow = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(base.dx + perpendicular.dx * 4, base.dy + perpendicular.dy * 4)
+      ..lineTo(base.dx - perpendicular.dx * 4, base.dy - perpendicular.dy * 4)
+      ..close();
+    canvas.drawPath(arrow, Paint()..color = color);
   }
 
   @override

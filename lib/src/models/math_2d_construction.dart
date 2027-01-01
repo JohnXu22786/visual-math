@@ -39,6 +39,26 @@ class Math2DViewport {
 
 /// Constructors for portable 2D geometry stored in the document scene history.
 abstract final class Math2DConstruction {
+  static bool dependsOn(
+    MathSceneRecord record,
+    String id,
+    Iterable<MathSceneRecord> records,
+  ) {
+    final byId = {for (final candidate in records) candidate.id: candidate};
+    final visited = <String>{};
+    bool visit(MathSceneRecord current) {
+      if (!visited.add(current.id)) return false;
+      for (final dependencyId in current.dependencyIds) {
+        if (dependencyId == id) return true;
+        final dependency = byId[dependencyId];
+        if (dependency != null && visit(dependency)) return true;
+      }
+      return false;
+    }
+
+    return visit(record);
+  }
+
   static MathSceneRecord point(String id, Math2DPoint value, {String? label}) =>
       MathSceneRecord(
         id: id,
@@ -47,6 +67,11 @@ abstract final class Math2DConstruction {
         parameters: {'x': value.x, 'y': value.y},
         payload: const {'mode': '2D', 'geometry': 'point'},
       );
+
+  static Math2DPoint _location(
+    MathSceneRecord point,
+    Iterable<MathSceneRecord> records,
+  ) => resolvePoint(point, records);
 
   static MathSceneRecord complexPoint(String id, Math2DPoint value) =>
       MathSceneRecord(
@@ -111,10 +136,14 @@ abstract final class Math2DConstruction {
   static List<MathSceneRecord> fixedLengthSegment(
     String id,
     MathSceneRecord first,
-    MathSceneRecord directionPoint,
-  ) {
-    final dx = directionPoint.parameters['x']! - first.parameters['x']!;
-    final dy = directionPoint.parameters['y']! - first.parameters['y']!;
+    MathSceneRecord directionPoint, {
+    Iterable<MathSceneRecord>? records,
+  }) {
+    final available = records ?? [first, directionPoint];
+    final start = _location(first, available);
+    final direction = _location(directionPoint, available);
+    final dx = direction.x - start.x;
+    final dy = direction.y - start.y;
     final length = math.sqrt(dx * dx + dy * dy);
     if (length == 0)
       throw ArgumentError('A fixed segment must have non-zero length.');
@@ -122,11 +151,7 @@ abstract final class Math2DConstruction {
       id: '$id-end',
       kind: 'point',
       dependencyIds: [first.id, directionPoint.id],
-      parameters: {
-        'x': directionPoint.parameters['x']!,
-        'y': directionPoint.parameters['y']!,
-        'length': length,
-      },
+      parameters: {'x': direction.x, 'y': direction.y, 'length': length},
       payload: const {'mode': '2D', 'geometry': 'point', 'rule': 'fixedLength'},
     );
     final pathRecord = path(
@@ -150,21 +175,20 @@ abstract final class Math2DConstruction {
     String id,
     MathSceneRecord sourceStart,
     MathSceneRecord sourceEnd,
-    MathSceneRecord destinationStart,
-  ) {
+    MathSceneRecord destinationStart, {
+    Iterable<MathSceneRecord>? records,
+  }) {
+    final available = records ?? [sourceStart, sourceEnd, destinationStart];
+    final start = _location(sourceStart, available);
+    final end = _location(sourceEnd, available);
+    final destination = _location(destinationStart, available);
     final endpoint = MathSceneRecord(
       id: '$id-end',
       kind: 'point',
       dependencyIds: [sourceStart.id, sourceEnd.id, destinationStart.id],
       parameters: {
-        'x':
-            destinationStart.parameters['x']! +
-            sourceEnd.parameters['x']! -
-            sourceStart.parameters['x']!,
-        'y':
-            destinationStart.parameters['y']! +
-            sourceEnd.parameters['y']! -
-            sourceStart.parameters['y']!,
+        'x': destination.x + end.x - start.x,
+        'y': destination.y + end.y - start.y,
       },
       payload: const {'mode': '2D', 'geometry': 'point', 'rule': 'equalVector'},
     );
@@ -228,8 +252,89 @@ abstract final class Math2DConstruction {
     MathSceneRecord point,
     Iterable<MathSceneRecord> records,
   ) {
+    final byId = {for (final record in records) record.id: record};
+    final cache = <String, Math2DPoint>{};
+    final visiting = <String>{};
+    Math2DPoint resolve(String id) {
+      final cached = cache[id];
+      if (cached != null) return cached;
+      final current = byId[id];
+      if (current == null || !visiting.add(id)) {
+        return Math2DPoint(
+          current?.parameters['x'] ?? 0,
+          current?.parameters['y'] ?? 0,
+        );
+      }
+      final resolvedDependencies = <String, Math2DPoint>{
+        for (final dependencyId in current.dependencyIds)
+          if (byId[dependencyId]?.kind == 'point')
+            dependencyId: resolve(dependencyId),
+      };
+      final resolvedRecords = [
+        for (final record in byId.values)
+          if (resolvedDependencies[record.id] case final location?)
+            record.copyWith(
+              parameters: {
+                ...record.parameters,
+                'x': location.x,
+                'y': location.y,
+              },
+            )
+          else
+            record,
+      ];
+      final result = _resolvePointDirect(current, resolvedRecords);
+      visiting.remove(id);
+      cache[id] = result;
+      return result;
+    }
+
+    if (!byId.containsKey(point.id)) byId[point.id] = point;
+    return resolve(point.id);
+  }
+
+  static Math2DPoint _resolvePointDirect(
+    MathSceneRecord point,
+    Iterable<MathSceneRecord> records,
+  ) {
     final x = point.parameters['x'] ?? 0;
     final y = point.parameters['y'] ?? 0;
+    if (point.payload['rule'] == 'regularPolygonVertex' &&
+        point.dependencyIds.length == 2) {
+      final byId = {for (final record in records) record.id: record};
+      final first = byId[point.dependencyIds[0]];
+      final second = byId[point.dependencyIds[1]];
+      final sides = (point.parameters['sides'] ?? 0).toInt();
+      final index = (point.parameters['index'] ?? 0).toInt();
+      if (first != null && second != null && sides >= 3) {
+        final a = Math2DPoint(
+          first.parameters['x'] ?? 0,
+          first.parameters['y'] ?? 0,
+        );
+        final b = Math2DPoint(
+          second.parameters['x'] ?? 0,
+          second.parameters['y'] ?? 0,
+        );
+        final dx = b.x - a.x;
+        final dy = b.y - a.y;
+        final edge = math.sqrt(dx * dx + dy * dy);
+        if (edge == 0) return Math2DPoint(x, y);
+        final centerDistance = edge / (2 * math.tan(math.pi / sides));
+        final center = Math2DPoint(
+          (a.x + b.x) / 2 - dy / edge * centerDistance,
+          (a.y + b.y) / 2 + dx / edge * centerDistance,
+        );
+        final startAngle = math.atan2(a.y - center.y, a.x - center.x);
+        final radius = math.sqrt(
+          math.pow(a.x - center.x, 2) + math.pow(a.y - center.y, 2),
+        );
+        final angle = startAngle + index * 2 * math.pi / sides;
+        return Math2DPoint(
+          center.x + radius * math.cos(angle),
+          center.y + radius * math.sin(angle),
+        );
+      }
+    }
     if (point.payload['rule'] == 'midpoint' &&
         point.dependencyIds.length == 2) {
       final byId = {for (final record in records) record.id: record};
@@ -287,8 +392,12 @@ abstract final class Math2DConstruction {
           if (byId[id] != null) byId[id]!,
       ];
       if (dependencies.length >= 2) {
-        final start = dependencies[0];
-        final end = dependencies[1];
+        final objectLine =
+            rule == Math2DToolId.parallelLine.name ||
+            rule == Math2DToolId.perpendicularLine.name;
+        if (objectLine && dependencies.length < 3) return Math2DPoint(x, y);
+        final start = dependencies[objectLine ? 1 : 0];
+        final end = dependencies[objectLine ? 2 : 1];
         var dx = (end.parameters['x'] ?? 0) - (start.parameters['x'] ?? 0);
         var dy = (end.parameters['y'] ?? 0) - (start.parameters['y'] ?? 0);
         var anchorX = 0.0;
@@ -328,7 +437,7 @@ abstract final class Math2DConstruction {
           anchorX = vertex.parameters['x'] ?? 0;
           anchorY = vertex.parameters['y'] ?? 0;
         } else {
-          final anchor = dependencies.last;
+          final anchor = dependencies[objectLine ? 0 : dependencies.length - 1];
           anchorX = anchor.parameters['x'] ?? 0;
           anchorY = anchor.parameters['y'] ?? 0;
           if (rule == Math2DToolId.perpendicularLine.name) {
@@ -381,45 +490,58 @@ abstract final class Math2DConstruction {
     final byId = {for (final record in records) record.id: record};
     return [
       for (final id in path.dependencyIds)
-        if (byId[id]?.kind == 'point')
-          Math2DPoint(byId[id]!.parameters['x']!, byId[id]!.parameters['y']!),
+        if (byId[id]?.kind == 'point') resolvePoint(byId[id]!, byId.values),
     ];
+  }
+
+  static ({Math2DPoint point, int segment, double fraction}) _projectOnPath(
+    Math2DPoint value,
+    MathSceneRecord path,
+    Iterable<MathSceneRecord> records,
+  ) {
+    final vertices = _pathPoints(path, records);
+    if (vertices.length < 2) return (point: value, segment: 0, fraction: 0);
+    final tool = path.payload['tool'];
+    final infinite = tool == Math2DToolId.line.name;
+    final ray = tool == Math2DToolId.ray.name;
+    final pairs = <(Math2DPoint, Math2DPoint)>[
+      for (var index = 0; index < vertices.length - 1; index++)
+        (vertices[index], vertices[index + 1]),
+      if (path.kind == 'polygon') (vertices.last, vertices.first),
+    ];
+    var best = double.infinity;
+    var bestPoint = value;
+    var bestSegment = 0;
+    var bestFraction = 0.0;
+    for (var index = 0; index < pairs.length; index++) {
+      final (start, end) = pairs[index];
+      final dx = end.x - start.x;
+      final dy = end.y - start.y;
+      final denominator = dx * dx + dy * dy;
+      if (denominator == 0) continue;
+      var t =
+          ((value.x - start.x) * dx + (value.y - start.y) * dy) / denominator;
+      if (!infinite && !ray) t = t.clamp(0.0, 1.0);
+      if (ray && t < 0) t = 0;
+      final candidate = Math2DPoint(start.x + dx * t, start.y + dy * t);
+      final deltaX = value.x - candidate.x;
+      final deltaY = value.y - candidate.y;
+      final distance = deltaX * deltaX + deltaY * deltaY;
+      if (distance < best) {
+        best = distance;
+        bestPoint = candidate;
+        bestSegment = index;
+        bestFraction = t;
+      }
+    }
+    return (point: bestPoint, segment: bestSegment, fraction: bestFraction);
   }
 
   static Math2DPoint projectToPath(
     Math2DPoint value,
     MathSceneRecord path,
     Iterable<MathSceneRecord> records,
-  ) {
-    final vertices = _pathPoints(path, records);
-    if (vertices.length < 2) return value;
-    var nearest = value;
-    var distanceSquared = double.infinity;
-    final pairs = <(Math2DPoint, Math2DPoint)>[
-      for (var index = 0; index < vertices.length - 1; index++)
-        (vertices[index], vertices[index + 1]),
-      if (path.kind == 'polygon') (vertices.last, vertices.first),
-    ];
-    for (final (start, end) in pairs) {
-      final dx = end.x - start.x;
-      final dy = end.y - start.y;
-      final lengthSquared = dx * dx + dy * dy;
-      if (lengthSquared == 0) continue;
-      final t =
-          (((value.x - start.x) * dx + (value.y - start.y) * dy) /
-                  lengthSquared)
-              .clamp(0.0, 1.0);
-      final candidate = Math2DPoint(start.x + dx * t, start.y + dy * t);
-      final differenceX = value.x - candidate.x;
-      final differenceY = value.y - candidate.y;
-      final distance = differenceX * differenceX + differenceY * differenceY;
-      if (distance < distanceSquared) {
-        distanceSquared = distance;
-        nearest = candidate;
-      }
-    }
-    return nearest;
-  }
+  ) => _projectOnPath(value, path, records).point;
 
   static MathSceneRecord? nearestPath(
     Math2DPoint canvasPoint,
@@ -451,10 +573,12 @@ abstract final class Math2DConstruction {
     required MathSceneRecord first,
     required MathSceneRecord second,
     required int sides,
+    Iterable<MathSceneRecord>? records,
   }) {
     if (sides < 3 || sides > 64) throw ArgumentError.value(sides, 'sides');
-    final start = Math2DPoint(first.parameters['x']!, first.parameters['y']!);
-    final end = Math2DPoint(second.parameters['x']!, second.parameters['y']!);
+    final available = records ?? [first, second];
+    final start = _location(first, available);
+    final end = _location(second, available);
     final edgeX = end.x - start.x;
     final edgeY = end.y - start.y;
     final edgeLength = math.sqrt(edgeX * edgeX + edgeY * edgeY);
@@ -473,12 +597,21 @@ abstract final class Math2DConstruction {
     for (var index = 2; index < sides; index++) {
       final angle = startAngle + index * 2 * math.pi / sides;
       points.add(
-        point(
-          '$id-p$index',
-          Math2DPoint(
-            center.x + radius * math.cos(angle),
-            center.y + radius * math.sin(angle),
-          ),
+        MathSceneRecord(
+          id: '$id-p$index',
+          kind: 'point',
+          dependencyIds: [first.id, second.id],
+          parameters: {
+            'x': center.x + radius * math.cos(angle),
+            'y': center.y + radius * math.sin(angle),
+            'sides': sides.toDouble(),
+            'index': index.toDouble(),
+          },
+          payload: const {
+            'mode': '2D',
+            'geometry': 'point',
+            'rule': 'regularPolygonVertex',
+          },
         ),
       );
     }
@@ -492,21 +625,24 @@ abstract final class Math2DConstruction {
     required String id,
     required Math2DToolId tool,
     required List<MathSceneRecord> inputs,
+    Iterable<MathSceneRecord>? records,
   }) {
     final expected = tool == Math2DToolId.perpendicularBisector ? 2 : 3;
     if (inputs.length != expected)
       throw ArgumentError('Unexpected construction points.');
-    final a = Math2DPoint(
-      inputs[0].parameters['x']!,
-      inputs[0].parameters['y']!,
-    );
-    final b = Math2DPoint(
-      inputs[1].parameters['x']!,
-      inputs[1].parameters['y']!,
-    );
+    final objectLine =
+        tool == Math2DToolId.perpendicularLine ||
+        tool == Math2DToolId.parallelLine;
+    final firstIndex = objectLine ? 1 : 0;
+    final secondIndex = objectLine ? 2 : 1;
+    final available = records ?? inputs;
+    final a = _location(inputs[firstIndex], available);
+    final b = _location(inputs[secondIndex], available);
     final anchor = tool == Math2DToolId.perpendicularBisector
         ? Math2DPoint((a.x + b.x) / 2, (a.y + b.y) / 2)
-        : Math2DPoint(inputs[2].parameters['x']!, inputs[2].parameters['y']!);
+        : objectLine
+        ? _location(inputs.first, available)
+        : _location(inputs[2], available);
     var dx = b.x - a.x;
     var dy = b.y - a.y;
     if (dx == 0 && dy == 0)
@@ -608,42 +744,16 @@ abstract final class Math2DConstruction {
     MathSceneRecord path,
     Iterable<MathSceneRecord> records,
   ) {
-    final projected = projectToPath(value, path, records);
-    final vertices = _pathPoints(path, records);
-    var segmentIndex = 0;
-    var fraction = 0.0;
-    var closest = double.infinity;
-    for (var index = 0; index < vertices.length - 1; index++) {
-      final start = vertices[index];
-      final end = vertices[index + 1];
-      final dx = end.x - start.x;
-      final dy = end.y - start.y;
-      final denominator = dx * dx + dy * dy;
-      if (denominator == 0) continue;
-      final t =
-          (((projected.x - start.x) * dx + (projected.y - start.y) * dy) /
-                  denominator)
-              .clamp(0.0, 1.0);
-      final x = start.x + t * dx;
-      final y = start.y + t * dy;
-      final differenceX = projected.x - x;
-      final differenceY = projected.y - y;
-      final distance = differenceX * differenceX + differenceY * differenceY;
-      if (distance < closest) {
-        closest = distance;
-        segmentIndex = index;
-        fraction = t;
-      }
-    }
+    final projection = _projectOnPath(value, path, records);
     return MathSceneRecord(
       id: id,
       kind: 'point',
       dependencyIds: [path.id],
       parameters: {
-        'x': projected.x,
-        'y': projected.y,
-        'segment': segmentIndex.toDouble(),
-        't': fraction,
+        'x': projection.point.x,
+        'y': projection.point.y,
+        'segment': projection.segment.toDouble(),
+        't': projection.fraction,
       },
       payload: const {'mode': '2D', 'geometry': 'point', 'constraint': 'path'},
     );
@@ -670,11 +780,15 @@ abstract final class Math2DConstruction {
     Iterable<MathSceneRecord> records,
     Math2DViewport viewport, {
     double tolerance = 12,
+    bool includeHidden = false,
   }) {
     MathSceneRecord? nearest;
     var distance = tolerance;
     for (final record in records) {
-      if (record.kind != 'point' || record.payload['mode'] != '2D') continue;
+      if (record.kind != 'point' ||
+          record.payload['mode'] != '2D' ||
+          (!record.visible && !includeHidden))
+        continue;
       if (!record.parameters.containsKey('x') ||
           !record.parameters.containsKey('y'))
         continue;

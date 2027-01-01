@@ -212,4 +212,107 @@ void main() {
       );
     }
   });
+
+  test('path projection handles extensions and a polygon closing edge', () {
+    final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(2, 0));
+    final line = Math2DConstruction.path(
+      id: 'line',
+      tool: Math2DToolId.line,
+      points: [a, b],
+    );
+    final ray = Math2DConstruction.path(
+      id: 'ray',
+      tool: Math2DToolId.ray,
+      points: [a, b],
+    );
+    expect(
+      Math2DConstruction.projectToPath(const Math2DPoint(5, 3), line, [
+        a,
+        b,
+        line,
+      ]),
+      const Math2DPoint(5, 0),
+    );
+    expect(
+      Math2DConstruction.projectToPath(const Math2DPoint(-5, 3), ray, [
+        a,
+        b,
+        ray,
+      ]),
+      const Math2DPoint(0, 0),
+    );
+
+    final c = Math2DConstruction.point('c', const Math2DPoint(2, 2));
+    final polygon = Math2DConstruction.path(
+      id: 'poly',
+      tool: Math2DToolId.polygon,
+      points: [a, b, c],
+    );
+    final attached = Math2DConstruction.constrainToPath(
+      'attached',
+      const Math2DPoint(0.4, 1.5),
+      polygon,
+      [a, b, c, polygon],
+    );
+    expect(attached.parameters['segment'], 2);
+    expect(
+      Math2DConstruction.resolvePoint(attached, [a, b, c, polygon]).x,
+      closeTo(0.95, 1e-8),
+    );
+    expect(
+      Math2DConstruction.resolvePoint(attached, [a, b, c, polygon]).y,
+      closeTo(0.95, 1e-8),
+    );
+  });
+
+  test('derived points resolve dependency chains and regular polygons stay regular', () {
+    final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(2, 0));
+    final c = Math2DConstruction.point('c', const Math2DPoint(0, 2));
+    final middle = Math2DConstruction.midpoint('m', a, b);
+    final nested = Math2DConstruction.midpoint('n', middle, c);
+    final movedA = a.copyWith(parameters: {'x': 2, 'y': 0});
+    expect(
+      Math2DConstruction.resolvePoint(nested, [movedA, b, c, middle, nested]),
+      const Math2DPoint(1, 1),
+    );
+
+    final regular = Math2DConstruction.regularPolygon(
+      id: 'r',
+      first: a,
+      second: b,
+      sides: 5,
+    );
+    final movedB = b.copyWith(parameters: {'x': 0, 'y': 2});
+    final regularPoints = [
+      a,
+      movedB,
+      ...regular.where((record) => record.kind == 'point'),
+    ];
+    final resolvedPoints = [
+      for (final point in regularPoints)
+        Math2DConstruction.resolvePoint(point, regularPoints),
+    ];
+    final lengths = [
+      for (var index = 0; index < resolvedPoints.length; index++)
+        math.sqrt(
+          math.pow(
+                resolvedPoints[index].x -
+                    resolvedPoints[(index + 1) % resolvedPoints.length].x,
+                2,
+              ) +
+              math.pow(
+                resolvedPoints[index].y -
+                    resolvedPoints[(index + 1) % resolvedPoints.length].y,
+                2,
+              ),
+        ),
+    ];
+    expect(lengths.every((length) => (length - 2).abs() < 1e-8), isTrue);
+    expect(
+      Math2DConstruction.dependsOn(regular.last, a.id, [a, b, ...regular]),
+      isTrue,
+    );
+  });
 }
