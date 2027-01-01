@@ -112,15 +112,29 @@ void main() {
     ));
     final field = find.byType(MathFormulaField).first;
     Future<MathFormulaFieldState> state() async => tester.state<MathFormulaFieldState>(field);
+    Future<String> sourceLatex() async => (await state()).widget.controller.text.replaceAll(RegExp(r'[{}\s]'), '');
     for (var i = 0; i < 300; i++) {
       await tester.pump(const Duration(milliseconds: 100));
       final editor = await state();
-      if (editor.hasLoadedNativeEditor && editor.supportsStructuredEditing) break;
+      if (editor.ready && editor.hasLoadedNativeEditor && editor.supportsStructuredEditing) break;
     }
-    final editor = await state();
-    expect(editor.hasLoadedNativeEditor, isTrue, reason: 'MathLive native WebView did not load');
-    expect(editor.supportsStructuredEditing, isTrue, reason: 'MathLive fell back to source editing');
+    Future<void> expectNativeEditor() async {
+      final editor = await state();
+      expect(editor.ready, isTrue, reason: 'MathLive initial synchronization did not finish');
+      expect(editor.hasLoadedNativeEditor, isTrue, reason: 'MathLive native WebView did not load');
+      expect(editor.supportsStructuredEditing, isTrue, reason: 'MathLive fell back to source editing');
+    }
+    await expectNativeEditor();
     await tester.tap(field);
+    for (var i = 0; i < 30 && find.byTooltip('分数：选区放入分子').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    if (find.byTooltip('分数：选区放入分子').evaluate().isEmpty) {
+      await tester.tap(find.byTooltip('公式操作').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开数学键盘'));
+      await tester.pumpAndSettle();
+    }
     for (var i = 0; i < 40 && find.byTooltip('分数：选区放入分子').evaluate().isEmpty; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
@@ -128,6 +142,7 @@ void main() {
     // The marker is consumed by the workflow screenshot watcher only after the
     // actual native editor has passed both readiness assertions.
     // ignore: avoid_print
+    await expectNativeEditor();
     print('STROOM_SMOKE_SCREENSHOT=loaded');
     await Future<void>.delayed(const Duration(seconds: 4));
     await tester.tap(find.byTooltip('分数：选区放入分子'));
@@ -137,10 +152,13 @@ void main() {
     await tester.tap(find.byTooltip('光标下移 / 切换下层'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byTooltip('2'));
-    await tester.pump(const Duration(milliseconds: 500));
-    final fractionLatex = editor.widget.controller.text.replaceAll(RegExp(r'[{}\s]'), '');
+    for (var i = 0; i < 30 && !(await sourceLatex()).contains(r'\frac12'); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final fractionLatex = await sourceLatex();
     expect(fractionLatex, contains(r'\frac12'));
     // ignore: avoid_print
+    await expectNativeEditor();
     print('STROOM_SMOKE_SCREENSHOT=fraction');
     await Future<void>.delayed(const Duration(seconds: 4));
     await tester.tap(find.byTooltip('光标右移'));
@@ -150,10 +168,13 @@ void main() {
     await tester.tap(find.byTooltip(r'\sqrt{x}'));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.byTooltip('9'));
-    await tester.pump(const Duration(milliseconds: 300));
-    final completeLatex = editor.widget.controller.text.replaceAll(RegExp(r'[{}\s]'), '');
+    for (var i = 0; i < 30 && !(await sourceLatex()).contains(r'\frac12+\sqrt9'); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final completeLatex = await sourceLatex();
     expect(completeLatex, contains(r'\frac12+\sqrt9'));
     // ignore: avoid_print
+    await expectNativeEditor();
     print('STROOM_SMOKE_SCREENSHOT=sqrt');
     await Future<void>.delayed(const Duration(seconds: 4));
     await tester.binding.setSurfaceSize(null);

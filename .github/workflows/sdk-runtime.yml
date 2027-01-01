@@ -85,7 +85,9 @@ jobs:
         run: flutter config --jdk-dir="$JAVA_HOME"
       - name: Generate Android host
         working-directory: examples/sdk_consumer
-        run: flutter create --platforms=android .
+        run: |
+          flutter create --platforms=android --android-language java .
+          test -n "$(find android/app/src/main/java -name MainActivity.java -print -quit)"
       - name: Pin Android Gradle versions for the WebView plugin
         working-directory: examples/sdk_consumer
         run: |

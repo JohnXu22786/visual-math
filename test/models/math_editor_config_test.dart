@@ -12,19 +12,25 @@ void main() {
   });
 
   test('custom editor source is restricted to packaged asset paths', () {
-    const config = MathEditorConfig(editorAssetPath: 'host/editor.html');
-    expect(config.resolvedEditorAssetPath, 'host/editor.html');
+    const config = MathEditorConfig(
+      editorAssetPath: 'assets/my_editor/editor.html',
+    );
+    expect(config.resolvedEditorAssetPath, 'assets/my_editor/editor.html');
     expect(
       () => const MathEditorConfig(
         editorAssetPath: 'https://editor.example/editor.html',
       ).resolvedEditorAssetPath,
       throwsArgumentError,
     );
-    expect(
-      () =>
-          const MathEditorConfig(editorAssetPath: 'host/../outside/editor.html')
-              .resolvedEditorAssetPath,
-      throwsArgumentError,
-    );
+    for (final unsafe in <String>[
+      'host/../outside/editor.html',
+      'host/%2e%2e/outside/editor.html',
+      'https://editor.example/editor.html',
+    ]) {
+      expect(
+        () => MathEditorConfig(editorAssetPath: unsafe).resolvedEditorAssetPath,
+        throwsArgumentError,
+      );
+    }
   });
 }

@@ -38,14 +38,18 @@ class MathEditorConfig {
 
   /// Validated asset path consumed by native, Linux, and web editor hosts.
   String get resolvedEditorAssetPath {
-    final decoded = Uri.decodeComponent(editorAssetPath);
-    if (decoded.isEmpty ||
-        decoded.startsWith('/') ||
-        decoded.contains('\\') ||
-        decoded.contains('?') ||
-        decoded.contains('#') ||
-        Uri.parse(decoded).hasScheme ||
-        decoded.split('/').contains('..')) {
+    if (editorAssetPath.isEmpty ||
+        editorAssetPath.startsWith('/') ||
+        editorAssetPath.contains('\\') ||
+        editorAssetPath.contains('?') ||
+        editorAssetPath.contains('#') ||
+        editorAssetPath.contains('%') ||
+        Uri.parse(editorAssetPath).hasScheme ||
+        editorAssetPath
+            .split('/')
+            .any(
+              (segment) => segment.isEmpty || segment == '.' || segment == '..',
+            )) {
       throw ArgumentError.value(
         editorAssetPath,
         'editorAssetPath',
