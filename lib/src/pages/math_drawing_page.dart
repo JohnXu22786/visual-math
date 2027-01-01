@@ -355,7 +355,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       setProjection3D: (projection) =>
           _canvas3DKey.currentState?.setProjectionType(projection),
       setScene3D: _setScene3D,
-      setTool: _setActiveTool,
+      setTool: _controllerSetActiveTool,
       setView: _controllerSetActiveView,
       setFormulas: _setFormulas,
       setParameters: _setParameters,
@@ -422,7 +422,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         setProjection3D: (projection) =>
             _canvas3DKey.currentState?.setProjectionType(projection),
         setScene3D: _setScene3D,
-        setTool: _setActiveTool,
+        setTool: _controllerSetActiveTool,
         setView: _controllerSetActiveView,
         setFormulas: _setFormulas,
         setParameters: _setParameters,
@@ -970,7 +970,10 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _recheckOpenAfterInputSettles?.call();
   }
 
-  void _setActiveTool(ConstructionTool tool) {
+  void _setActiveTool(
+    ConstructionTool tool, {
+    bool collapseToolsPanel = false,
+  }) {
     if (tool == ConstructionTool.showHideObject &&
         _current3DTool != ConstructionTool.showHideObject) {
       _toolBeforeObjectToggle = _current3DTool;
@@ -978,7 +981,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _toolBeforeObjectToggle = null;
     }
     setState(() {
-      _panelFor3D = null;
+      if (collapseToolsPanel) _panelFor3D = null;
       if (_current3DTool != tool) _drawingRevision++;
       _current3DTool = tool;
       _toolInstruction = '';
@@ -986,6 +989,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _syncController();
     _canvas3DKey.currentState?.setTool(tool);
     widget.controller?.onToolChanged?.call(tool);
+  }
+
+  void _controllerSetActiveTool(ConstructionTool tool) {
+    _setActiveTool(tool);
+    if (tool != ConstructionTool.move && widget.options.show3DTools) {
+      setState(() => _panelFor3D = _WorkspacePanel.tools);
+    }
   }
 
   String _resolveToolInstruction(String source) {
@@ -2493,6 +2503,14 @@ class MathDrawingPageState extends State<MathDrawingPage>
       return;
     }
     _setActiveTool(tool);
+  }
+
+  void _select3DToolFromPanel(ConstructionTool tool) {
+    if (ToolInfo.all[tool]!.behavior == ToolBehavior.command) {
+      _select3DTool(tool);
+      return;
+    }
+    _setActiveTool(tool, collapseToolsPanel: true);
   }
 
   void _select2DTool(Math2DToolId tool) {
@@ -4486,6 +4504,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ? Math3DToolbar(
             key: _math3DToolbarKey,
             activeTool: _current3DTool,
+            useCompactGroupedEntries: true,
             polygonSides: _polygonSides,
             labelResolver: widget.options.presentation.labels.resolve,
             onPolygonSidesChanged: _setPolygonSides,
@@ -4497,7 +4516,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                 _canvas3DKey.currentState?.showLabels ??
                 _restoredSnapshot?.showLabels3D ??
                 true,
-            onToolSelected: _select3DTool,
+            onToolSelected: _select3DToolFromPanel,
           )
         : const SizedBox.shrink(),
   );

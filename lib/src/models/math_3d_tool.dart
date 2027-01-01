@@ -109,16 +109,12 @@ enum ToolGroup {
   List<ConstructionTool> get tools => switch (this) {
     ToolGroup.basic => const [
       ConstructionTool.move,
-      ConstructionTool.point,
-      ConstructionTool.pyramid,
-      ConstructionTool.cube,
-      ConstructionTool.sphere,
-      ConstructionTool.plane,
-      ConstructionTool.intersectionCurve,
-      ConstructionTool.unfoldNet,
+      ConstructionTool.deleteObject,
+      ConstructionTool.showHideLabels,
+      ConstructionTool.showHideObject,
+      ConstructionTool.viewDirection,
     ],
-    // Editing stays a distinct picker category; the basic group contains the
-    // construction shortcuts used most often in the compact workspace.
+    // Retained for callers that still consume the original edit grouping.
     ToolGroup.edit => const [
       ConstructionTool.showHideLabels,
       ConstructionTool.showHideObject,
@@ -169,6 +165,7 @@ enum ToolGroup {
       ConstructionTool.circleAxisPoint,
       ConstructionTool.circleCenterNormalRadius,
       ConstructionTool.circleThreePoints,
+      ConstructionTool.circle,
       ConstructionTool.arc,
       ConstructionTool.circumcircleArc,
       ConstructionTool.circularSector,
@@ -230,6 +227,111 @@ class ToolInfo {
     this.behavior = ToolBehavior.construction,
     this.steps = const [],
   });
+
+  /// Compact picker grouping, kept separate from the legacy [ToolGroup.tools]
+  /// API so hosts can keep using the original group memberships.
+  static const Map<ToolGroup, List<ConstructionTool>> groupedEntries = {
+    ToolGroup.basic: [
+      ConstructionTool.move,
+      ConstructionTool.point,
+      ConstructionTool.pyramid,
+      ConstructionTool.cube,
+      ConstructionTool.sphere,
+      ConstructionTool.plane,
+      ConstructionTool.intersectionCurve,
+      ConstructionTool.unfoldNet,
+    ],
+    ToolGroup.edit: [
+      ConstructionTool.showHideLabels,
+      ConstructionTool.showHideObject,
+      ConstructionTool.deleteObject,
+      ConstructionTool.viewDirection,
+    ],
+    ToolGroup.points: [
+      ConstructionTool.point,
+      ConstructionTool.intersectionPoint,
+      ConstructionTool.midpoint,
+      ConstructionTool.pointOnObject,
+      ConstructionTool.attachDetachPoint,
+    ],
+    ToolGroup.lines: [
+      ConstructionTool.segment,
+      ConstructionTool.fixedLengthSegment,
+      ConstructionTool.line,
+      ConstructionTool.ray,
+      ConstructionTool.vector,
+      ConstructionTool.polygon,
+      ConstructionTool.regularPolygon,
+      ConstructionTool.perpendicularLine,
+      ConstructionTool.parallelLine,
+      ConstructionTool.angleBisector,
+      ConstructionTool.tangentLine,
+    ],
+    ToolGroup.solids: [
+      ConstructionTool.pyramid,
+      ConstructionTool.prism,
+      ConstructionTool.tetrahedron,
+      ConstructionTool.cube,
+      ConstructionTool.sphere,
+      ConstructionTool.sphereByRadius,
+      ConstructionTool.cone,
+      ConstructionTool.cylinder,
+      ConstructionTool.extrudeCone,
+      ConstructionTool.extrudePrism,
+      ConstructionTool.unfoldNet,
+      ConstructionTool.surfaceOfRevolution,
+    ],
+    ToolGroup.planes: [
+      ConstructionTool.plane,
+      ConstructionTool.generalPlane,
+      ConstructionTool.parallelPlane,
+      ConstructionTool.perpendicularPlane,
+    ],
+    ToolGroup.circles: [
+      ConstructionTool.circleAxisPoint,
+      ConstructionTool.circleCenterNormalRadius,
+      ConstructionTool.circleThreePoints,
+      ConstructionTool.arc,
+      ConstructionTool.circumcircleArc,
+      ConstructionTool.circularSector,
+      ConstructionTool.circumcircleSector,
+      ConstructionTool.circle,
+    ],
+    ToolGroup.curves: [
+      ConstructionTool.ellipse,
+      ConstructionTool.conic,
+      ConstructionTool.parabola,
+      ConstructionTool.hyperbola,
+      ConstructionTool.locus,
+    ],
+    ToolGroup.transforms: [
+      ConstructionTool.reflectionInPlane,
+      ConstructionTool.centralSymmetry,
+      ConstructionTool.rotation,
+      ConstructionTool.translation,
+      ConstructionTool.dilation,
+      ConstructionTool.axialSymmetry,
+    ],
+    ToolGroup.measurement: [
+      ConstructionTool.angle,
+      ConstructionTool.distance,
+      ConstructionTool.area,
+      ConstructionTool.volume,
+    ],
+    ToolGroup.other: [
+      ConstructionTool.rotateView,
+      ConstructionTool.panView,
+      ConstructionTool.copyStyle,
+      ConstructionTool.text,
+    ],
+    ToolGroup.specialLines: [
+      ConstructionTool.equalVector,
+      ConstructionTool.polyline,
+      ConstructionTool.polarDiameter,
+    ],
+  };
+  static int get groupedEntryCount =>
+      groupedEntries.values.fold(0, (count, tools) => count + tools.length);
 
   static const Map<ConstructionTool, ToolInfo> all = {
     ConstructionTool.move: ToolInfo(
