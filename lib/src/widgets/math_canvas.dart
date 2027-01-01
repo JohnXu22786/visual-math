@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as dart_math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -11,12 +15,16 @@ import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
 import '../models/math_2d_construction.dart';
 import '../models/math_2d_tool.dart';
+import '../models/math_2d_media.dart';
+import '../models/math_parameter.dart';
 import '../models/math_document_content.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
 import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
+
+part 'math_canvas_media.dart';
 
 class _CanvasScaleGestureRecognizer extends ScaleGestureRecognizer {
   // Flutter's scale recognizer bypasses supportedDevices for native pan/zoom.
@@ -212,8 +220,10 @@ class MathCanvasState extends State<MathCanvas> {
   final Set<int> _activeConstructionPointers = {};
   bool _suppressConstructionUntilPointersUp = false;
   int _constructionId = 0;
+  final _mediaKey = GlobalKey<_MediaLayerState>();
 
   void cancelConstruction() {
+    _mediaKey.currentState?.cancel();
     if (!mounted) return;
     setState(() {
       _constructionPoints.clear();
@@ -4216,7 +4226,7 @@ class MathCanvasState extends State<MathCanvas> {
                 if (widget.allowMouseGestures) PointerDeviceKind.trackpad,
               };
         final settings = MediaQuery.maybeGestureSettingsOf(context);
-        return RawGestureDetector(
+        final canvas = RawGestureDetector(
           gestures: {
             TapGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
@@ -4356,6 +4366,28 @@ class MathCanvasState extends State<MathCanvas> {
               ],
             ),
           ),
+        );
+        final (bottom, top) = _effectiveYBounds();
+        return Stack(
+          children: [
+            canvas,
+            Positioned.fill(
+              child: _MediaLayer(
+                key: _mediaKey,
+                canvas: widget,
+                devices: supportedDevices,
+                viewport: Math2DViewport(
+                  _xMin,
+                  bottom,
+                  _xMax,
+                  top,
+                  _canvasWidth,
+                  _canvasHeight,
+                ),
+                reset: resetView,
+              ),
+            ),
+          ],
         );
       },
     );

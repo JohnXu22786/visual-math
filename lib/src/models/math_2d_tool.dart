@@ -343,6 +343,7 @@ abstract final class Math2DToolCatalog {
       '图片',
       Math2DToolGroup.media,
       Icons.image_outlined,
+      wired: true,
       steps: [MathToolStepDefinition.point('选择图片位置')],
     ),
     Math2DToolId.text: Math2DToolInfo(
@@ -350,6 +351,7 @@ abstract final class Math2DToolCatalog {
       '文本',
       Math2DToolGroup.media,
       Icons.title,
+      wired: true,
       steps: [
         MathToolStepDefinition.point('选择文本位置'),
         MathToolStepDefinition.text('输入文本内容'),
@@ -831,6 +833,7 @@ abstract final class Math2DToolCatalog {
       '画笔',
       Math2DToolGroup.other,
       Icons.draw_outlined,
+      wired: true,
       steps: [MathToolStepDefinition.point('拖动绘制')],
     ),
     Math2DToolId.freehandShape: Math2DToolInfo(
@@ -838,6 +841,7 @@ abstract final class Math2DToolCatalog {
       '手绘图形',
       Math2DToolGroup.other,
       Icons.gesture,
+      wired: true,
       steps: [MathToolStepDefinition.point('拖动绘制图形')],
     ),
     Math2DToolId.relation: Math2DToolInfo(
@@ -845,6 +849,7 @@ abstract final class Math2DToolCatalog {
       '关系判断',
       Math2DToolGroup.other,
       Icons.rule,
+      wired: true,
       steps: [
         MathToolStepDefinition.object('选择第一个对象'),
         MathToolStepDefinition.object('选择第二个对象'),
@@ -855,6 +860,7 @@ abstract final class Math2DToolCatalog {
       '按钮',
       Math2DToolGroup.other,
       Icons.smart_button,
+      wired: true,
       steps: [MathToolStepDefinition.point('选择按钮位置')],
     ),
     Math2DToolId.checkbox: Math2DToolInfo(
@@ -862,6 +868,7 @@ abstract final class Math2DToolCatalog {
       '复选框',
       Math2DToolGroup.other,
       Icons.check_box_outlined,
+      wired: true,
       steps: [MathToolStepDefinition.point('选择复选框位置')],
     ),
     Math2DToolId.inputField: Math2DToolInfo(
@@ -869,12 +876,21 @@ abstract final class Math2DToolCatalog {
       '输入框',
       Math2DToolGroup.other,
       Icons.input,
+      wired: true,
       steps: [MathToolStepDefinition.text('输入框标题')],
     ),
   };
 
   static final Set<Math2DToolId> constructionIds = all.keys.toSet();
   static const Set<Math2DToolId> wiredIds = {
+    Math2DToolId.image,
+    Math2DToolId.text,
+    Math2DToolId.pen,
+    Math2DToolId.freehandShape,
+    Math2DToolId.relation,
+    Math2DToolId.button,
+    Math2DToolId.checkbox,
+    Math2DToolId.inputField,
     Math2DToolId.move,
     Math2DToolId.point,
     Math2DToolId.selectObject,
