@@ -124,9 +124,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final points = find.widgetWithText(ChoiceChip, ToolGroup.points.label);
+    final points = find.text(ToolGroup.points.label);
     await tester.ensureVisible(points);
-    await tester.tap(points);
+    expect(points, findsOneWidget);
     await tester.pumpAndSettle();
     final point = find.text(ToolInfo.all[ConstructionTool.point]!.name);
     await tester.ensureVisible(point);

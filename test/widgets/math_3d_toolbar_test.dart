@@ -5,6 +5,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  final allLegacyTiles = ToolGroup.visible.fold<int>(
+    0,
+    (count, group) => count + group.tools.length,
+  );
+  void expectSections() {
+    expect(find.byType(ChoiceChip), findsNothing);
+    for (final group in ToolGroup.visible) {
+      expect(find.text(group.label), findsWidgets);
+    }
+  }
+
   test('74 reference placements plus the retained two-point circle', () {
     final grouped = [
       for (final group in ToolGroup.visible) ...ToolInfo.groupedEntries[group]!,
@@ -59,7 +70,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final tool = find.textContaining('正多边形').first;
+    final tool = find.widgetWithText(TextButton, '正多边形');
+    expect(tool.hitTestable(), findsOneWidget);
     final rect = tester.getRect(tool);
     expect(rect.left, greaterThanOrEqualTo(0));
     expect(rect.right, lessThanOrEqualTo(390));
@@ -155,7 +167,9 @@ void main() {
     expect(active, ConstructionTool.move);
     final solidsCategory = find.text(ToolGroup.solids.label);
     await tester.ensureVisible(solidsCategory);
-    await tester.tap(solidsCategory);
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.cube]!.name),
+    );
     await tester.pumpAndSettle();
     expect(active, ConstructionTool.move);
     expect(
@@ -192,12 +206,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     final initialTiles = find.byType(TextButton);
-    expect(initialTiles, findsNWidgets(8));
+    expect(initialTiles, findsNWidgets(75));
+    expect(
+      tester.getRect(initialTiles.at(8)).left,
+      tester.getRect(initialTiles.first).left,
+    );
     final firstRowTop = tester.getRect(initialTiles.at(0)).top;
-    for (var index = 0; index < 4; index++) {
+    for (var index = 0; index < 5; index++) {
       expect(tester.getRect(initialTiles.at(index)).top, firstRowTop);
     }
-    expect(tester.getRect(initialTiles.at(4)).top, greaterThan(firstRowTop));
+    expect(tester.getRect(initialTiles.at(5)).top, greaterThan(firstRowTop));
     await tester.tap(find.byTooltip('搜索工具'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'cube');
@@ -208,6 +226,14 @@ void main() {
     await tester.tap(find.text('Cube'));
     await tester.pumpAndSettle();
     expect(selected, ConstructionTool.cube);
+    expect(
+      find.widgetWithText(TextButton, 'Cube').first.hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -231,12 +257,10 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
-      expect(
-        find.byType(TextButton),
-        findsNWidgets(
-          ToolInfo.groupedEntries[ToolInfo.all[active]!.group]!.length,
-        ),
+      expectSections();
+      expect(find.byType(TextButton), findsNWidgets(allLegacyTiles));
+      await tester.ensureVisible(
+        find.textContaining(ToolInfo.all[active]!.name).first,
       );
       await tester.longPress(
         find.textContaining(ToolInfo.all[active]!.name).first,
@@ -320,11 +344,8 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
-    expect(
-      find.byType(TextButton),
-      findsNWidgets(ToolInfo.groupedEntries[ToolGroup.lines]!.length),
-    );
+    expectSections();
+    expect(find.byType(TextButton), findsNWidgets(allLegacyTiles));
     expect(find.text('直线与多边形 / 线段'), findsOneWidget);
     final triggerLabel = tester.widget<Text>(
       find.byWidgetPredicate(
@@ -401,7 +422,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.specialLines.label));
-    await tester.tap(find.text(ToolGroup.specialLines.label));
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.equalVector]!.name),
+    );
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.equalVector]!.name),
@@ -506,8 +529,8 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(ChoiceChip), findsNWidgets(ToolGroup.visible.length));
-    expect(find.byType(TextButton), findsNWidgets(8));
+    expectSections();
+    expect(find.byType(TextButton), findsNWidgets(75));
   });
 
   testWidgets('inline groups fit short landscape without selecting a tool', (
@@ -575,7 +598,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.points.label));
-    await tester.tap(find.text(ToolGroup.points.label));
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.point]!.name).last,
+    );
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.point]!.name).last,
@@ -583,15 +608,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(active, ConstructionTool.point);
     await tester.pumpAndSettle();
-    final pointsChip = tester.widget<ChoiceChip>(
-      find
-          .ancestor(
-            of: find.text(ToolGroup.points.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
+    expect(
+      find.text(ToolInfo.all[ConstructionTool.point]!.name).last.hitTestable(),
+      findsOneWidget,
     );
-    expect(pointsChip.selected, isTrue);
     expect(active, ConstructionTool.point);
     expect(tester.takeException(), isNull);
   });
@@ -622,10 +642,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.edit.label));
-    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name).last,
+    );
     await tester.pumpAndSettle();
     await tester.tap(
-      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name).last,
     );
     await tester.pumpAndSettle();
     expect(active, ConstructionTool.segment);
@@ -634,22 +656,20 @@ void main() {
         (widget) =>
             widget is Text &&
             widget.textSpan?.toPlainText().contains(
-                  '${ToolGroup.edit.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
+                  '${ToolGroup.lines.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
                 ) ==
                 true,
       ),
       findsOneWidget,
     );
     await tester.pumpAndSettle();
-    final editChip = tester.widget<ChoiceChip>(
+    expect(
       find
-          .ancestor(
-            of: find.text(ToolGroup.edit.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
+          .text(ToolInfo.all[ConstructionTool.showHideLabels]!.name)
+          .last
+          .hitTestable(),
+      findsOneWidget,
     );
-    expect(editChip.selected, isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -680,14 +700,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpAndSettle();
       expect(find.text(ToolGroup.basic.label), findsOneWidget, reason: '$size');
-      expect(find.byType(TextButton), findsNWidgets(8), reason: '$size');
+      expect(find.byType(TextButton), findsNWidgets(75), reason: '$size');
       expect(tester.takeException(), isNull, reason: '$size');
     }
   });
 
-  testWidgets('search toggle preserves the selected browsing category', (
-    tester,
-  ) async {
+  testWidgets('clearing a search restores collapsed sections', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -706,18 +724,13 @@ void main() {
     await tester.tap(find.byTooltip('搜索工具'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.enterText(find.byType(TextField), '正六面体');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextButton, '正六面体'), findsOneWidget);
+    await tester.tap(find.byTooltip('清除'));
     await tester.pumpAndSettle();
     await tester.pumpAndSettle();
-    final solidsChip = tester.widget<ChoiceChip>(
-      find
-          .ancestor(
-            of: find.text(ToolGroup.solids.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
-    );
-    expect(solidsChip.selected, isTrue);
+    expect(find.text(ToolInfo.all[ConstructionTool.prism]!.name), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -742,7 +755,7 @@ void main() {
     final categoryStrip = find.byWidgetPredicate(
       (widget) =>
           widget is SingleChildScrollView &&
-          widget.scrollDirection == Axis.horizontal,
+          widget.scrollDirection == Axis.vertical,
     );
     final scrollableFinder = find
         .descendant(of: categoryStrip, matching: find.byType(Scrollable))
@@ -802,13 +815,15 @@ void main() {
     final categoryStrip = find.byWidgetPredicate(
       (widget) =>
           widget is SingleChildScrollView &&
-          widget.scrollDirection == Axis.horizontal,
+          widget.scrollDirection == Axis.vertical,
     );
     void expectSelectedGroupVisible() {
       final viewport = tester.getRect(categoryStrip);
       final selectedLabel = tester.getRect(
         find.text(ToolGroup.solids.label).first,
       );
+      expect(selectedLabel.top, greaterThanOrEqualTo(viewport.top));
+      expect(selectedLabel.bottom, lessThanOrEqualTo(viewport.bottom));
       expect(selectedLabel.left, greaterThanOrEqualTo(viewport.left));
       expect(selectedLabel.right, lessThanOrEqualTo(viewport.right));
     }
@@ -821,29 +836,13 @@ void main() {
     tester.view.physicalSize = const Size(800, 360);
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
-    var solidsChip = tester.widget<ChoiceChip>(
-      find
-          .ancestor(
-            of: find.text(ToolGroup.solids.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
-    );
-    expect(solidsChip.selected, isTrue);
+    expect(find.text(ToolInfo.all[ConstructionTool.prism]!.name), findsNothing);
     expectSelectedGroupVisible();
 
     tester.view.physicalSize = const Size(360, 800);
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
-    solidsChip = tester.widget<ChoiceChip>(
-      find
-          .ancestor(
-            of: find.text(ToolGroup.solids.label).first,
-            matching: find.byType(ChoiceChip),
-          )
-          .first,
-    );
-    expect(solidsChip.selected, isTrue);
+    expect(find.text(ToolInfo.all[ConstructionTool.prism]!.name), findsNothing);
     expectSelectedGroupVisible();
     expect(tester.takeException(), isNull);
   });
@@ -871,12 +870,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text(ToolGroup.lines.label));
+    await tester.ensureVisible(find.text(ToolGroup.lines.label));
     await tester.pumpAndSettle();
     final categoryStrip = find.byWidgetPredicate(
       (widget) =>
           widget is SingleChildScrollView &&
-          widget.scrollDirection == Axis.horizontal,
+          widget.scrollDirection == Axis.vertical,
     );
     await tester.sendEventToBinding(
       PointerHoverEvent(position: tester.getCenter(categoryStrip)),
@@ -896,7 +895,7 @@ void main() {
           .first,
     );
     expect(contentScrollable.position.maxScrollExtent, greaterThan(0));
-    final gridCenter = tester.getCenter(find.byType(Wrap).last);
+    final gridCenter = tester.getCenter(contentStrip.last);
     await tester.sendEventToBinding(
       PointerScrollEvent(
         position: gridCenter,
@@ -978,16 +977,6 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
     expect(tester.takeException(), isNull);
 
-    final categoryStrip = find.byWidgetPredicate(
-      (widget) =>
-          widget is SingleChildScrollView &&
-          widget.scrollDirection == Axis.horizontal,
-    );
-    final categoryScrollable = tester.state<ScrollableState>(
-      find
-          .descendant(of: categoryStrip, matching: find.byType(Scrollable))
-          .first,
-    );
     final contentStrip = find.byWidgetPredicate(
       (widget) =>
           widget is SingleChildScrollView &&
@@ -1006,36 +995,16 @@ void main() {
     );
     contentScrollable.position.jumpTo(0);
     await tester.pumpAndSettle();
-    final categoryCenter = tester.getCenter(categoryStrip);
+    final center = tester.getCenter(contentStrip);
+    await tester.sendEventToBinding(PointerHoverEvent(position: center));
     await tester.sendEventToBinding(
-      PointerHoverEvent(position: categoryCenter),
+      PointerScrollEvent(position: center, scrollDelta: const Offset(0, 180)),
     );
     await tester.pump();
-    final verticalOffset = contentScrollable.position.pixels;
-    final horizontalOffset = categoryScrollable.position.pixels;
-    await tester.sendEventToBinding(
-      PointerScrollEvent(
-        position: categoryCenter,
-        scrollDelta: const Offset(0, 180),
-      ),
-    );
-    await tester.pump();
-    expect(
-      categoryScrollable.position.maxScrollExtent,
-      greaterThan(0),
-      reason: 'category strip must have horizontal overflow',
-    );
-    expect(
-      categoryScrollable.position.pixels,
-      greaterThan(horizontalOffset),
-      reason:
-          'category wheel did not move; vertical=${contentScrollable.position.pixels}, max=${categoryScrollable.position.maxScrollExtent}',
-    );
-    expect(contentScrollable.position.pixels, verticalOffset);
-
-    final deleteTool = find.text(
-      ToolInfo.all[ConstructionTool.deleteObject]!.name,
-    );
+    expect(contentScrollable.position.pixels, greaterThan(0));
+    final deleteTool = find
+        .text(ToolInfo.all[ConstructionTool.deleteObject]!.name)
+        .last;
     await tester.ensureVisible(deleteTool);
     await tester.tap(deleteTool);
     await tester.pumpAndSettle();
@@ -1179,9 +1148,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('English:${ToolGroup.edit.label}'));
-    await tester.tap(find.text('English:${ToolGroup.edit.label}'));
+    await tester.ensureVisible(find.text('English:隐藏标签').last);
     await tester.pumpAndSettle();
-    final labelToggle = find.text('English:隐藏标签');
+    final labelToggle = find.text('English:隐藏标签').last;
     await tester.tap(labelToggle);
     await tester.pump();
     expect(selected.last, ConstructionTool.showHideLabels);
@@ -1191,7 +1160,8 @@ void main() {
     await tester.pump();
     expect(find.text('French:命令：French:标签已隐藏'), findsOneWidget);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('French:视图方向'));
+    await tester.ensureVisible(find.text('French:视图方向').last);
+    await tester.tap(find.text('French:视图方向').last);
     await tester.pump();
     expect(selected.last, ConstructionTool.viewDirection);
     expect(find.text('French:命令：French:切换到标准等轴测视图'), findsOneWidget);
@@ -1214,10 +1184,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.edit.label));
-    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name).last,
+    );
     await tester.pumpAndSettle();
     await tester.tap(
-      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
+      find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name).last,
     );
     await tester.pump();
     expect(find.text('命令：已请求切换标签显示'), findsOneWidget);
@@ -1225,7 +1197,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(ToolInfo.all[ConstructionTool.showHideLabels]!.name),
-      findsOneWidget,
+      findsNWidgets(2),
     );
     expect(find.text('隐藏标签'), findsNothing);
   });
@@ -1254,9 +1226,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(ToolGroup.edit.label));
-    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.ensureVisible(find.text('隐藏标签').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('隐藏标签'));
+    await tester.tap(find.text('隐藏标签').last);
     await tester.pump();
     expect(find.text('命令：已请求切换标签显示'), findsOneWidget);
 
@@ -1333,7 +1305,7 @@ void main() {
       await tester.pumpAndSettle();
       final lineAndPolygonCategory = find.text('直线与多边形');
       await tester.ensureVisible(lineAndPolygonCategory);
-      await tester.tap(lineAndPolygonCategory);
+      expect(lineAndPolygonCategory, findsOneWidget);
       await tester.pumpAndSettle();
       final regularPolygonTool = find.text('正多边形');
       await tester.ensureVisible(regularPolygonTool);
@@ -1344,6 +1316,7 @@ void main() {
       await tester.tapAt(start);
       await tester.pump();
       expect(key.currentState!.constructionState!.points, hasLength(1));
+      await tester.ensureVisible(find.byType(DropdownButton<int>));
       await tester.tap(find.byType(DropdownButton<int>));
       await tester.pumpAndSettle();
       await tester.tap(find.text('5').last);
@@ -1370,6 +1343,11 @@ void main() {
       update(() => sides = 3);
       await tester.pump();
       expect(key.currentState!.constructionPreview, isNull);
+      await tester.ensureVisible(
+        find
+            .textContaining(ToolInfo.all[ConstructionTool.regularPolygon]!.name)
+            .first,
+      );
       await tester.longPress(
         find
             .textContaining(ToolInfo.all[ConstructionTool.regularPolygon]!.name)

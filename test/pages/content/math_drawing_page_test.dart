@@ -808,7 +808,7 @@ void main() {
     actions.select3DTool(ConstructionTool.showHideLabels);
     await tester.pumpAndSettle();
     expect(canvas.showLabels, isFalse);
-    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.ensureVisible(find.text('显示标签'));
     await tester.pumpAndSettle();
     expect(find.text('显示标签'), findsOneWidget);
     await tester.tap(find.text('显示标签'));
@@ -982,15 +982,21 @@ void main() {
       controller.setScene3D([Object3D.point(Point3D.origin)]);
       await tester.pumpAndSettle();
       await tester.pumpAndSettle();
-      await tester.tap(find.text(ToolGroup.points.label));
+      await tester.ensureVisible(
+        find.text(ToolInfo.all[ConstructionTool.point]!.name).last,
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.text(ToolInfo.all[ConstructionTool.point]!.name));
+      await tester.tap(
+        find.text(ToolInfo.all[ConstructionTool.point]!.name).last,
+      );
       await tester.pumpAndSettle();
       expect(canvas.activeTool, ConstructionTool.point);
       await tester.pumpAndSettle();
       await tester.tap(find.text('工具').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text(ToolGroup.edit.label));
+      await tester.ensureVisible(
+        find.text(ToolInfo.all[ConstructionTool.showHideObject]!.name),
+      );
       await tester.pumpAndSettle();
       await tester.tap(
         find.text(ToolInfo.all[ConstructionTool.showHideObject]!.name),
@@ -1037,7 +1043,9 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 600);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(ToolGroup.edit.label));
+    await tester.ensureVisible(
+      find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
+    );
     await tester.pumpAndSettle();
     await tester.tap(
       find.text(ToolInfo.all[ConstructionTool.deleteObject]!.name),
@@ -1504,7 +1512,7 @@ void main() {
         matching: find.text(ToolGroup.points.label),
       );
       await tester.ensureVisible(pointsGroup);
-      await tester.tap(pointsGroup);
+      expect(pointsGroup, findsOneWidget);
       await tester.pumpAndSettle();
       final pointOnObject = find.descendant(
         of: toolbar,
@@ -1565,9 +1573,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text(ToolGroup.solids.label));
-        await tester.tap(find.text(ToolGroup.solids.label));
+        await tester.ensureVisible(find.text('棱锥').last);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('棱锥'));
+        await tester.tap(find.text('棱锥').last);
         await tester.pumpAndSettle();
         expect(
           tester.state<MathCanvas3DState>(find.byType(MathCanvas3D)).activeTool,
@@ -1608,7 +1616,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('其它'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('其它'));
+        expect(find.text('其它'), findsOneWidget);
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('复制样式'));
         await tester.pumpAndSettle();

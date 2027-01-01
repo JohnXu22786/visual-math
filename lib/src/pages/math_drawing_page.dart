@@ -4815,43 +4815,44 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  MathToolPickerGrid<Math2DWorkspaceAction>(
-                    items: Math2DWorkspaceAction.values,
-                    selected: _active2DAction,
-                    nameOf: (action) => switch (action) {
-                      Math2DWorkspaceAction.fitView => '适合视图',
-                      Math2DWorkspaceAction.zoomIn => '放大',
-                      Math2DWorkspaceAction.zoomOut => '缩小',
-                      Math2DWorkspaceAction.plotFormula => '绘制公式',
-                    },
-                    tooltipOf: (action) => switch (action) {
-                      Math2DWorkspaceAction.fitView => '适合视图',
-                      Math2DWorkspaceAction.zoomIn => '放大',
-                      Math2DWorkspaceAction.zoomOut => '缩小',
-                      Math2DWorkspaceAction.plotFormula => '绘制公式',
-                    },
-                    iconOf: (action) => switch (action) {
-                      Math2DWorkspaceAction.fitView =>
-                        Icons.filter_center_focus,
-                      Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
-                      Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
-                      Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
-                    },
-                    labelResolver: widget.options.presentation.labels.resolve,
-                    onSelected: _select2DAction,
-                  ),
-                  Math2DToolCatalogPicker(
-                    selected: _canvas2DTool,
-                    onSelected: _select2DTool,
-                    labelResolver: widget.options.presentation.labels.resolve,
-                  ),
-                  if (_active2DTool == Math2DToolId.regularPolygon)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+          ? Math2DToolCatalogPicker(
+              selected:
+                  _canvas2DTool ??
+                  switch (_active2DAction) {
+                    Math2DWorkspaceAction.fitView => Math2DToolId.fitView,
+                    Math2DWorkspaceAction.zoomIn => Math2DToolId.zoomIn,
+                    Math2DWorkspaceAction.zoomOut => Math2DToolId.zoomOut,
+                    Math2DWorkspaceAction.plotFormula =>
+                      Math2DToolId.plotFormula,
+                    null => null,
+                  },
+              shortcuts: const {
+                Math2DToolId.fitView: ('适合视图', Icons.filter_center_focus),
+                Math2DToolId.zoomIn: ('放大', Icons.zoom_in),
+                Math2DToolId.zoomOut: ('缩小', Icons.zoom_out),
+                Math2DToolId.plotFormula: ('绘制公式', Icons.play_arrow),
+              },
+              onSelected: (tool) => switch (tool) {
+                Math2DToolId.fitView => _select2DAction(
+                  Math2DWorkspaceAction.fitView,
+                ),
+                Math2DToolId.zoomIn => _select2DAction(
+                  Math2DWorkspaceAction.zoomIn,
+                ),
+                Math2DToolId.zoomOut => _select2DAction(
+                  Math2DWorkspaceAction.zoomOut,
+                ),
+                Math2DToolId.plotFormula => _select2DAction(
+                  Math2DWorkspaceAction.plotFormula,
+                ),
+                _ => _select2DTool(tool),
+              },
+              labelResolver: widget.options.presentation.labels.resolve,
+              controls: _active2DTool != Math2DToolId.regularPolygon
+                  ? null
+                  : Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(widget.options.presentation.labels.resolve('边数')),
                         IconButton(
@@ -4875,8 +4876,6 @@ class MathDrawingPageState extends State<MathDrawingPage>
                         ),
                       ],
                     ),
-                ],
-              ),
             )
           : const SizedBox.shrink(),
     );
