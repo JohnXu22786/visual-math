@@ -159,15 +159,18 @@ void main() {
             label: 'formula plot',
           ).copyWith(formulaRowId: 'formula-1'),
           Object3D.point(const Point3D(1, 2, 3), label: 'P'),
+          const Object3D.sphere(radius: 2, label: 'S'),
         ],
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(controller.scene3D, hasLength(1));
+    expect(controller.scene3D, hasLength(2));
     await tester.tap(find.text('公式').first);
     await tester.pumpAndSettle();
     expect(find.text('P'), findsOneWidget);
+    expect(find.text('S'), findsOneWidget);
+    expect(find.text('球面'), findsOneWidget);
     expect(find.text('formula plot'), findsNothing);
     expect(find.textContaining('(1, 2, 3)'), findsOneWidget);
   });

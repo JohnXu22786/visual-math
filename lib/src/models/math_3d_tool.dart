@@ -303,6 +303,7 @@ class ToolInfo {
       ConstructionTool.parabola,
       ConstructionTool.hyperbola,
       ConstructionTool.locus,
+      ConstructionTool.intersectionCurve,
     ],
     ToolGroup.transforms: [
       ConstructionTool.reflectionInPlane,

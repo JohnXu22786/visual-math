@@ -1,11 +1,9 @@
 # V5 implementation coverage baseline
 
-This document records the repository baseline for the V5 work plan. It is an
-audit, not a claim that every listed workflow has passed end-to-end acceptance.
-The inventory contains 72 2D entries and 74 3D entries (146 total). Eleven
-entries describe a shared or repeated behavior across the two modes, leaving
-135 mode-specific tool definitions. Repeated labels remain listed in both
-mode inventories because their mode-specific behavior must be tested twice.
+This historical inventory describes the starting point. See the
+[current acceptance checklist](v5-acceptance.md) for the implemented
+workspace, test names, and coverage limits. The baseline labels below
+describe the earlier implementation only.
 
 ## Evidence labels
 
@@ -75,13 +73,10 @@ named interaction. Use the evidence column to locate the nearest tests.
 
 ### Inventory count note
 
-The plan's group counts sum to 72 for 2D and 74 for 3D. The 146 inventory
-entries include shared concepts in both modes; collapsing eleven shared/common
-entries yields the stated 135 mode-specific tools. The mode tables intentionally
-retain shared entries for independent acceptance. The 3D circle checklist has
-seven items; the implementation also has a `circle` catalog value that is not
-an additional entry in that checklist. Do not silently remove repeated entries
-from acceptance coverage.
+The 72 requested 2D placements repeat four actions within 2D. The 74
+requested 3D placements repeat seven actions within 3D. That gives 68 + 67
+distinct mode-specific tools. The additional two-point 3D circle brings the
+implemented total to 147 placements and 136 tools.
 
 ## Acceptance recording
 
