@@ -3071,14 +3071,26 @@ class MathCanvasState extends State<MathCanvas> {
       ...widget.constructionRecords.where((record) => record.id != moved.id),
       moved,
     ]);
-    final rigids = widget.constructionRecords
+    final rigidCandidates = widget.constructionRecords
         .where(
           (record) =>
-              record.kind == 'polygon' &&
-              record.payload['rigid'] == true &&
-              record.dependencyIds.contains(start.id),
+              record.kind == 'polygon' && record.payload['rigid'] == true,
         )
         .toList();
+    final movedPointIds = <String>{start.id};
+    final rigids = <MathSceneRecord>[];
+    var foundConnectedPolygon = true;
+    while (foundConnectedPolygon) {
+      foundConnectedPolygon = false;
+      for (final polygon in rigidCandidates) {
+        if (!rigids.contains(polygon) &&
+            polygon.dependencyIds.any(movedPointIds.contains)) {
+          rigids.add(polygon);
+          movedPointIds.addAll(polygon.dependencyIds);
+          foundConnectedPolygon = true;
+        }
+      }
+    }
     final previous = Math2DConstruction.resolvePoint(
       start,
       widget.constructionRecords,

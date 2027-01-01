@@ -504,7 +504,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.dragFrom(
-      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(120, 120),
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(180, 120),
       const Offset(20, 0),
     );
     await tester.pump();
