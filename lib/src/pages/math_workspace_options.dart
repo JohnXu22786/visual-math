@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/math_drawing_state.dart';
 import '../models/math_3d_tool.dart';
 import '../models/math_parameter.dart';
+import '../models/math_document_content.dart';
 
 /// Controls persistence of workspace input preferences.
 ///
@@ -34,6 +35,13 @@ typedef MathWorkspaceAppBarBuilder = PreferredSizeWidget Function(
   PreferredSizeWidget defaultAppBar,
 );
 
+/// Resolves a displayed value for a saved scene object in the active mode.
+/// Return null to use the record's stored parameters or payload value.
+typedef MathSceneValueResolver = String? Function(
+  MathSceneRecord record,
+  String mode,
+);
+
 /// Labels for the workspace chrome that commonly needs host localization.
 /// Unspecified values retain the package's Chinese defaults.
 class MathWorkspaceLabels {
@@ -49,6 +57,18 @@ class MathWorkspaceLabels {
   final String removeFormulaTooltip;
   final String hideFormula;
   final String showFormula;
+  final String hideObject;
+  final String showObject;
+  final String objectColor;
+  final String renameObject;
+  final String deleteObjectAction;
+  final String objectActionsTooltip;
+  final String deleteObjectTitle;
+  final String deleteObjectConfirmation;
+  final String deleteObjectWithDependentsConfirmation;
+  final String undoSceneEdit;
+  final String redoSceneEdit;
+  final String save;
   final String plotFormula;
   final String fit2DCanvas;
   final String zoomIn;
@@ -74,6 +94,19 @@ class MathWorkspaceLabels {
     this.removeFormulaTooltip = '删除公式',
     this.hideFormula = '隐藏公式',
     this.showFormula = '显示公式',
+    this.hideObject = '隐藏对象',
+    this.showObject = '显示对象',
+    this.objectColor = '对象颜色',
+    this.renameObject = '重命名对象',
+    this.deleteObjectAction = '删除对象',
+    this.objectActionsTooltip = '对象操作：{name}',
+    this.deleteObjectTitle = '删除对象？',
+    this.deleteObjectConfirmation = '确定要删除“{name}”吗？',
+    this.deleteObjectWithDependentsConfirmation =
+        '确定要删除“{name}”及 {count} 个关联对象吗？',
+    this.undoSceneEdit = '撤销场景操作',
+    this.redoSceneEdit = '重做场景操作',
+    this.save = '保存',
     this.plotFormula = '绘制',
     this.fit2DCanvas = '缩放至适合',
     this.zoomIn = '放大',
@@ -319,6 +352,10 @@ class MathWorkspaceOptions {
   /// Persistence preferences; defaults retain standalone behavior.
   final MathWorkspacePersistence persistence;
 
+  /// Optional extension point for computed scene values, such as coordinates
+  /// supplied by a geometry tool. The default reads stored record state.
+  final MathSceneValueResolver? sceneValueResolver;
+
   /// Optional host-owned clipboard reader. The package retains editor
   /// selection handling and calls this for keyboard paste commands.
   final Future<String?> Function()? clipboardReader;
@@ -399,6 +436,7 @@ class MathWorkspaceOptions {
   /// Creates workspace options with the turnkey UI enabled by default.
   const MathWorkspaceOptions({
     this.persistence = const MathWorkspacePersistence(),
+    this.sceneValueResolver,
     this.clipboardReader,
     this.clipboardWriter,
     this.show2D = true,

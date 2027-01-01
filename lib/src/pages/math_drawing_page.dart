@@ -26,6 +26,7 @@ import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
 import '../widgets/math_3d_toolbar.dart';
 import '../widgets/math_formula_field.dart';
+import '../widgets/math_algebra_row.dart';
 import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
 import '../widgets/math_ui_tokens.dart';
@@ -294,7 +295,17 @@ class MathDrawingPageState extends State<MathDrawingPage>
         widget.options.formulaEditorBuilder != null ||
         ((widget.options.showParameterControls ||
                 widget.options.parameterControlsBuilder != null) &&
-            _activeParameterNames.isNotEmpty);
+            _activeParameterNames.isNotEmpty) ||
+        widget.initialDocument?.drawing.sceneRecords.isNotEmpty == true ||
+        widget.initialDocument?.drawing.scene3D.any(
+              (object) => object.formulaRowId == null,
+            ) ==
+            true ||
+        widget.controller?.sceneRecords.isNotEmpty == true ||
+        widget.controller?.scene3D.any(
+              (object) => object.formulaRowId == null,
+            ) ==
+            true;
     if (!formulaPanelAvailable) {
       _panelFor2D = null;
       _panelFor3D = null;
@@ -1215,6 +1226,20 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ..addAll(snapshot.parameters);
       _currentView = restoredView;
       _current3DTool = snapshot.activeTool;
+      final restoredMode = restoredView == ViewMode.mode2D ? '2D' : '3D';
+      final hasAlgebraRows =
+          snapshot.sceneRecords.any(
+            (record) => _sceneRecordMode(record) == restoredMode,
+          ) ||
+          (restoredView == ViewMode.mode3D &&
+              snapshot.scene3D.any((object) => object.formulaRowId == null));
+      if (hasAlgebraRows) {
+        if (restoredView == ViewMode.mode2D && _panelFor2D == null) {
+          _panelFor2D = _WorkspacePanel.formula;
+        } else if (restoredView == ViewMode.mode3D && _panelFor3D == null) {
+          _panelFor3D = _WorkspacePanel.formula;
+        }
+      }
       if (restoredView == ViewMode.mode3D &&
           snapshot.activeTool != ConstructionTool.move &&
           (widget.options.show3DTools ||
@@ -4214,7 +4239,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           ((widget.options.showParameterControls ||
                                   widget.options.parameterControlsBuilder !=
                                       null) &&
-                              _activeParameterNames.isNotEmpty),
+                              _activeParameterNames.isNotEmpty) ||
+                          _algebraRecordsForCurrentMode.isNotEmpty ||
+                          _algebraObjectsForCurrentMode.isNotEmpty,
                     _WorkspacePanel.tools =>
                       _currentView == ViewMode.mode3D
                           ? widget.options.show3DTools ||
@@ -4883,6 +4910,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
         (widget.options.showParameterControls ||
             widget.options.parameterControlsBuilder != null) &&
         parameterNames.isNotEmpty;
+    final formulaCount = widget.options.showFormulaEditor
+        ? _formulas.length
+        : 0;
+    final parameterCount = showParameters ? 1 : 0;
+    final algebraRecords = _algebraRecordsForCurrentMode;
+    final algebraObjects = _algebraObjectsForCurrentMode;
+    final algebraCount = algebraRecords.length + algebraObjects.length;
+    final showSceneHistoryActions =
+        widget.controller != null &&
+        (widget.controller!.canUndoScene || widget.controller!.canRedoScene);
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
       shrinkWrap: true,
@@ -4890,37 +4927,402 @@ class MathDrawingPageState extends State<MathDrawingPage>
       controller: _formulaScroll,
       physics: const ClampingScrollPhysics(),
       itemCount:
-          (widget.options.showFormulaEditor ? _formulas.length : 0) +
-          (showParameters ? 1 : 0),
+          formulaCount +
+          parameterCount +
+          algebraCount +
+          (showSceneHistoryActions ? 1 : 0),
       findChildIndexCallback: (key) {
         if (!widget.options.showFormulaEditor) return null;
         final index = _formulas.indexWhere((formula) => formula.rowKey == key);
         return index < 0 ? null : index;
       },
-      itemBuilder: (_, index) =>
-          widget.options.showFormulaEditor && index < _formulas.length
-          ? _buildFormulaRow(cs, index)
-          : _workspaceRegion(
-              widget.options.parameterControlsBuilder,
-              widget.options.showParameterControls
-                  ? MathParameterControls(
-                      key: const ValueKey('math-parameter-controls'),
-                      parameters: {
-                        for (final name in parameterNames)
-                          name: _parameters[name]!,
-                      },
-                      onChanged: _updateParameter,
-                      onDragChanged: _updateParameterFromSlider,
-                      onChangeStart: _startParameterDrag,
-                      onChangeEnd: _endParameterDrag,
-                      labelResolver: widget.options.presentation.labels.resolve,
-                      dialogBuilder: widget.options.presentation.buildDialog,
-                      errorBuilder: widget.options.presentation.errorBuilder,
-                    )
-                  : const SizedBox.shrink(),
-            ),
+      itemBuilder: (_, index) {
+        if (index < formulaCount) return _buildFormulaRow(cs, index);
+        final offset = index - formulaCount;
+        if (parameterCount > 0 && offset == 0) {
+          return _workspaceRegion(
+            widget.options.parameterControlsBuilder,
+            widget.options.showParameterControls
+                ? MathParameterControls(
+                    key: const ValueKey('math-parameter-controls'),
+                    parameters: {
+                      for (final name in parameterNames)
+                        name: _parameters[name]!,
+                    },
+                    onChanged: _updateParameter,
+                    onDragChanged: _updateParameterFromSlider,
+                    onChangeStart: _startParameterDrag,
+                    onChangeEnd: _endParameterDrag,
+                    labelResolver: widget.options.presentation.labels.resolve,
+                    dialogBuilder: widget.options.presentation.buildDialog,
+                    errorBuilder: widget.options.presentation.errorBuilder,
+                  )
+                : const SizedBox.shrink(),
+          );
+        }
+        final algebraIndex = offset - parameterCount;
+        if (showSceneHistoryActions && algebraIndex == 0) {
+          return _buildSceneHistoryActions(cs);
+        }
+        final rowIndex = algebraIndex - (showSceneHistoryActions ? 1 : 0);
+        if (rowIndex < algebraRecords.length) {
+          return _buildSceneAlgebraRow(cs, algebraRecords[rowIndex]);
+        }
+        return _build3DAlgebraRow(
+          cs,
+          algebraObjects[rowIndex - algebraRecords.length],
+        );
+      },
     );
   }
+
+  Widget _buildSceneHistoryActions(ColorScheme cs) => Padding(
+    padding: const EdgeInsets.only(left: 8, right: 8, top: 2),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        IconButton(
+          tooltip: widget.options.presentation.labels.resolve(
+            widget.options.presentation.labels.undoSceneEdit,
+          ),
+          onPressed: widget.controller!.canUndoScene
+              ? () => widget.controller!.undoScene()
+              : null,
+          icon: const Icon(Icons.undo),
+        ),
+        IconButton(
+          tooltip: widget.options.presentation.labels.resolve(
+            widget.options.presentation.labels.redoSceneEdit,
+          ),
+          onPressed: widget.controller!.canRedoScene
+              ? () => widget.controller!.redoScene()
+              : null,
+          icon: const Icon(Icons.redo),
+        ),
+      ],
+    ),
+  );
+
+  List<MathSceneRecord> get _algebraRecordsForCurrentMode {
+    final records =
+        widget.controller?.sceneRecords ??
+        _restoredSnapshot?.sceneRecords ??
+        const <MathSceneRecord>[];
+    final mode = _currentView == ViewMode.mode2D ? '2D' : '3D';
+    return records
+        .where((record) => _sceneRecordMode(record) == mode)
+        .toList(growable: false);
+  }
+
+  String _sceneRecordMode(MathSceneRecord record) {
+    final storedMode = record.payload['mode'];
+    return storedMode == '2D' || storedMode == '3D' ? storedMode : '2D';
+  }
+
+  List<Object3D> get _algebraObjectsForCurrentMode {
+    if (_currentView != ViewMode.mode3D) return const <Object3D>[];
+    final objects = _restorePending
+        ? (_restoredSnapshot?.scene3D ?? const <Object3D>[])
+        : (widget.controller?.scene3D ??
+              _canvas3DKey.currentState?.objects ??
+              _restoredSnapshot?.scene3D ??
+              const <Object3D>[]);
+    return objects
+        .where((object) => object.formulaRowId == null)
+        .toList(growable: false);
+  }
+
+  String _sceneRecordValue(MathSceneRecord record) {
+    final mode = _currentView == ViewMode.mode2D ? '2D' : '3D';
+    final resolved = widget.options.sceneValueResolver?.call(record, mode);
+    if (resolved != null) return resolved;
+    final stored = record.payload['value'];
+    if (stored != null) return '$stored';
+    if (record.parameters.isEmpty)
+      return widget.options.presentation.labels.resolve(record.kind);
+    final names = record.parameters.keys.toList()..sort();
+    return '(${names.map((name) => _formatSceneNumber(record.parameters[name]!)).join(', ')})';
+  }
+
+  String _formatSceneNumber(double value) => value == value.roundToDouble()
+      ? value.toInt().toString()
+      : value.toStringAsPrecision(5);
+
+  Color _recordColor(MathSceneRecord record) {
+    final raw = record.style['color'];
+    return raw is int ? Color(raw) : Theme.of(context).colorScheme.tertiary;
+  }
+
+  Widget _buildSceneAlgebraRow(ColorScheme cs, MathSceneRecord record) {
+    final name = record.label?.trim().isNotEmpty == true
+        ? record.label!
+        : widget.options.presentation.labels.resolve(record.kind);
+    return MathAlgebraRow(
+      key: ValueKey('scene-algebra-${record.id}'),
+      color: _recordColor(record),
+      name: name,
+      value: _sceneRecordValue(record),
+      visible: record.visible,
+      menuTooltip: widget.options.presentation.labels
+          .resolve(widget.options.presentation.labels.objectActionsTooltip)
+          .replaceAll('{name}', name),
+      onAction: (action) => _sceneRecordAction(record, action),
+      labels: widget.options.presentation.labels,
+      colorScheme: cs,
+    );
+  }
+
+  Widget _build3DAlgebraRow(ColorScheme cs, Object3D object) {
+    final name = object.label?.trim().isNotEmpty == true
+        ? object.label!
+        : object.type.name;
+    final point = object.type == Object3DType.point ? object.point : null;
+    final value = point == null
+        ? widget.options.presentation.labels.resolve(object.type.name)
+        : '(${_formatSceneNumber(point.x)}, ${_formatSceneNumber(point.y)}, ${_formatSceneNumber(point.z)})';
+    return MathAlgebraRow(
+      key: ValueKey(
+        'scene-3d-${object.documentId}-${identityHashCode(object)}',
+      ),
+      color: Color(object.color),
+      name: name,
+      value: value,
+      visible: object.visible,
+      menuTooltip: widget.options.presentation.labels
+          .resolve(widget.options.presentation.labels.objectActionsTooltip)
+          .replaceAll('{name}', name),
+      onAction: (action) => _object3DAction(object, action),
+      labels: widget.options.presentation.labels,
+      colorScheme: cs,
+    );
+  }
+
+  Future<void> _sceneRecordAction(
+    MathSceneRecord record,
+    MathAlgebraAction action,
+  ) async {
+    switch (action) {
+      case MathAlgebraAction.visibility:
+        _putSceneRecord(record.copyWith(visible: !record.visible));
+      case MathAlgebraAction.rename:
+        final label = await _askObjectName(record.label ?? record.kind);
+        if (label != null) _putSceneRecord(record.copyWith(label: label));
+      case MathAlgebraAction.style:
+        final color = await _askObjectColor(_recordColor(record));
+        if (color != null)
+          _putSceneRecord(
+            record.copyWith(
+              style: {...record.style, 'color': color.toARGB32()},
+            ),
+          );
+      case MathAlgebraAction.delete:
+        final allRecords =
+            widget.controller?.sceneRecords ??
+            _restoredSnapshot?.sceneRecords ??
+            const <MathSceneRecord>[];
+        final dependents = allRecords.isEmpty
+            ? 0
+            : MathSceneHistory(allRecords).invalidationOrder(record.id).length -
+                  1;
+        final confirmed = await _confirmObjectDelete(
+          record.label ?? record.kind,
+          dependents,
+        );
+        if (!confirmed) return;
+        final controller = widget.controller;
+        if (controller != null) {
+          controller.deleteSceneRecord(record.id);
+        } else {
+          final history = MathSceneHistory(
+            _restoredSnapshot?.sceneRecords ?? const [],
+          );
+          history.delete(record.id);
+          _restoredSnapshot = _makeSnapshot().withSceneRecords(history.records);
+          _syncController();
+          if (mounted) setState(() {});
+        }
+    }
+  }
+
+  void _putSceneRecord(MathSceneRecord record) {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecord(record);
+      return;
+    }
+    final records = [...?_restoredSnapshot?.sceneRecords];
+    final index = records.indexWhere((candidate) => candidate.id == record.id);
+    if (index < 0) return;
+    records[index] = record;
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _object3DAction(
+    Object3D object,
+    MathAlgebraAction action,
+  ) async {
+    final state = _canvas3DKey.currentState;
+    if (state == null) return;
+    switch (action) {
+      case MathAlgebraAction.visibility:
+        _replace3DObject(object, object.copyWith(visible: !object.visible));
+      case MathAlgebraAction.rename:
+        final label = await _askObjectName(object.label ?? object.type.name);
+        if (label != null)
+          _replace3DObject(object, object.copyWith(label: label));
+      case MathAlgebraAction.style:
+        final color = await _askObjectColor(Color(object.color));
+        if (color != null)
+          _replace3DObject(object, object.copyWith(color: color.toARGB32()));
+      case MathAlgebraAction.delete:
+        final confirmed = await _confirmObjectDelete(
+          object.label ?? object.type.name,
+          0,
+        );
+        if (!confirmed) return;
+        state.removeObject(object);
+        _publish3DChange();
+        if (mounted) setState(() {});
+    }
+  }
+
+  void _replace3DObject(Object3D old, Object3D next) {
+    final state = _canvas3DKey.currentState;
+    if (state == null) return;
+    state.replaceObject(old, next);
+    _publish3DChange();
+    if (mounted) setState(() {});
+  }
+
+  Future<String?> _askObjectName(String current) async {
+    var nextName = current;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          widget.options.presentation.labels.resolve(
+            widget.options.presentation.labels.renameObject,
+          ),
+        ),
+        content: TextFormField(
+          initialValue: current,
+          autofocus: true,
+          maxLength: 128,
+          onChanged: (value) => nextName = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(
+              widget.options.presentation.labels.resolve(
+                widget.options.presentation.labels.cancel,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, nextName.trim()),
+            child: Text(
+              widget.options.presentation.labels.resolve(
+                widget.options.presentation.labels.save,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    return result?.isEmpty == true ? null : result;
+  }
+
+  Future<Color?> _askObjectColor(Color current) => showDialog<Color>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(
+        widget.options.presentation.labels.resolve(
+          widget.options.presentation.labels.objectColor,
+        ),
+      ),
+      content: Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          for (final color in formulaPalette)
+            IconButton(
+              tooltip: color.toString(),
+              onPressed: () => Navigator.pop(dialogContext, color),
+              icon: Icon(
+                color == current ? Icons.check_circle : Icons.circle,
+                color: color,
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: Text(
+            widget.options.presentation.labels.resolve(
+              widget.options.presentation.labels.cancel,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Future<bool> _confirmObjectDelete(String name, int dependentCount) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            widget.options.presentation.labels.resolve(
+              widget.options.presentation.labels.deleteObjectTitle,
+            ),
+          ),
+          content: Text(
+            dependentCount == 0
+                ? widget.options.presentation.labels
+                      .resolve(
+                        widget
+                            .options
+                            .presentation
+                            .labels
+                            .deleteObjectConfirmation,
+                      )
+                      .replaceAll('{name}', name)
+                : widget.options.presentation.labels
+                      .resolve(
+                        widget
+                            .options
+                            .presentation
+                            .labels
+                            .deleteObjectWithDependentsConfirmation,
+                      )
+                      .replaceAll('{name}', name)
+                      .replaceAll('{count}', '$dependentCount'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(
+                widget.options.presentation.labels.resolve(
+                  widget.options.presentation.labels.cancel,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(
+                widget.options.presentation.labels.resolve(
+                  widget.options.presentation.labels.deleteObjectAction,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 
   Widget? _buildParameterControls(ColorScheme cs) {
     final parameterNames = _activeParameterNames.toList()..sort();
