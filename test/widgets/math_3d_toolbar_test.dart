@@ -586,7 +586,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('command selection leaves active tool group unchanged', (
+  testWidgets('command selection preserves the browsing category', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -624,22 +624,22 @@ void main() {
         (widget) =>
             widget is Text &&
             widget.textSpan?.toPlainText().contains(
-                  '${ToolGroup.lines.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
+                  '${ToolGroup.edit.label} / ${ToolInfo.all[ConstructionTool.segment]!.name}',
                 ) ==
                 true,
       ),
       findsOneWidget,
     );
     await tester.pumpAndSettle();
-    final linesChip = tester.widget<ChoiceChip>(
+    final editChip = tester.widget<ChoiceChip>(
       find
           .ancestor(
-            of: find.text(ToolGroup.lines.label).first,
+            of: find.text(ToolGroup.edit.label).first,
             matching: find.byType(ChoiceChip),
           )
           .first,
     );
-    expect(linesChip.selected, isTrue);
+    expect(editChip.selected, isTrue);
     expect(tester.takeException(), isNull);
   });
 

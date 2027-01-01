@@ -118,7 +118,6 @@ class _Math3DToolbarState extends State<Math3DToolbar> {
           : null;
       setState(() {
         _commandFeedback = feedback;
-        _group = ToolInfo.all[widget.activeTool]!.group;
       });
       _commandFeedbackTimer = Timer(const Duration(seconds: 2), () {
         if (mounted) _clearCommandFeedback();
