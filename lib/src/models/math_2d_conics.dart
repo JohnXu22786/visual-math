@@ -42,6 +42,7 @@ AdvancedShape? _round(
   double start = 0,
   double sweep = _tau,
   bool sector = false,
+  bool fill = true,
   List<_P> excluded = const [],
 }) {
   if (radius <= _eps || sweep.abs() <= _eps) return null;
@@ -56,6 +57,7 @@ AdvancedShape? _round(
     radius: radius,
     excluded: excluded,
     closed: closed,
+    fill: fill,
     length: radius * (sweep.abs() + (sector ? 2 : 0)),
     area: closed ? 0.5 * radius * radius * sweep.abs() : null,
     equation: _Quad(center, 1, 0, 1, 0, 0, -radius * radius),
@@ -254,7 +256,17 @@ extension _Conics on AdvancedScene {
     if (f / a <= 0) return null;
     final rx = math.sqrt(f / a), ry = math.sqrt((f / b).abs());
     if (f / b > 0) {
+      // Integrate one quadrant of the exact parametric speed, independently
+      // of the coarser display polyline.
+      const count = 512;
+      final step = math.pi / (2 * count);
+      var sum = rx + ry;
+      for (var i = 1; i < count; i++) {
+        final dx = rx * math.sin(i * step), dy = ry * math.cos(i * step);
+        sum += (i.isOdd ? 4 : 2) * math.sqrt(dx * dx + dy * dy);
+      }
       return AdvancedShape(
+        length: 4 * step * sum / 3,
         center: center,
         equation: q,
         area: math.pi * rx * ry,

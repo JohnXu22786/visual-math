@@ -33,9 +33,11 @@ extension _Vector on _P {
 class AdvancedShape {
   AdvancedShape({
     this.paths = const [],
+    this.parts = const [],
     this.lines = const [],
     this.points = const [],
     this.closed = false,
+    this.fill = true,
     this.ray = false,
     this.excluded = const [],
     this.value,
@@ -48,8 +50,19 @@ class AdvancedShape {
     this.accepts,
   });
   final List<List<_P>> paths, lines;
+  final List<AdvancedShape> parts;
+  Iterable<AdvancedShape> get components sync* {
+    if (parts.isEmpty) {
+      yield this;
+    } else {
+      for (final part in parts) {
+        yield* part.components;
+      }
+    }
+  }
+
   final List<_P> points;
-  final bool closed, ray;
+  final bool closed, ray, fill;
   final List<_P> excluded;
   final double? value, area, length, radius;
   final _P? center, anchor;
@@ -59,7 +72,8 @@ class AdvancedShape {
   bool get valid =>
       [value, area, length, radius].every((n) => n == null || n.isFinite) &&
       [...paths, ...lines, points].expand((v) => v).every((p) => p.finite) &&
-      (paths.isNotEmpty ||
+      (parts.isNotEmpty && parts.every((p) => p.valid) ||
+          paths.isNotEmpty ||
           lines.isNotEmpty ||
           points.isNotEmpty ||
           value != null);
@@ -84,6 +98,9 @@ class AdvancedShape {
 
   double distanceTo(_P p) {
     var distance = double.infinity;
+    for (final part in parts) {
+      distance = math.min(distance, part.distanceTo(p));
+    }
     for (final q in points) {
       distance = math.min(distance, (p - q).norm);
     }
@@ -426,6 +443,25 @@ class AdvancedScene {
         value: n,
       );
     }
+    if (source.parts.isNotEmpty ||
+        t == _T.inversion && source.ray && source.paths.length > 1) {
+      final pieces = source.parts.isNotEmpty
+          ? source.parts
+          : [
+              for (final path in source.paths)
+                AdvancedShape(
+                  ray: true,
+                  paths: [path],
+                  excluded: source.excluded,
+                ),
+            ];
+      final mapped = <AdvancedShape>[];
+      for (final piece in pieces) {
+        final image = _transform(t, a, b, n, sweep: piece);
+        if (image != null) mapped.add(image);
+      }
+      return AdvancedShape(parts: mapped);
+    }
     if (t == _T.inversion) {
       if (source.ray ||
           source.paths.length == 1 && source.paths.single.length == 2) {
@@ -545,7 +581,8 @@ class AdvancedScene {
         }
         final c = center + v * (n! * n / k),
             r = source.radius! * (n * n / k).abs();
-        if (source.accepts == null) return _round(c, r, excluded: excluded);
+        if (source.accepts == null)
+          return _round(c, r, fill: k > 0 && source.fill, excluded: excluded);
         final start = (map(arc.first) - c).angle;
         var sweep = ((map(arc.last) - c).angle - start) % _tau;
         if (((map(middle) - c).angle - start) % _tau > sweep) sweep -= _tau;
@@ -578,6 +615,7 @@ class AdvancedScene {
         return AdvancedShape(
           paths: [curve],
           closed: source.closed && !through,
+          fill: false,
           excluded: [...excluded, if (!source.closed) center],
         );
       }
@@ -598,7 +636,43 @@ class AdvancedScene {
           excluded: [...excluded, center],
         );
       }
-      if (source.distanceTo(center) <= _eps) return null;
+      final poleOnArc =
+          source.radius != null &&
+          source.accepts != null &&
+          source.accepts!(center) &&
+          ((center - source.center!).norm - source.radius!).abs() <=
+              _eps * source.radius!;
+      if (poleOnArc || source.distanceTo(center) <= _eps) {
+        // Keep defined pieces when an edge crosses the pole.
+        final pieces = <AdvancedShape>[];
+        for (final path in source.paths) {
+          final sector = source.radius != null && source.closed;
+          for (var i = 1; i < path.length; i++) {
+            if (sector && i != 1 && i != path.length - 1) continue;
+            pieces.add(
+              AdvancedShape(
+                paths: [
+                  [path[i - 1], path[i]],
+                ],
+                excluded: source.excluded,
+              ),
+            );
+          }
+          if (sector)
+            pieces.add(
+              AdvancedShape(
+                paths: [path.sublist(1, path.length - 1)],
+                center: source.center,
+                radius: source.radius,
+                equation: source.equation,
+                accepts: source.accepts,
+                excluded: source.excluded,
+              ),
+            );
+        }
+        if (pieces.isEmpty) return null;
+        return _transform(t, a, b, n, sweep: AdvancedShape(parts: pieces));
+      }
     }
     final scale = t == _T.dilation ? n!.abs() : 1.0;
     _Quad? equation;
@@ -659,7 +733,10 @@ class AdvancedScene {
           ? source.length! * scale
           : null,
       points: points,
+      // A bounded outline can invert to an exterior region. The sampled
+      // boundary already repeats its start, so draw it without interior fill.
       closed: source.closed,
+      fill: source.fill && t != _T.inversion,
       ray: source.ray,
       excluded: excluded,
       lines: [for (final l in source.lines) l.map(map).toList()],
@@ -741,23 +818,38 @@ class AdvancedScene {
       if (r.id == driver.id ||
           !Math2DConstruction.dependsOn(r, driver.id, _byId.values))
         return true;
-      return const {
+      final linear =
+          const {
             'midpoint',
             'equalVector',
             'regularPolygonVertex',
-          }.contains(r.payload['rule']) &&
+          }.contains(r.payload['rule']) ||
+          const {
+            'dilation',
+            'centralSymmetry',
+            'rotation',
+            'fixedAngle',
+            'translation',
+            'vector',
+            'equalVector',
+          }.contains(r.payload['tool']);
+      return linear &&
           r.dependencyIds.every(
             (id) => _byId[id] != null && isAffine(_byId[id]!),
           );
     });
     if (isAffine(image ?? dependent)) {
       final mapped = vertices.map(at).whereType<_P>().toList();
-      if (mapped.length != vertices.length) return null;
-      if (mapped.every((p) => p == mapped.first))
-        return AdvancedShape(points: [mapped.first]);
-      if (path.payload['tool'] == 'line')
-        return _line(mapped.first, mapped.last - mapped.first);
-      return AdvancedShape(ray: path.payload['tool'] == 'ray', paths: [mapped]);
+      if (mapped.length == vertices.length) {
+        if (mapped.every((p) => p == mapped.first))
+          return AdvancedShape(points: [mapped.first]);
+        if (path.payload['tool'] == 'line')
+          return _line(mapped.first, mapped.last - mapped.first);
+        return AdvancedShape(
+          ray: path.payload['tool'] == 'ray',
+          paths: [mapped],
+        );
+      }
     }
     if (path.payload['tool'] == 'line' || path.payload['tool'] == 'ray') {
       final a = vertices.first, d = vertices.last - a;
@@ -775,7 +867,26 @@ class AdvancedScene {
       trace = <_P>[];
     }
 
+    // A pole can fall between samples. On a continuous branch, midpoint
+    // error decreases with refinement. Never bridge an unresolved jump.
+    void connect(_P a, _P b, _P p, _P q, int depth) {
+      final mid = (a + b) * .5;
+      final m = at(mid);
+      if (m == null || !m.finite) {
+        finish();
+      } else if ((m - (p + q) * .5).norm > .45 * (p - q).norm + _eps) {
+        if (depth < 10) {
+          connect(a, mid, p, m, depth + 1);
+          connect(mid, b, m, q, depth + 1);
+          return;
+        }
+        finish();
+      }
+      trace.add(q);
+    }
+
     for (var i = 1; i < vertices.length; i++) {
+      _P? previous;
       for (final q in _sample(
         (s) => vertices[i - 1] + (vertices[i] - vertices[i - 1]) * s,
         math.max(4, 160 ~/ vertices.length),
@@ -783,9 +894,12 @@ class AdvancedScene {
         final point = at(q);
         if (point == null || !point.finite) {
           finish();
+        } else if (previous != null && trace.isNotEmpty) {
+          connect(previous, q, trace.last, point, 0);
         } else {
           trace.add(point);
         }
+        previous = q;
       }
     }
     finish();

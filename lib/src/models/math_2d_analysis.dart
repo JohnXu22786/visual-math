@@ -9,19 +9,35 @@ List<double> _solutions(
   double lo,
   double hi, {
   bool extrema = false,
-  double touchTolerance = 1e-13,
+  double touchTolerance = 0,
 }) {
   if (!lo.isFinite || !hi.isFinite || lo >= hi) return [];
-  const count = 1024;
-  final step = (hi - lo) / count;
-  final xs = [for (var i = 0; i <= count; i++) i == count ? hi : lo + i * step];
+  const grid = 1024;
+  final step = (hi - lo) / grid;
+  // Add nested brackets at either boundary so a first-interval
+  // minimum can be distinguished from a monotone endpoint.
+  final xs = <double>{
+    lo,
+    hi,
+    if (lo < 0 && hi > 0 && !extrema && f(0) == 0) 0,
+    for (var i = 1; i < grid; i++) lo + i * step,
+    for (var i = 1; i <= 26; i++) ...[
+      lo + step / (1 << i),
+      hi - step / (1 << i),
+    ],
+  }.toList()..sort();
+  final count = xs.length - 1;
   final ys = xs.map(f).toList();
   final result = <double>[];
   void add(double x) {
-    if (!extrema &&
-        f(x) == 0 &&
-        (f(x - step * 1e-4) == 0 || f(x + step * 1e-4) == 0))
-      return;
+    if (!extrema && f(x) == 0) {
+      // A high-order contact can round to zero in a small neighborhood.
+      // Test a substantial fraction of the bracket on each side.
+      for (final sign in [-1, 1]) {
+        if (const [.125, .25, .5].every((s) => f(x + sign * s * step) == 0))
+          return;
+      }
+    }
     if (result.any((other) => (x - other).abs() <= step * 1e-6)) return;
     result.add(x);
   }
@@ -42,6 +58,27 @@ List<double> _solutions(
     if (f(root).abs() <= 1e-7 * math.max(a.abs(), b.abs())) add(root);
   }
 
+  // A root under a fractional power may have no representable x with
+  // exactly zero residual. Check convergence down to representable spacing
+  // rather than accepting small nonzero plateaus.
+  bool approachesZero(double x, double residual) {
+    final spacing = x.abs() * 2.220446049250313e-16;
+    if (spacing == 0) return false;
+    var previous = residual.abs();
+    for (final multiplier in [4, 16, 64, 256]) {
+      final h = spacing * multiplier;
+      final l = f(x - h).abs(), r = f(x + h).abs();
+      final next = l.isFinite && r.isFinite
+          ? math.min(l, r)
+          : l.isFinite
+          ? l
+          : r;
+      if (!next.isFinite || next <= previous * 1.15) return false;
+      previous = next;
+    }
+    return true;
+  }
+
   for (var i = 0; i <= count; i++) {
     final y = ys[i];
     if (!extrema && i > 0 && ys[i - 1].isFinite != y.isFinite) {
@@ -57,7 +94,7 @@ List<double> _solutions(
         }
       }
       final boundary = f(finite);
-      if (boundary == 0) add(finite);
+      if (boundary == 0 || approachesZero(finite, boundary)) add(finite);
       if (y.isFinite) {
         bracket(finite, xs[i], boundary, y);
       } else {
@@ -78,7 +115,7 @@ List<double> _solutions(
     if (!minimum && !maximum) continue;
     final sign = minimum ? 1 : -1;
     var l = xs[i - 1], r = xs[i + 1];
-    for (var k = 0; k < 70; k++) {
+    for (var k = 0; k < 100; k++) {
       final u = (2 * l + r) / 3, v = (l + 2 * r) / 3;
       final fu = sign * f(u), fv = sign * f(v);
       if (fu <= fv) r = v;
@@ -90,7 +127,9 @@ List<double> _solutions(
       // Exclude discontinuities and one-sided unbounded peaks.
       var previous = (a - z).abs() + (b - z).abs();
       var shrinking = 0;
-      for (var h = step * .8; h >= step * 1e-8; h *= .8) {
+      final span = math.min(step, math.min(x - lo, hi - x));
+      if (span <= 0) continue;
+      for (var h = span * .8; h >= span * 1e-8; h *= .8) {
         final m = f(x - h), n = f(x + h);
         if (!m.isFinite ||
             !n.isFinite ||
@@ -108,6 +147,8 @@ List<double> _solutions(
       }
     } else if (z.abs() <= touchTolerance * math.max(a.abs(), b.abs())) {
       add(x);
+    } else if (a.sign == b.sign && a.sign == z.sign && approachesZero(x, z)) {
+      add(x);
     } else if (a.sign == b.sign && a.sign != z.sign) {
       // A near tangency can cross twice inside a single sampling interval.
       bracket(xs[i - 1], x, a, z);
@@ -115,6 +156,30 @@ List<double> _solutions(
     }
   }
   return result..sort();
+}
+
+/// Estimate a slowly converging one-sided derivative by extrapolating
+/// geometric changes. Require several successive estimates to agree.
+class _Secants {
+  double _previous = double.nan, _change = double.nan, _estimate = double.nan;
+  int _agreements = 0;
+
+  void sample(double slope) {
+    final change = slope - _previous;
+    final factor = change / _change;
+    _previous = slope;
+    _change = change;
+    final limit = factor > 0 && factor < .999
+        ? slope + change * factor / (1 - factor)
+        : double.nan;
+    _agreements = (limit - _estimate).abs() <= 1e-6 * (1 + limit.abs())
+        ? _agreements + 1
+        : 0;
+    _estimate = limit;
+  }
+
+  double? get limit => _agreements >= 5 ? _estimate : null;
+  bool get defined => _previous.isFinite;
 }
 
 extension AdvancedAnalysis on AdvancedScene {
@@ -136,7 +201,13 @@ extension AdvancedAnalysis on AdvancedScene {
     }
   }
 
-  List<double> _roots(_Fn f, List<_R> inputs, {bool extrema = false}) {
+  List<double> _roots(
+    _Fn f,
+    List<_R> inputs, {
+    bool extrema = false,
+    double? min,
+    double? max,
+  }) {
     final search = inputs.firstWhere((r) => r.kind == 'function').parameters;
     var lo = search['left'] ?? left, hi = search['right'] ?? right;
     for (final input in inputs) {
@@ -144,6 +215,8 @@ extension AdvancedAnalysis on AdvancedScene {
       lo = math.max(lo, entry?.domainMin ?? lo);
       hi = math.min(hi, entry?.domainMax ?? hi);
     }
+    if (min != null) lo = math.max(lo, min);
+    if (max != null) hi = math.min(hi, max);
     if (lo == hi && !extrema && f(lo) == 0) return [lo];
     if (lo < hi) {
       final inward = (hi - lo) * 1e-12;
@@ -160,7 +233,7 @@ extension AdvancedAnalysis on AdvancedScene {
       return AdvancedShape(
         points: [
           for (final x in _roots(f, inputs, extrema: t == _T.extremum))
-            _P(x, f(x)),
+            _P(x, t == _T.zero ? 0 : f(x)),
         ],
       );
     }
@@ -175,12 +248,18 @@ extension AdvancedAnalysis on AdvancedScene {
       var h = 1e-4 * math.max(1.0, x.abs());
       double? previous;
       var diverging = 0;
+      final before = _Secants(), after = _Secants();
+      double? previousGap;
+      var persistentGap = false;
       // Curvature creates unequal secants even at a smooth point.
       // Refine both sides, rejecting persistent jumps and cusps.
-      for (var i = 0; i < 12; i++, h *= .25) {
+      for (var i = 0; i < 24; i++, h *= .25) {
+        if (x - h == x || x + h == x) break;
         final l = (y - evaluate(last, x - h)) / h,
             r = (evaluate(last, x + h) - y) / h;
         if (!l.isFinite && !r.isFinite) continue;
+        before.sample(l);
+        after.sample(r);
         final both = l.isFinite && r.isFinite;
         final slope = both
             ? (l + r) / 2
@@ -189,17 +268,35 @@ extension AdvancedAnalysis on AdvancedScene {
             : r;
         final prior = previous;
         previous = slope;
+        // A shifted cusp can round both increments to zero. Distinguish
+        // persistent disagreement from steadily shrinking curvature.
+        if (both) {
+          final gap = (l - r).abs();
+          if (gap > 1e-5 * (1 + l.abs() + r.abs())) {
+            if (previousGap != null && gap >= .8 * previousGap) {
+              persistentGap = true;
+            }
+            previousGap = gap;
+            continue;
+          }
+          if (persistentGap && l == 0 && r == 0) return null;
+        }
         if (prior == null) continue;
-        if (both && (l - r).abs() > 1e-5 * (1 + l.abs() + r.abs())) continue;
         // A vertical tangent has diverging slopes with a stable sign,
         // while the function increments approach zero (ratio below four).
         final ratio = slope / prior;
-        diverging = ratio > 1.15 && ratio < 3.95 ? diverging + 1 : 0;
-        if (diverging >= 6) return _line(_P(x, y), const _P(0, 1));
+        diverging = ratio > 1.001 && ratio < 3.95 ? diverging + 1 : 0;
         if (diverging > 0) continue;
         if ((prior - slope).abs() <= 1e-5 * (1 + slope.abs()))
           return _line(_P(x, y), _P(1, slope));
       }
+      final l = before.defined ? before.limit : after.limit;
+      final r = after.defined ? after.limit : before.limit;
+      if (l != null &&
+          r != null &&
+          (l - r).abs() <= 1e-5 * (1 + l.abs() + r.abs()))
+        return _line(_P(x, y), _P(1, (l + r) / 2));
+      if (diverging >= 6) return _line(_P(x, y), const _P(0, 1));
       return null;
     }
     final shape = resolve(last), q = shape?.equation;
@@ -233,9 +330,14 @@ extension AdvancedAnalysis on AdvancedScene {
     );
   }
 
-  AdvancedShape? _intersect(_R a, _R b) {
+  AdvancedShape? _intersect(
+    _R a,
+    _R b, {
+    AdvancedShape? first,
+    AdvancedShape? second,
+  }) {
     final points = <_P>[];
-    final sa = resolve(a), sb = resolve(b);
+    final sa = first ?? resolve(a), sb = second ?? resolve(b);
     void add(_P p) {
       for (final excluded in [...?sa?.excluded, ...?sb?.excluded]) {
         if ((p - excluded).norm <= _eps) return;
@@ -244,21 +346,39 @@ extension AdvancedAnalysis on AdvancedScene {
     }
 
     if (a.kind == 'function' && b.kind == 'function') {
-      for (final x in _roots((x) => evaluate(a, x) - evaluate(b, x), [a, b])) {
+      double difference(double x) {
+        final y = evaluate(a, x), z = evaluate(b, x);
+        if (!y.isFinite || !z.isFinite) return double.nan;
+        final error = y - z;
+        return error.abs() <= 2e-15 * (y.abs() + z.abs()) ? 0 : error;
+      }
+
+      for (final x in _roots(difference, [a, b])) {
         add(_P(x, evaluate(a, x)));
       }
       return AdvancedShape(points: points);
     }
-    if (b.kind == 'function') return _intersect(b, a);
+    if (b.kind == 'function') return _intersect(b, a, first: sb, second: sa);
+    if (sa != null && sa.parts.isNotEmpty ||
+        sb != null && sb.parts.isNotEmpty) {
+      Iterable<AdvancedShape?> components(AdvancedShape? shape) =>
+          shape == null ? const [null] : shape.components;
+      for (final leftPart in components(sa)) {
+        for (final rightPart in components(sb)) {
+          final hit = _intersect(a, b, first: leftPart, second: rightPart);
+          if (hit != null) {
+            for (final p in hit.points) {
+              add(p);
+            }
+          }
+        }
+      }
+      return AdvancedShape(points: points);
+    }
     if (sb == null) return null;
     final qa = sa?.equation, qb = sb.equation;
     if (a.kind == 'function') {
       _P at(double x) => _P(x, evaluate(a, x));
-      if (qb != null) {
-        for (final x in _roots((x) => qb.at(at(x)), [a])) {
-          if (sb.accepts?.call(at(x)) ?? true) add(at(x));
-        }
-      }
       for (final line in _edges(b, sb)) {
         final d = line.last - line.first;
         if (d.x.abs() < _eps) {
@@ -266,13 +386,110 @@ extension AdvancedAnalysis on AdvancedScene {
           if (_within(b, sb, line, p)) add(p);
           continue;
         }
-        for (final x in _roots((x) => d.cross(at(x) - line.first), [a])) {
+        final bounded = !sb.lines.contains(line);
+        final min = bounded && (!sb.ray || d.x > 0)
+            ? math.min(line.first.x, line.last.x)
+            : null;
+        final max = bounded && (!sb.ray || d.x < 0)
+            ? math.max(line.first.x, line.last.x)
+            : null;
+        double residual(double x) {
+          final p = at(x);
+          if (!p.finite) return double.nan;
+          final error = d.cross(p - line.first);
+          final scale =
+              d.x.abs() * (p.y.abs() + line.first.y.abs()) +
+              d.y.abs() * (p.x.abs() + line.first.x.abs());
+          return error.abs() <= 2e-15 * scale ? 0 : error;
+        }
+
+        for (final x in _roots(residual, [a], min: min, max: max)) {
           if (_within(b, sb, line, at(x))) add(at(x));
         }
       }
+      if (qb != null) {
+        double residual(double x) {
+          final p = at(x);
+          if (!p.finite) return double.nan;
+          final v = p - qb.origin;
+          final scale =
+              qb.f.abs() +
+              (qb.a * v.x * v.x).abs() +
+              (qb.c * v.y * v.y).abs() +
+              2 *
+                  ((qb.b * v.x * v.y).abs() +
+                      (qb.d * v.x).abs() +
+                      (qb.e * v.y).abs());
+          final error = qb.at(p);
+          return error.abs() <= 2e-15 * scale ? 0 : error;
+        }
+
+        for (final x in _roots(residual, [a])) {
+          if (sb.accepts?.call(at(x)) ?? true) add(at(x));
+        }
+        // A function can follow the complementary arc of the same circle.
+        // Its endpoints are isolated contacts on the selected arc.
+        if (sb.accepts != null && sb.radius != null) {
+          final arc = sb.paths.first;
+          final inset = sb.closed ? 1 : 0;
+          for (final p in [arc[inset], arc[arc.length - 1 - inset]]) {
+            if (p.x >= (a.parameters['left'] ?? left) &&
+                p.x <= (a.parameters['right'] ?? right) &&
+                (evaluate(a, p.x) - p.y).abs() <= _eps * sb.radius!)
+              add(p);
+          }
+          points.removeWhere((p) {
+            final delta = p - sb.center!;
+            if ((delta.norm - sb.radius!).abs() > _eps) return false;
+            return const [-1, 1].any(
+              (sign) => const [.001, .002, .004].every((h) {
+                final q =
+                    sb.center! +
+                    _direction(delta.angle + sign * h) * sb.radius!;
+                final y = evaluate(a, q.x);
+                return sb.accepts!(q) && (y - q.y).abs() <= _eps * sb.radius!;
+              }),
+            );
+          });
+        }
+      }
+      // An adjacent edge can contribute an endpoint that belongs to
+      // a shared interval. Keep only isolated function contacts.
+      points.removeWhere(
+        (p) => _edges(b, sb).any((edge) {
+          final d = edge.last - edge.first;
+          if (d.x == 0 ||
+              !_within(b, sb, edge, p) ||
+              d.cross(p - edge.first).abs() > _eps * d.norm)
+            return false;
+          for (final sign in [-1, 1]) {
+            final span = math.min(
+              .125,
+              ((a.parameters['right'] ?? right) -
+                          (a.parameters['left'] ?? left))
+                      .abs() /
+                  (2048 * d.x.abs()),
+            );
+            final q = p + d * (sign * span);
+            if (!_within(b, sb, edge, q)) continue;
+            bool onCurve(_P sample) {
+              final y = evaluate(a, sample.x);
+              return y.isFinite &&
+                  (y - sample.y).abs() <= 2e-15 * (y.abs() + sample.y.abs());
+            }
+
+            if (onCurve(q) &&
+                onCurve((p + q) * .5) &&
+                onCurve(p * .75 + q * .25))
+              return true;
+          }
+          return false;
+        }),
+      );
       return AdvancedShape(points: points);
     }
     if (sa == null) return null;
+    final overlaps = <bool Function(_P)>[];
     if (sa.radius != null && sb.radius != null && qa != null && qb != null) {
       final d = sb.center! - sa.center!;
       final distance = d.norm, ra = sa.radius!, rb = sb.radius!;
@@ -289,16 +506,33 @@ extension AdvancedAnalysis on AdvancedScene {
           }
         }
         angles.sort();
-        bool shared(_P p) => sa.accepts!(p) && sb.accepts!(p);
-        for (var i = 0; i < angles.length; i++) {
-          final next = i + 1 < angles.length
-              ? angles[i + 1]
-              : angles.first + _tau;
-          if (next - angles[i] > _eps &&
-              shared(sa.center! + _direction((angles[i] + next) / 2) * ra))
-            return null;
-          final end = sa.center! + _direction(angles[i]) * ra;
-          if (shared(end)) add(end);
+        final ends = <double>[];
+        for (final theta in angles) {
+          if (ends.isEmpty || theta - ends.last > _eps) ends.add(theta);
+        }
+        if (ends.length > 1 && ends.first + _tau - ends.last <= _eps)
+          ends.removeLast();
+        bool shared(double angle) {
+          final p = sa.center! + _direction(angle) * ra;
+          return sa.accepts!(p) && sb.accepts!(p);
+        }
+
+        for (var i = 0; i < ends.length; i++) {
+          final prev = i == 0 ? ends.last - _tau : ends[i - 1];
+          final next = i + 1 == ends.length ? ends.first + _tau : ends[i + 1];
+          final theta = ends[i];
+          if (shared((theta + next) / 2)) {
+            overlaps.add((p) {
+              final d = p - sa.center!;
+              final angle = (d.angle - theta) % _tau;
+              return (d.norm - ra).abs() <= tolerance &&
+                  (angle <= next - theta + _eps || _tau - angle <= _eps);
+            });
+          }
+          if (shared(theta) &&
+              !shared((prev + theta) / 2) &&
+              !shared((theta + next) / 2))
+            add(sa.center! + _direction(theta) * ra);
         }
       }
       if (distance > tolerance &&
@@ -317,7 +551,10 @@ extension AdvancedAnalysis on AdvancedScene {
     } else if (qa != null && qb != null) {
       // Intersect a pencil of lines through one known point of A with A
       // again. The second point is a rational parameterization of A.
-      final p = sa.paths.first[sa.closed && sa.accepts != null ? 1 : 0];
+      // The midpoint of each unbounded branch is its vertex, independent
+      // of viewport clipping. Keep solution indices stable across zoom.
+      final path = sa.paths.first;
+      final p = path[sa.closed && sa.accepts != null ? 1 : path.length ~/ 2];
       _P at(double angle) {
         final d = _direction(angle);
         return p - d * (2 * d.dot(qa.gradient(p)) / d.dot(qa.apply(d)));
@@ -355,7 +592,7 @@ extension AdvancedAnalysis on AdvancedScene {
 
     cut(a, sa, sb);
     cut(b, sb, sa);
-    final overlaps = <bool Function(_P)>[];
+
     for (final l in _edges(a, sa)) {
       for (final m in _edges(b, sb)) {
         final u = l.last - l.first, v = m.last - m.first;

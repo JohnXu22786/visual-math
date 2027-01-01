@@ -47,6 +47,23 @@ void main() {
       y = Offset(160, 152),
       s = Offset(160, 248),
       edge = Offset(240, 200);
+  testWidgets('an exact rotated point wins over a nearby source', (
+    tester,
+  ) async {
+    final a = C.point('a', const Math2DPoint(3, 0));
+    final center = C.point('center', const Math2DPoint(0, 0));
+    final rotated = AdvancedScene.record('rotated', T.rotation, [
+      a,
+      center,
+    ], 10);
+    await open(tester, T.circleCenterPoint, [a, center, rotated]);
+    await tester.tapAt(o + Offset.fromDirection(-math.pi / 18, 48));
+    await tester.pumpAndSettle();
+    await tester.tapAt(y);
+    await tester.pumpAndSettle();
+    expect(batches.single.last.dependencyIds.first, rotated.id);
+  });
+
   testWidgets('dragging a radius recomputes area through undo and restore', (
     tester,
   ) async {
@@ -152,6 +169,15 @@ void main() {
       await play(T.circleCenterRadius, [o], number: '3');
       await play(T.fixedAngle, [x, o], number: '90');
       await play(T.ellipse, [w, x, y]);
+      final ellipse = AdvancedScene.record('ellipse', T.ellipse, [
+        a,
+        b,
+        p,
+      ], null);
+      await open(tester, T.distance, [a, b, p, ellipse]);
+      await tester.tapAt(s);
+      await tester.pumpAndSettle();
+      expect(batches.single.single.dependencyIds, ['ellipse']);
       await play(T.hyperbola, [w, x], number: '2');
       await play(T.conic, [w, y, x, s, const Offset(189, 162)]);
       await play(T.parabola, [y, edge], records: [a, b, line]);
@@ -210,10 +236,31 @@ void main() {
           C.path(id: 'v', tool: T.vector, points: [a, b]),
         ],
       );
+      final measuredSlope = AdvancedScene.record('slope', T.slope, [
+        line,
+      ], null);
+      await play(
+        T.rotation,
+        [o, y],
+        records: [a, b, p, line, measuredSlope],
+        number: '90',
+      );
       await play(T.centralSymmetry, [y, o], records: [p]);
       for (final t in [T.inversion, T.rotation, T.dilation]) {
         await play(t, [y, o], records: [p], number: '2');
       }
+      await open(tester, T.intersectionPoint, [
+        a,
+        b,
+        center,
+        line,
+        circle,
+      ], '0.5');
+      await tester.tapAt(const Offset(160, 192));
+      await tester.pumpAndSettle();
+      await tester.tapAt(y);
+      await tester.pumpAndSettle();
+      expect(batches.single.single.dependencyIds, ['circle']);
       await play(T.zero, [const Offset(160, 175)], fn: '100*x');
       for (final t in [T.zero, T.extremum]) {
         await play(t, [o], fn: 'x^2');

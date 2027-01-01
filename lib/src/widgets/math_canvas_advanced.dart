@@ -152,21 +152,18 @@ extension _AdvancedGestures on MathCanvasState {
         _Tool.polarDiameter => first ? straight : s.isConic,
         _Tool.translation when !first =>
           r.payload['tool'] == 'vector' || r.payload['tool'] == 'equalVector',
-        _Tool.intersectionPoint => s.paths.isNotEmpty || s.lines.isNotEmpty,
+        _ when transform && first =>
+          s.parts.isNotEmpty ||
+              s.paths.isNotEmpty ||
+              s.lines.isNotEmpty ||
+              s.points.isNotEmpty,
+        _Tool.intersectionPoint =>
+          s.parts.isNotEmpty || s.paths.isNotEmpty || s.lines.isNotEmpty,
         _Tool.bestFitLine => true,
-        _ => transform && first || straight,
+        _ => straight,
       };
       if (!ok) continue;
-      var distance = s.distanceTo(p);
-      if (r.payload['tool'] == 'ray' || r.payload['tool'] == 'line') {
-        if (Math2DConstruction.nearestPath(
-              pixel,
-              widget.constructionRecords,
-              viewport,
-            )?.id ==
-            r.id)
-          distance = 0;
-      }
+      final distance = s.distanceTo(p);
       if (s.lines.length > 1 ||
           s.lines.isNotEmpty && r.payload['tool'] == 'tangent') {
         for (var i = 0; i < s.lines.length; i++) {
@@ -208,9 +205,17 @@ extension _AdvancedGestures on MathCanvasState {
         !pointStep ||
         first && (t == _Tool.distance || t == _Tool.polarDiameter);
     _Record? input = allowPoint ? hit : null;
-    if (input == null && allowPoint) {
+    if (allowPoint) {
       final position = viewport.toMath(pixel);
       var best = 12 * viewport.unitsPerPixel;
+      if (hit != null) {
+        final p = Math2DConstruction.resolvePoint(hit, [
+          ...widget.constructionRecords,
+          ..._constructionPoints,
+        ]);
+        final dx = p.x - position.x, dy = p.y - position.y;
+        best = dart_math.sqrt(dx * dx + dy * dy);
+      }
       for (final candidate in widget.constructionRecords.where(
         (r) => r.kind == 'advanced' && r.visible,
       )) {
@@ -365,83 +370,98 @@ extension _AdvancedDrawing on GraphPainter {
       return Offset(q.x, q.y);
     }
 
+    final rows = <Offset, int>{};
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     for (final r in records.where((r) => r.kind == 'advanced' && r.visible)) {
-      final s = scene.resolve(r);
-      if (s == null) continue;
-      final color = r.style['color'] is int
-          ? Color(r.style['color'] as int)
-          : const Color(0xff26849b);
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = r.id == selectedConstructionId ? 4 : 2
-        ..style = PaintingStyle.stroke;
-      for (final line in [...s.lines, if (s.ray) ...s.paths]) {
-        final ends = Math2DConstruction.clipLineToRect(
-          mapping.toCanvas(line.first),
-          mapping.toCanvas(line.last),
-          size.width,
-          size.height,
-          ray: s.ray,
-        );
-        if (ends != null)
-          canvas.drawLine(
-            Offset(ends.first.x, ends.first.y),
-            Offset(ends.last.x, ends.last.y),
-            paint,
+      final shape = scene.resolve(r);
+      if (shape == null) continue;
+      for (final s in shape.components) {
+        final color = r.style['color'] is int
+            ? Color(r.style['color'] as int)
+            : const Color(0xff26849b);
+        final paint = Paint()
+          ..color = color
+          ..strokeWidth = r.id == selectedConstructionId ? 4 : 2
+          ..style = PaintingStyle.stroke;
+        for (final line in [...s.lines, if (s.ray) ...s.paths]) {
+          final ends = Math2DConstruction.clipLineToRect(
+            mapping.toCanvas(line.first),
+            mapping.toCanvas(line.last),
+            size.width,
+            size.height,
+            ray: s.ray,
           );
-      }
-      if (!s.ray)
-        for (final path in s.paths) {
-          final points = path.map(screen).toList();
-          if (points.any((p) => !p.isFinite)) continue;
-          final curve = Path()..addPolygon(points, s.closed);
-          if (s.closed)
-            canvas.drawPath(
-              curve,
-              Paint()..color = color.withValues(alpha: .12),
+          if (ends != null)
+            canvas.drawLine(
+              Offset(ends.first.x, ends.first.y),
+              Offset(ends.last.x, ends.last.y),
+              paint,
             );
-          canvas.drawPath(curve, paint);
         }
-      for (final p in s.points) {
-        canvas.drawCircle(screen(p), 5, Paint()..color = color);
-      }
-      if (r.payload['showLabel'] == false) continue;
-      final anchor =
-          s.anchor ??
-          s.points.firstOrNull ??
-          s.paths.firstOrNull?.firstOrNull ??
-          s.lines.firstOrNull?.firstOrNull;
-      if (anchor == null) continue;
-      final label = s.value != null
-          ? '${s.summary}${r.payload['tool'] == 'angle' || r.payload['tool'] == 'fixedAngle' ? '°' : ''}'
-          : r.label;
-      if (label == null) continue;
-      final text = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(
-            fontSize: 12,
-            color: axisColor,
-            backgroundColor: backgroundColor.withValues(alpha: .8),
+        if (!s.ray)
+          for (final path in s.paths) {
+            final points = path.map(screen).toList();
+            if (points.any((p) => !p.isFinite)) continue;
+            final curve = Path()..addPolygon(points, s.closed);
+            if (s.closed && s.fill)
+              canvas.drawPath(
+                curve,
+                Paint()..color = color.withValues(alpha: .12),
+              );
+            canvas.drawPath(curve, paint);
+          }
+        for (final p in s.points) {
+          canvas.drawCircle(screen(p), 5, Paint()..color = color);
+        }
+        if (r.payload['showLabel'] == false) continue;
+        final anchor =
+            s.anchor ??
+            s.points.firstOrNull ??
+            s.paths.firstOrNull?.firstOrNull ??
+            s.lines.firstOrNull?.firstOrNull;
+        if (anchor == null) continue;
+        final prefix = switch (r.payload['tool']) {
+          'area' => 'A = ',
+          'distance' => 'L = ',
+          'slope' => 'm = ',
+          _ => '',
+        };
+        final label = s.value != null
+            ? '$prefix${s.summary}${r.payload['tool'] == 'angle' || r.payload['tool'] == 'fixedAngle' ? '°' : ''}'
+            : r.label;
+        if (label == null) continue;
+        final text = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(
+              fontSize: 12,
+              color: axisColor,
+              backgroundColor: backgroundColor.withValues(alpha: .8),
+            ),
           ),
-        ),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: size.width);
-      final at = screen(anchor);
-      if ((Offset.zero & size).contains(at)) {
-        text.paint(
-          canvas,
-          Offset(
-            (at.dx + 7).clamp(0, dart_math.max(0, size.width - text.width)),
-            (at.dy + 7).clamp(0, dart_math.max(0, size.height - text.height)),
-          ),
-        );
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: size.width);
+        final at = screen(anchor);
+        if ((Offset.zero & size).contains(at)) {
+          final row = rows[at] ?? 0;
+          rows[at] = row + 1;
+          final shift = row * (text.height + 2);
+          final y = at.dy + 7 + shift + text.height <= size.height
+              ? at.dy + 7 + shift
+              : at.dy - 7 - text.height - shift;
+          text.paint(
+            canvas,
+            Offset(
+              (at.dx + 7).clamp(0, dart_math.max(0, size.width - text.width)),
+              y.clamp(0, dart_math.max(0, size.height - text.height)),
+            ),
+          );
+        }
+        text.dispose();
       }
-      text.dispose();
     }
     canvas.restore();
   }

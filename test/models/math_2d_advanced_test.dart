@@ -79,6 +79,28 @@ void main() {
         d = point('d', 2, 4),
         e = point('e', -2, 4);
     final parabola = make(T.conic, [o, a, b, d, e]);
+    final sideways = make(T.conic, [
+      o,
+      a,
+      point('m', 1, -1),
+      point('n', 4, 2),
+      point('u', 4, -2),
+    ]);
+    final cuts = make(T.intersectionPoint, [
+      sideways,
+      make(T.circleCenterRadius, [o], math.sqrt(2)),
+    ]);
+    final tied = make(T.circleCenterRadius, [
+      AdvancedScene.solution(cuts, 0),
+    ], 1);
+    P centerAt(double h) => AdvancedScene(
+      records,
+      left: -h,
+      right: h,
+      bottom: -h,
+      top: h,
+    ).resolve(tied)!.center!;
+    expect(centerAt(25).y, closeTo(centerAt(36).y, 1e-7));
     final pole = shape(make(T.inversion, [parabola, o], 1))!;
     expect(pole.distanceTo(const P(.5, .5)), lessThan(1e-5));
     expect(pole.distanceTo(const P(-.5, .5)), lessThan(1e-5));
@@ -144,6 +166,23 @@ void main() {
           ]),
         ),
         isNull,
+      );
+      final sectorA = make(T.circularSector, [o, x, y]);
+      final sectorB = make(T.circularSector, [
+        o,
+        point('diag', math.sqrt(2), math.sqrt(2)),
+        point('nw', -1, 1),
+      ]);
+      final only = shape(make(T.intersectionPoint, [sectorA, sectorB]))!
+          .points
+          .single;
+      expect(only.x, closeTo(0, 1e-7));
+      expect(only.y, closeTo(0, 1e-7));
+      final longArc = make(T.arc, [o, x, point('down', 0, -2)]);
+      final other = make(T.arc, [o, y, x]);
+      expect(
+        shape(make(T.intersectionPoint, [longArc, other]))!.points.single.x,
+        closeTo(2, 1e-7),
       );
       final top = make(T.semicircle, [w, x]),
           bottom = make(T.semicircle, [x, w]);
@@ -213,9 +252,14 @@ void main() {
     },
   );
   test('measurements follow restored dependencies, handle zero slope and vertical fit', () {
+    final ellipse = make(T.ellipse, [x, w, y]);
+    final perimeter = make(T.distance, [ellipse]);
+    final original = shape(perimeter)!.value!;
+    expect(original, closeTo(15.2807911561, 1e-6));
     final area = make(T.area, [circle]);
     expect(shape(area)!.value, closeTo(4 * math.pi, 1e-7));
     records[records.indexOf(x)] = x.copyWith(parameters: {'x': 3, 'y': 0});
+    expect(shape(perimeter)!.value!, greaterThan(original));
     expect(shape(R.fromJson(area.toJson()))!.value, closeTo(9 * math.pi, 1e-7));
     expect(shape(make(T.distance, [o, x]))!.value, 3);
     expect(shape(make(T.angle, [x, o, y]))!.value, 90);
@@ -247,6 +291,10 @@ void main() {
       expect(p.y, closeTo(y, 1e-7));
     }
 
+    final diamond = path(T.polygon, [x, y, w, point("down", 0, -2)]);
+    final exterior = shape(make(T.inversion, [diamond, o], 1))!;
+    expect(exterior.fill, isFalse);
+    expect(exterior.paths.single.first, exterior.paths.single.last);
     check(T.rotation, [x, o], 90, 0, 2);
     check(T.fixedAngle, [x, o], 90, 0, 2);
     check(T.dilation, [x, o], -2, -4, 0);
@@ -269,6 +317,25 @@ void main() {
     expect(
       shape(make(T.inversion, [smallCircle, o], 1))!.radius,
       closeTo(1e6, 1e-6),
+    );
+    final broken = path(T.polyline, [w, x, point('lastCorner', 2, 2)]);
+    final pieces = shape(make(T.inversion, [broken, o], 1))!;
+    expect(pieces.distanceTo(const P(-9, 0)), closeTo(0, 1e-7));
+    expect(pieces.distanceTo(const P(.4, .2)), lessThan(1e-5));
+    final throughPole = make(T.inversion, [
+      path(T.segment, [w, x]),
+      o,
+    ], 1);
+    final restored = make(T.inversion, [throughPole, o], 1);
+    expect(shape(restored)!.distanceTo(const P(1.5, 0)), closeTo(0, 1e-7));
+    expect(
+      shape(
+        make(T.intersectionPoint, [
+          restored,
+          path(T.line, [o, y]),
+        ]),
+      ),
+      isNull,
     );
     final halfOpen = make(T.inversion, [
       path(T.ray, [point('one', 1, 0), x]),
@@ -294,6 +361,12 @@ void main() {
     expect(rays.paths, hasLength(2));
     expect(rays.distanceTo(const P(0, 1)), closeTo(1, 1e-7));
     expect(rays.distanceTo(const P(-7, 1)), closeTo(0, 1e-7));
+    final q5 = make(T.circularSector, [o, point('u', 5, 0), point('v', 0, 5)]);
+    expect(
+      shape(make(T.inversion, [q5, point('pole', 3, 4)], 1))!.components
+          .any((s) => s.ray),
+      isTrue,
+    );
     final quarter = make(T.circularSector, [o, x, y]);
     final inverted = shape(
       make(T.inversion, [quarter, point('external', 4, 4)], 2),
@@ -306,6 +379,9 @@ void main() {
     'affine images retain conic tangents and inverted lines exclude infinity',
     () {
       final ellipse = make(T.ellipse, [w, x, y]);
+      for (final shapeRecord in [circle, ellipse]) {
+        expect(shape(make(T.inversion, [shapeRecord, o], 1))!.fill, isFalse);
+      }
       final rotated = make(T.rotation, [ellipse, o], 90);
       final tangent = shape(make(T.tangent, [w, rotated]))!.lines.single;
       expect(tangent.first.x, closeTo(-2, 1e-7));
@@ -336,6 +412,23 @@ void main() {
   );
 
   test('locus follows a path-constrained driver through a dependent point', () {
+    final crossing = path(T.segment, [
+      point("before", -.5, 0),
+      point("after", .7, 0),
+    ]);
+    final pivot = Math2DConstruction.constrainToPath(
+      "pivot",
+      const P(.2, 0),
+      crossing,
+      records,
+    );
+    records.add(pivot);
+    final varying = make(T.inversion, [o, pivot], 1);
+    final split = shape(
+      make(T.locus, [AdvancedScene.solution(varying, 0), pivot]),
+    )!;
+    expect(split.paths, hasLength(2));
+    expect(split.distanceTo(const P(0, 0)), greaterThan(.7));
     final wide = path(T.segment, [w, point('wide', 4, 0)]);
     final mobile = Math2DConstruction.constrainToPath(
       'mobile',
@@ -359,6 +452,11 @@ void main() {
     );
     final mid = Math2DConstruction.midpoint('mid', driver, y);
     records.addAll([driver, mid]);
+    final movingVertex = make(T.fixedAngle, [o, driver], 90);
+    final sweepAngle = shape(
+      make(T.locus, [AdvancedScene.solution(movingVertex, 0), driver]),
+    )!;
+    expect(sweepAngle.distanceTo(const P(1, -1)), closeTo(0, 1e-7));
     final infinite = Math2DConstruction.constrainToPath(
       'onLine',
       const P(1, 0),
@@ -366,6 +464,11 @@ void main() {
       records,
     );
     records.add(infinite);
+    final mobileCenter = make(T.dilation, [y, infinite], .99);
+    final sweep = shape(
+      make(T.locus, [AdvancedScene.solution(mobileCenter, 0), infinite]),
+    )!;
+    expect(sweep.distanceTo(const P(9, 1.98)), closeTo(0, 1e-7));
     final movingCircle = make(T.circleCenterRadius, [driver], 1);
     final temporary = make(T.intersectionPoint, [
       movingCircle,
@@ -428,19 +531,107 @@ void main() {
     expect(shape(make(T.locus, [x, driver])), isNull);
   });
   test('function analysis follows live identities, respects open bounds and ignores poles', () {
-    AdvancedScene scene(String expression, {double? min}) => AdvancedScene(
+    AdvancedScene scene(String expression, {double? min, double bound = 10}) =>
+        AdvancedScene(
+          left: -bound,
+          right: bound,
+          records,
+          formulas: [
+            FormulaEntry(
+              id: 'f',
+              rawExpression: expression,
+              parsed: MathExpression.fromInput(expression),
+              domainMin: min,
+              includeDomainMin: false,
+            ),
+          ],
+        );
+    final f = scene('x^2-1').functions.single;
+    final edge = path(T.segment, [point('neg', -1, -1), o]);
+    final lower = make(T.semicircle, [x, w]);
+    expect(
+      scene("sqrt(4-x^2)")
+          .resolve(make(T.intersectionPoint, [f, lower]))!
+          .points,
+      hasLength(2),
+    );
+    final quadrant = make(T.circularSector, [o, x, y]);
+    expect(
+      scene("sqrt(4-x^2)").resolve(make(T.intersectionPoint, [f, quadrant])),
+      isNull,
+    );
+    final unitCircle = make(T.circleCenterRadius, [o], 1);
+    expect(
+      scene("sqrt(1-x^2)").resolve(make(T.intersectionPoint, [f, unitCircle])),
+      isNull,
+    );
+    expect(
+      scene("1")
+          .resolve(make(T.intersectionPoint, [f, unitCircle]))!
+          .points
+          .single
+          .x,
+      closeTo(0, 1e-7),
+    );
+    final box = path(T.polygon, [o, x, point('corner', 2, 2), y]);
+    expect(scene('0').resolve(make(T.intersectionPoint, [f, box])), isNull);
+    final tangentLine = path(T.line, [
+      point('above', 0, 1),
+      point('side', 1, 1),
+    ]);
+    expect(
+      scene('x^4+1')
+          .resolve(make(T.intersectionPoint, [f, tangentLine]))!
+          .points
+          .single
+          .x,
+      closeTo(0, 1e-7),
+    );
+    expect(
+      scene(
+        'x^4+1',
+        bound: .05,
+      ).resolve(make(T.intersectionPoint, [f, tangentLine]))!.points.single.x,
+      closeTo(0, 1e-7),
+    );
+    final decimalLine = path(T.line, [o, point('tenth', 10, 1)]);
+    expect(
+      scene('0.1*x').resolve(make(T.intersectionPoint, [f, decimalLine])),
+      isNull,
+    );
+    final equivalent = AdvancedScene(
+      records,
+      left: -8,
+      right: 8,
+      formulas: [
+        for (final raw in ["0.1*x", "x/10"])
+          FormulaEntry(
+            id: raw,
+            rawExpression: raw,
+            parsed: MathExpression.fromInput(raw),
+          ),
+      ],
+    );
+    expect(
+      equivalent.resolve(make(T.intersectionPoint, equivalent.functions)),
+      isNull,
+    );
+    final endpointScene = AdvancedScene(
       records,
       formulas: [
         FormulaEntry(
-          id: 'f',
-          rawExpression: expression,
-          parsed: MathExpression.fromInput(expression),
-          domainMin: min,
-          includeDomainMin: false,
+          id: 'side',
+          rawExpression: 'x',
+          parsed: MathExpression.fromInput('x'),
+          domainMin: 0,
         ),
       ],
     );
-    final f = scene('x^2-1').functions.single;
+    final endpoint = make(T.intersectionPoint, [
+      endpointScene.functions.single,
+      edge,
+    ]);
+    expect(endpointScene.resolve(endpoint)!.points.single, const P(0, 0));
     final overlap = AdvancedScene(
       records,
       formulas: [
@@ -483,6 +674,30 @@ void main() {
       scene('x^2-1', min: -1).resolve(roots)!.points.single.x,
       closeTo(1, 1e-6),
     );
+    final boundaries = scene('sqrt(2-x^2)').resolve(roots)!.points;
+    expect(boundaries.first.x, closeTo(-math.sqrt2, 1e-7));
+    expect(boundaries.last.x, closeTo(math.sqrt2, 1e-7));
+    expect(scene('sqrt(2-x^2)+0.001').resolve(roots), isNull);
+    final offsetScene = AdvancedScene(
+      records,
+      left: -9,
+      right: 11,
+      formulas: [
+        FormulaEntry(
+          id: 'f',
+          rawExpression: 'x^2',
+          parsed: MathExpression.fromInput('x^2'),
+        ),
+      ],
+    );
+    expect(
+      offsetScene.resolve(make(T.zero, offsetScene.functions))!.points.single.x,
+      0,
+    );
+    final sharp = scene('sqrt(abs(x^2-2))').resolve(roots)!.points;
+    expect(sharp, hasLength(2));
+    expect(sharp.first.x, closeTo(-math.sqrt(2), 1e-7));
+    expect(sharp.last.x, closeTo(math.sqrt(2), 1e-7));
     expect(scene('abs(x)+x').resolve(roots), isNull);
     expect(scene('sqrt(x-1)').resolve(roots)!.points.single.x, 1);
     expect(scene('sqrt(x-1)', min: 1).resolve(roots), isNull);
@@ -498,19 +713,47 @@ void main() {
       scene('x^6+1').resolve(make(T.extremum, [f]))!.points.single.x,
       closeTo(0, 1e-6),
     );
+    final edgeMinimum = scene('(x-0.001)^2', min: 0);
+    for (final t in [T.extremum, T.zero]) {
+      expect(
+        edgeMinimum.resolve(make(t, [f]))!.points.single.x,
+        closeTo(.001, 1e-7),
+      );
+    }
     final flat = scene('x^4+1').resolve(make(T.extremum, [f]))!.points.single;
     expect(flat.x, closeTo(0, 1e-6));
     final tangent = make(T.tangent, [o, f]);
     final scaled = scene('0.01*sqrt(x)').resolve(tangent)!.lines.single;
     expect(scaled.first.x, scaled.last.x);
+    final near = scene("0.0002*sqrt(x+0.00000001)")
+        .resolve(tangent)!
+        .lines
+        .single;
+    expect(
+      (near.last.y - near.first.y) / (near.last.x - near.first.x),
+      closeTo(1, 1e-5),
+    );
+    final slow = scene("x^0.95").resolve(tangent)!.lines.single;
+    expect(slow.first.x, slow.last.x);
+    expect(
+      scene("x^1.1").resolve(tangent)!.lines.single.last.y,
+      closeTo(0, 1e-6),
+    );
     final upright = scene('sqrt(x)').resolve(tangent)!.lines.single;
     expect(upright.first.x, upright.last.x);
     expect(
-      scene('100*x^2').resolve(tangent)!.lines.single.last.y,
+      scene('1000000*x^2').resolve(tangent)!.lines.single.last.y,
       closeTo(0, 1e-7),
     );
     expect(scene('abs(x)').resolve(tangent), isNull);
+    expect(
+      scene('abs(x)^1.1').resolve(tangent)!.lines.single.last.y,
+      closeTo(0, 1e-6),
+    );
+    expect(scene('abs(x)+1').resolve(tangent), isNull);
+    expect(scene('x^2+1000000').resolve(tangent)!.lines.single.last.y, 1000000);
     expect(scene('x^2+0.00000000000001').resolve(roots), isNull);
+    expect(scene('10000000000000000*x^2+0.1').resolve(roots), isNull);
     final linked = make(T.circleCenterRadius, [
       AdvancedScene.solution(roots, 0),
     ], 1);
