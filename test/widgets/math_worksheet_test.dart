@@ -1,8 +1,80 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  testWidgets('deleting the selected row and column keeps paste in the grid', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return {'text': '7\n8'};
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    MathWorksheetData? changed;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathWorksheet(
+            mode: '2d',
+            data: MathWorksheetData(
+              mode: '2d',
+              rawSources: {
+                'x': ['1', '2'],
+                'y': ['3', '4'],
+              },
+            ),
+            onChanged: (value) => changed = value,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('2d:0:1:1')));
+    await tester.pumpAndSettle();
+    for (final action in ['删除第 2 行', '删除 y 列', '粘贴表格']) {
+      await tester.tap(find.byTooltip(action));
+      await tester.pumpAndSettle();
+    }
+    expect(changed!.rawSources, {
+      'x': ['7', '8'],
+    });
+  });
+  testWidgets('phone fits editable and calculated columns together', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 412,
+            height: 300,
+            child: MathWorksheet(
+              mode: '3d',
+              data: MathWorksheetData(
+                mode: '3d',
+                rawSources: {
+                  'x': ['3'],
+                  'y': ['1'],
+                  'z': ['0'],
+                },
+                calculatedColumns: {'f': 'x+y'},
+              ),
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('4.00000').hitTestable(), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('3d:0:0:1')), '2');
+    await tester.pump();
+    expect(find.text('5.00000').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('phone shows history on the action row and can reach sampling', (
     tester,
   ) async {
