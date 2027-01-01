@@ -368,18 +368,34 @@ abstract final class Math2DConstruction {
     Iterable<MathSceneRecord> records,
   ) => _Math2DPointResolver(records, extra: point).resolve(point.id);
 
+  static List<Math2DPoint> resolvePoints(
+    Iterable<MathSceneRecord> points,
+    Iterable<MathSceneRecord> records,
+  ) {
+    final resolver = _Math2DPointResolver(records);
+    return [for (final point in points) resolver.resolve(point.id)];
+  }
+
   static Math2DPoint _resolvePointDirect(
     MathSceneRecord point,
-    Iterable<MathSceneRecord> records,
+    Map<String, MathSceneRecord> byId,
     Math2DPoint Function(String id) resolveDependency,
   ) {
+    MathSceneRecord? resolvedRecord(String id) {
+      final record = byId[id];
+      if (record == null || record.kind != 'point') return record;
+      final location = resolveDependency(id);
+      return record.copyWith(
+        parameters: {...record.parameters, 'x': location.x, 'y': location.y},
+      );
+    }
+
     final x = point.parameters['x'] ?? 0;
     final y = point.parameters['y'] ?? 0;
     if (point.payload['rule'] == 'regularPolygonVertex' &&
         point.dependencyIds.length == 2) {
-      final byId = {for (final record in records) record.id: record};
-      final first = byId[point.dependencyIds[0]];
-      final second = byId[point.dependencyIds[1]];
+      final first = resolvedRecord(point.dependencyIds[0]);
+      final second = resolvedRecord(point.dependencyIds[1]);
       final sides = (point.parameters['sides'] ?? 0).toInt();
       final index = (point.parameters['index'] ?? 0).toInt();
       if (first != null && second != null && sides >= 3) {
@@ -413,9 +429,8 @@ abstract final class Math2DConstruction {
     }
     if (point.payload['rule'] == 'midpoint' &&
         point.dependencyIds.length == 2) {
-      final byId = {for (final record in records) record.id: record};
-      final first = byId[point.dependencyIds.first];
-      final second = byId[point.dependencyIds.last];
+      final first = resolvedRecord(point.dependencyIds.first);
+      final second = resolvedRecord(point.dependencyIds.last);
       if (first != null && second != null) {
         return Math2DPoint(
           ((first.parameters['x'] ?? 0) + (second.parameters['x'] ?? 0)) / 2,
@@ -425,9 +440,8 @@ abstract final class Math2DConstruction {
     }
     final rule = point.payload['rule'];
     if (rule == 'fixedLength' && point.dependencyIds.length == 2) {
-      final byId = {for (final record in records) record.id: record};
-      final start = byId[point.dependencyIds.first];
-      final direction = byId[point.dependencyIds.last];
+      final start = resolvedRecord(point.dependencyIds.first);
+      final direction = resolvedRecord(point.dependencyIds.last);
       if (start != null && direction != null) {
         final dx =
             (direction.parameters['x'] ?? 0) - (start.parameters['x'] ?? 0);
@@ -451,10 +465,9 @@ abstract final class Math2DConstruction {
       }
     }
     if (rule == 'equalVector' && point.dependencyIds.length == 3) {
-      final byId = {for (final record in records) record.id: record};
-      final first = byId[point.dependencyIds[0]];
-      final last = byId[point.dependencyIds[1]];
-      final destination = byId[point.dependencyIds[2]];
+      final first = resolvedRecord(point.dependencyIds[0]);
+      final last = resolvedRecord(point.dependencyIds[1]);
+      final destination = resolvedRecord(point.dependencyIds[2]);
       if (first != null && last != null && destination != null) {
         return Math2DPoint(
           (destination.parameters['x'] ?? 0) +
@@ -470,10 +483,9 @@ abstract final class Math2DConstruction {
         rule == Math2DToolId.perpendicularLine.name ||
         rule == Math2DToolId.perpendicularBisector.name ||
         rule == Math2DToolId.angleBisector.name) {
-      final byId = {for (final record in records) record.id: record};
       final dependencies = [
         for (final id in point.dependencyIds)
-          if (byId[id] != null) byId[id]!,
+          if (resolvedRecord(id) case final dependency?) dependency,
       ];
       if (dependencies.length >= 2) {
         final objectLine =
@@ -542,13 +554,11 @@ abstract final class Math2DConstruction {
     if (point.payload['constraint'] != 'path' || point.dependencyIds.isEmpty) {
       return Math2DPoint(x, y);
     }
-    final target = records
-        .where((record) => record.id == point.dependencyIds.first)
-        .firstOrNull;
+    final target = byId[point.dependencyIds.first];
     if (target == null || (target.kind != 'path' && target.kind != 'polygon')) {
       return Math2DPoint(x, y);
     }
-    final vertices = _pathPoints(target, records, resolveDependency);
+    final vertices = _pathPoints(target, byId.values, resolveDependency);
     final segmentIndex = point.parameters['segment']?.toInt();
     final fraction = point.parameters['t'];
     if (segmentIndex != null && fraction != null && vertices.length >= 2) {
@@ -564,7 +574,7 @@ abstract final class Math2DConstruction {
         );
       }
     }
-    return projectToPath(Math2DPoint(x, y), target, records);
+    return _projectOnPath(Math2DPoint(x, y), target, byId.values).point;
   }
 
   static List<Math2DPoint> _pathPoints(
@@ -880,16 +890,20 @@ abstract final class Math2DConstruction {
   }) {
     MathSceneRecord? nearest;
     var distance = tolerance;
-    for (final record in records) {
-      if (record.kind != 'point' ||
-          record.payload['mode'] != '2D' ||
-          (!record.visible && !includeHidden))
-        continue;
-      if (!record.parameters.containsKey('x') ||
-          !record.parameters.containsKey('y'))
-        continue;
-      final resolved = resolvePoint(record, records);
-      final location = viewport.toCanvas(resolved);
+    final recordList = records.toList();
+    final candidates = [
+      for (final record in recordList)
+        if (record.kind == 'point' &&
+            record.payload['mode'] == '2D' &&
+            (record.visible || includeHidden) &&
+            record.parameters.containsKey('x') &&
+            record.parameters.containsKey('y'))
+          record,
+    ];
+    final resolvedPoints = resolvePoints(candidates, recordList);
+    for (var index = 0; index < candidates.length; index++) {
+      final record = candidates[index];
+      final location = viewport.toCanvas(resolvedPoints[index]);
       final candidate = math.sqrt(
         math.pow(location.x - canvasPoint.x, 2) +
             math.pow(location.y - canvasPoint.y, 2),
@@ -925,27 +939,9 @@ class _Math2DPointResolver {
         current?.parameters['y'] ?? 0,
       );
     }
-    final resolvedDependencies = <String, Math2DPoint>{
-      for (final dependencyId in current.dependencyIds)
-        if (_byId[dependencyId]?.kind == 'point')
-          dependencyId: resolve(dependencyId),
-    };
-    final resolvedRecords = [
-      for (final record in _byId.values)
-        if (resolvedDependencies[record.id] case final location?)
-          record.copyWith(
-            parameters: {
-              ...record.parameters,
-              'x': location.x,
-              'y': location.y,
-            },
-          )
-        else
-          record,
-    ];
     final result = Math2DConstruction._resolvePointDirect(
       current,
-      resolvedRecords,
+      _byId,
       resolve,
     );
     _visiting.remove(id);

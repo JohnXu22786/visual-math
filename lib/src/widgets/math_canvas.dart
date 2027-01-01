@@ -4476,12 +4476,19 @@ class GraphPainter extends CustomPainter {
     );
     final records = [...constructionRecords, ...previewPoints];
     final points = <String, Offset>{};
-    for (final record in records.where((record) => record.kind == 'point')) {
+    final pointRecords = records
+        .where((record) => record.kind == 'point')
+        .toList();
+    final resolvedPoints = Math2DConstruction.resolvePoints(
+      pointRecords,
+      records,
+    );
+    for (var index = 0; index < pointRecords.length; index++) {
+      final record = pointRecords[index];
       if (!record.parameters.containsKey('x') ||
           !record.parameters.containsKey('y'))
         continue;
-      final resolved = Math2DConstruction.resolvePoint(record, records);
-      final at = mapping.toCanvas(resolved);
+      final at = mapping.toCanvas(resolvedPoints[index]);
       points[record.id] = Offset(at.x, at.y);
     }
     for (final record in records.where(
