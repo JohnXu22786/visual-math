@@ -3,6 +3,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  testWidgets('phone shows history on the action row and can reach sampling', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 220,
+            child: MathWorksheet(
+              mode: '2d',
+              data: MathWorksheetData(mode: '2d'),
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester.getCenter(find.byTooltip('撤销')).dy,
+      tester.getCenter(find.byTooltip('添加行')).dy,
+    );
+    await tester.ensureVisible(find.byTooltip('采样范围'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('采样范围'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('step')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('worksheet edits source cells and persists rows', (tester) async {
     MathWorksheetData? changed;
     await tester.pumpWidget(
@@ -84,9 +114,10 @@ void main() {
         ),
       ),
     );
-    tester.widget<TextFormField>(find.byKey(const ValueKey('end'))).onChanged!(
-      '50',
-    );
+    expect(find.byKey(const ValueKey('end')), findsNothing);
+    await tester.tap(find.byTooltip('采样范围'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('end')), '50');
     await tester.pump();
     expect(changed!.sampling['end'], 50);
     await tester.tap(find.byTooltip('生成采样'));

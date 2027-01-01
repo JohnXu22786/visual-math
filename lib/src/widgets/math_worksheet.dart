@@ -194,6 +194,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
   late double _end;
   late double _step;
   Map<String, dynamic> _analysisOptions = const {};
+  bool _showSampling = false;
   String? _cellError;
   int _selectedRow = 0;
   int _selectedColumn = 0;
@@ -671,66 +672,104 @@ class _MathWorksheetState extends State<MathWorksheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    return LayoutBuilder(
+      builder: (context, bounds) => _buildTable(theme, bounds.maxHeight),
+    );
+  }
+
+  Widget _buildTable(ThemeData theme, double height) {
     final result = evaluated;
     return Column(
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: math.max(0.0, height - 16)),
+          child: ListView(
+            primary: false,
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
             children: [
-              IconButton(
-                tooltip: _label('添加行'),
-                onPressed: _addRow,
-                icon: const Icon(Icons.add_box_outlined),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: _label('添加行'),
+                      onPressed: _addRow,
+                      icon: const Icon(Icons.add_box_outlined),
+                    ),
+                    IconButton(
+                      tooltip: _label('添加列'),
+                      onPressed: _addColumn,
+                      icon: const Icon(Icons.view_column_outlined),
+                    ),
+                    IconButton(
+                      tooltip: _label('粘贴表格'),
+                      onPressed: _pasteGrid,
+                      icon: const Icon(Icons.content_paste),
+                    ),
+                    IconButton(
+                      tooltip: _label('导入 CSV 或 TSV'),
+                      onPressed: _importText,
+                      icon: const Icon(Icons.file_open_outlined),
+                    ),
+                    IconButton(
+                      tooltip: _label('撤销'),
+                      onPressed: _undo.isEmpty ? null : _undoChange,
+                      icon: const Icon(Icons.undo),
+                    ),
+                    IconButton(
+                      tooltip: _label('重做'),
+                      onPressed: _redo.isEmpty ? null : _redoChange,
+                      icon: const Icon(Icons.redo),
+                    ),
+                    IconButton(
+                      tooltip: _label('采样范围'),
+                      isSelected: _showSampling,
+                      onPressed: () =>
+                          setState(() => _showSampling = !_showSampling),
+                      icon: const Icon(Icons.tune),
+                    ),
+                    IconButton(
+                      tooltip: _label('生成采样'),
+                      onPressed: _generateSamples,
+                      icon: const Icon(Icons.auto_graph),
+                    ),
+                  ],
+                ),
               ),
-              IconButton(
-                tooltip: _label('添加列'),
-                onPressed: _addColumn,
-                icon: const Icon(Icons.view_column_outlined),
-              ),
-              IconButton(
-                tooltip: _label('粘贴表格'),
-                onPressed: _pasteGrid,
-                icon: const Icon(Icons.content_paste),
-              ),
-              IconButton(
-                tooltip: _label('导入 CSV 或 TSV'),
-                onPressed: _importText,
-                icon: const Icon(Icons.file_open_outlined),
-              ),
-              IconButton(
-                tooltip: _label('生成采样'),
-                onPressed: _generateSamples,
-                icon: const Icon(Icons.auto_graph),
-              ),
-              const SizedBox(width: 8),
-              _samplingField('start', '开始', _start),
-              _samplingField('end', '结束', _end),
-              _samplingField('step', '步长', _step),
+              if (_showSampling)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      for (final field in [
+                        ('start', '开始', _start),
+                        ('end', '结束', _end),
+                        ('step', '步长', _step),
+                      ])
+                        Expanded(
+                          child: _samplingField(field.$1, field.$2, field.$3),
+                        ),
+                    ],
+                  ),
+                ),
+              if (_cellError != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      _cellError!,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
-        IconButton(
-          tooltip: _label('撤销'),
-          onPressed: _undoChange,
-          icon: const Icon(Icons.undo),
-        ),
-        IconButton(
-          tooltip: _label('重做'),
-          onPressed: _redoChange,
-          icon: const Icon(Icons.redo),
-        ),
-        if (_cellError != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                _cellError!,
-                style: TextStyle(color: theme.colorScheme.error),
-              ),
-            ),
-          ),
         Expanded(
           child: Scrollbar(
             child: SingleChildScrollView(
@@ -953,7 +992,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
         ),
         scrollPadding: const EdgeInsets.only(bottom: 140),
         style: const TextStyle(fontSize: 12),
-        decoration: InputDecoration(labelText: label, isDense: true),
+        decoration: InputDecoration(labelText: _label(label), isDense: true),
         onChanged: (text) => _updateSampling(key, text),
         onFieldSubmitted: (text) => _updateSampling(key, text),
       ),
