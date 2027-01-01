@@ -882,4 +882,53 @@ void main() {
     expect(commits.single.single.id, 'root');
     expect(updates, isEmpty);
   });
+
+  testWidgets('free vertex drag translates a regular polygon with a midpoint', (
+    tester,
+  ) async {
+    final a = Math2DConstruction.point('a', const Math2DPoint(-4, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(0, -2));
+    final c = Math2DConstruction.point('c', const Math2DPoint(0, 2));
+    final midpoint = Math2DConstruction.midpoint('midpoint', b, c);
+    final regular = Math2DConstruction.regularPolygon(
+      id: 'mixed',
+      first: a,
+      second: midpoint,
+      sides: 4,
+      records: [a, b, c, midpoint],
+    );
+    final records = [a, b, c, midpoint, ...regular];
+    final commits = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: records,
+              constructionTool: Math2DToolId.move,
+              onConstructionCommitted: commits.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(120, 120),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(commits, hasLength(1));
+    final moved = {for (final record in commits.single) record.id: record};
+    expect(moved.keys, containsAll(['a', 'b', 'c']));
+    for (final id in ['a', 'b', 'c']) {
+      final original = [a, b, c].firstWhere((record) => record.id == id);
+      expect(
+        moved[id]!.parameters['x'],
+        closeTo(original.parameters['x']! + 1, 0.05),
+      );
+    }
+  });
 }

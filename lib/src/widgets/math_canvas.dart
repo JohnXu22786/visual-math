@@ -3147,7 +3147,7 @@ class MathCanvasState extends State<MathCanvas> {
     final desired = target == null ? candidate : point;
     final deltaX = desired.x - previous.x;
     final deltaY = desired.y - previous.y;
-    if (rigids.isNotEmpty && start.dependencyIds.isNotEmpty) {
+    if (rigids.isNotEmpty) {
       final recordsById = {
         for (final record in widget.constructionRecords) record.id: record,
       };
