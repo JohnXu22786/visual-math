@@ -239,6 +239,7 @@ abstract final class Math2DToolCatalog {
       '移动',
       Math2DToolGroup.basic,
       Icons.near_me_outlined,
+      wired: true,
     ),
     Math2DToolId.point: Math2DToolInfo(
       Math2DToolId.point,
@@ -246,6 +247,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.add_location_alt_outlined,
       steps: [MathToolStepDefinition.point('选择点的位置')],
+      wired: true,
     ),
     Math2DToolId.slider: Math2DToolInfo(
       Math2DToolId.slider,
@@ -291,12 +293,14 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.edit,
       Icons.select_all,
       steps: [MathToolStepDefinition.object('选择对象')],
+      wired: true,
     ),
     Math2DToolId.panView: Math2DToolInfo(
       Math2DToolId.panView,
       '移动视图',
       Math2DToolGroup.edit,
       Icons.pan_tool_outlined,
+      wired: true,
     ),
     Math2DToolId.deleteObject: Math2DToolInfo(
       Math2DToolId.deleteObject,
@@ -304,6 +308,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.edit,
       Icons.delete_outline,
       steps: [MathToolStepDefinition.object('选择要删除的对象')],
+      wired: true,
     ),
     Math2DToolId.toggleLabels: Math2DToolInfo(
       Math2DToolId.toggleLabels,
@@ -311,6 +316,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.edit,
       Icons.label_outline,
       steps: [MathToolStepDefinition.object('选择要显示或隐藏标签的对象')],
+      wired: true,
     ),
     Math2DToolId.toggleObject: Math2DToolInfo(
       Math2DToolId.toggleObject,
@@ -318,6 +324,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.edit,
       Icons.visibility_outlined,
       steps: [MathToolStepDefinition.object('选择要显示或隐藏的对象')],
+      wired: true,
     ),
     Math2DToolId.copyStyle: Math2DToolInfo(
       Math2DToolId.copyStyle,
@@ -328,6 +335,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.object('选择样式来源对象'),
         MathToolStepDefinition.object('选择目标对象'),
       ],
+      wired: true,
     ),
     Math2DToolId.image: Math2DToolInfo(
       Math2DToolId.image,
@@ -394,6 +402,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.place_outlined,
       steps: [MathToolStepDefinition.object('选择对象上的位置')],
+      wired: true,
     ),
     Math2DToolId.attachDetachPoint: Math2DToolInfo(
       Math2DToolId.attachDetachPoint,
@@ -401,6 +410,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.link,
       steps: [MathToolStepDefinition.point('选择要切换附着状态的点')],
+      wired: true,
     ),
     Math2DToolId.complexPoint: Math2DToolInfo(
       Math2DToolId.complexPoint,
@@ -499,6 +509,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择起点'),
         MathToolStepDefinition.point('选择终点'),
       ],
+      wired: true,
     ),
     Math2DToolId.line: Math2DToolInfo(
       Math2DToolId.line,
@@ -509,6 +520,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第一个点'),
         MathToolStepDefinition.point('选择第二个点'),
       ],
+      wired: true,
     ),
     Math2DToolId.ray: Math2DToolInfo(
       Math2DToolId.ray,
@@ -519,6 +531,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择射线起点'),
         MathToolStepDefinition.point('选择方向点'),
       ],
+      wired: true,
     ),
     Math2DToolId.vector: Math2DToolInfo(
       Math2DToolId.vector,
@@ -529,6 +542,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择向量起点'),
         MathToolStepDefinition.point('选择向量终点'),
       ],
+      wired: true,
     ),
     Math2DToolId.fixedLengthSegment: Math2DToolInfo(
       Math2DToolId.fixedLengthSegment,
@@ -570,6 +584,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第一个顶点'),
         MathToolStepDefinition.point('继续选择顶点'),
       ],
+      wired: true,
     ),
     Math2DToolId.polygon: Math2DToolInfo(
       Math2DToolId.polygon,
@@ -580,6 +595,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('依次选择顶点'),
         MathToolStepDefinition.point('点击首点闭合'),
       ],
+      wired: true,
     ),
     Math2DToolId.regularPolygon: Math2DToolInfo(
       Math2DToolId.regularPolygon,
@@ -590,6 +606,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择边的第一个端点'),
         MathToolStepDefinition.point('选择边的第二个端点'),
       ],
+      wired: true,
     ),
     Math2DToolId.vectorPolygon: Math2DToolInfo(
       Math2DToolId.vectorPolygon,
@@ -600,6 +617,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择起始点'),
         MathToolStepDefinition.point('选择各边向量'),
       ],
+      wired: true,
     ),
     Math2DToolId.rigidPolygon: Math2DToolInfo(
       Math2DToolId.rigidPolygon,
@@ -607,6 +625,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.polygons,
       Icons.crop_square,
       steps: [MathToolStepDefinition.point('依次选择顶点')],
+      wired: true,
     ),
     Math2DToolId.circleCenterPoint: Math2DToolInfo(
       Math2DToolId.circleCenterPoint,
@@ -845,7 +864,27 @@ abstract final class Math2DToolCatalog {
   };
 
   static final Set<Math2DToolId> constructionIds = all.keys.toSet();
-  static const Set<Math2DToolId> wiredIds = {};
+  static const Set<Math2DToolId> wiredIds = {
+    Math2DToolId.move,
+    Math2DToolId.point,
+    Math2DToolId.selectObject,
+    Math2DToolId.panView,
+    Math2DToolId.deleteObject,
+    Math2DToolId.toggleLabels,
+    Math2DToolId.toggleObject,
+    Math2DToolId.copyStyle,
+    Math2DToolId.segment,
+    Math2DToolId.line,
+    Math2DToolId.ray,
+    Math2DToolId.vector,
+    Math2DToolId.polyline,
+    Math2DToolId.polygon,
+    Math2DToolId.regularPolygon,
+    Math2DToolId.vectorPolygon,
+    Math2DToolId.rigidPolygon,
+    Math2DToolId.pointOnObject,
+    Math2DToolId.attachDetachPoint,
+  };
   static List<Math2DToolInfo> forGroup(
     Math2DToolGroup group, {
     bool wiredOnly = true,

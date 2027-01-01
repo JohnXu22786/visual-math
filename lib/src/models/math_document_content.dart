@@ -217,6 +217,26 @@ class MathSceneHistory {
     _commit([..._records.take(index), record, ..._records.skip(index + 1)]);
   }
 
+  /// Upsert several records as one branch-aware undoable transaction.
+  void putAll(Iterable<MathSceneRecord> records) {
+    var next = [..._records];
+    for (final record in records) {
+      final index = next.indexWhere((current) => current.id == record.id);
+      if (index < 0) {
+        next.add(record);
+      } else {
+        next[index] = record;
+      }
+    }
+    if (next.length == _records.length &&
+        next.asMap().entries.every(
+          (entry) => identical(entry.value, _records[entry.key]),
+        )) {
+      return;
+    }
+    _commit(next);
+  }
+
   List<String> delete(String id, {bool cascade = true}) {
     final byId = {for (final r in _records) r.id: r};
     if (!byId.containsKey(id)) return const [];

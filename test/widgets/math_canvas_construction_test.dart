@@ -1,0 +1,107 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:visual_math/src/models/math_2d_tool.dart';
+import 'package:visual_math/src/models/math_document_content.dart';
+import 'package:visual_math/src/widgets/math_canvas.dart';
+
+void main() {
+  testWidgets('point tool creates a persisted point in math coordinates', (
+    tester,
+  ) async {
+    final created = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionTool: Math2DToolId.point,
+              onConstructionCommitted: created.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 120));
+    await tester.pump();
+    expect(created, hasLength(1));
+    expect(created.single, hasLength(1));
+    expect(created.single.single.kind, 'point');
+    expect(created.single.single.payload['mode'], '2D');
+    expect(created.single.single.parameters['x'], closeTo(0, 0.1));
+    expect(created.single.single.parameters['y'], closeTo(0, 0.1));
+  });
+
+  testWidgets(
+    'segment gesture commits both points and the dependent path atomically',
+    (tester) async {
+      final created = <List<MathSceneRecord>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 240,
+              child: MathCanvas(
+                constructionTool: Math2DToolId.segment,
+                onConstructionCommitted: created.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(100, 100));
+      await tester.tapAt(const Offset(300, 100));
+      await tester.pump();
+      expect(created, hasLength(1));
+      expect(created.single.map((record) => record.kind), [
+        'point',
+        'point',
+        'path',
+      ]);
+      expect(created.single.last.dependencyIds, [
+        created.single[0].id,
+        created.single[1].id,
+      ]);
+    },
+  );
+
+  testWidgets('move tool drags a hit point and commits once at gesture end', (
+    tester,
+  ) async {
+    final original = MathSceneRecord(
+      id: 'p',
+      kind: 'point',
+      parameters: const {'x': 0, 'y': 0},
+      payload: const {'mode': '2D', 'geometry': 'point'},
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [original],
+              constructionTool: Math2DToolId.move,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getCenter(find.byType(MathCanvas)),
+      const Offset(48, 0),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    expect(updates.single.parameters['x'], greaterThan(0));
+    expect(updates.single.id, 'p');
+  });
+}

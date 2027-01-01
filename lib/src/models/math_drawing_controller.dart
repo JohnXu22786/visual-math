@@ -233,6 +233,12 @@ class MathDrawingController {
     _publishSceneTransaction();
   }
 
+  /// Commit a completed canvas gesture as one undoable scene transaction.
+  void setSceneRecords(Iterable<MathSceneRecord> records) {
+    _sceneHistory.putAll(records);
+    _publishSceneTransaction();
+  }
+
   /// Delete a record and its dependents atomically; set [cascade] false to
   /// reject deletion when dependent records exist.
   List<String> deleteSceneRecord(String id, {bool cascade = true}) {

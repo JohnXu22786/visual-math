@@ -9,6 +9,9 @@ import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
+import '../models/math_2d_construction.dart';
+import '../models/math_2d_tool.dart';
+import '../models/math_document_content.dart';
 import '../models/math_local_analysis.dart'
     show LocalDerivativeResult, LocalDerivativeStatus;
 import 'math_ui_tokens.dart';
@@ -91,6 +94,27 @@ class MathCanvas extends StatefulWidget {
   /// Color used for the local analysis overlay.
   final Color localAnalysisColor;
 
+  /// Document-backed 2D construction records drawn above plotted formulae.
+  final List<MathSceneRecord> constructionRecords;
+
+  /// Active construction tool. Null leaves the canvas in normal navigation.
+  final Math2DToolId? constructionTool;
+
+  /// Side count used by the regular polygon tool.
+  final int polygonSides;
+
+  /// Called after a completed construction gesture.
+  final ValueChanged<MathSceneRecord>? onConstructionCreated;
+
+  /// Commits a multi-record gesture as one undoable transaction.
+  final ValueChanged<List<MathSceneRecord>>? onConstructionCommitted;
+
+  /// Updates a persistent construction record after an edit gesture.
+  final ValueChanged<MathSceneRecord>? onConstructionUpdated;
+
+  /// Deletes an object and its dependent construction records.
+  final ValueChanged<String>? onConstructionDeleted;
+
   /// Creates a Flutter-rendered 2D graph canvas.
   const MathCanvas({
     super.key,
@@ -109,6 +133,13 @@ class MathCanvas extends StatefulWidget {
     this.localAnalysis,
     this.labelResolver,
     this.localAnalysisColor = Colors.deepOrange,
+    this.constructionRecords = const [],
+    this.constructionTool,
+    this.polygonSides = 6,
+    this.onConstructionCreated,
+    this.onConstructionCommitted,
+    this.onConstructionUpdated,
+    this.onConstructionDeleted,
   });
 
   @override
@@ -171,6 +202,222 @@ class MathCanvasState extends State<MathCanvas> {
   bool _gestureViewportPending = false;
   double? _lastScale;
   bool _isReady = false;
+  final List<MathSceneRecord> _constructionPoints = [];
+  MathSceneRecord? _dragPreview;
+  MathSceneRecord? _dragStartRecord;
+  List<MathSceneRecord> _dragBatchPreview = const [];
+  MathSceneRecord? _styleSource;
+  String? _selectedConstructionId;
+  int? _constructionPointer;
+  int _constructionId = 0;
+
+  void _handleConstructionTap(Offset position) {
+    final tool = widget.constructionTool;
+    if (tool == null ||
+        (widget.onConstructionCreated == null &&
+            widget.onConstructionCommitted == null)) {
+      _inspectCharacteristicPoint(position);
+      return;
+    }
+    final (effectiveYMin, effectiveYMax) = _effectiveYBounds();
+    final viewport = Math2DViewport(
+      _xMin,
+      effectiveYMin,
+      _xMax,
+      effectiveYMax,
+      _canvasWidth,
+      _canvasHeight,
+    );
+    final hit = Math2DConstruction.nearestPoint(
+      Math2DPoint(position.dx, position.dy),
+      widget.constructionRecords,
+      viewport,
+    );
+    final hitPath = Math2DConstruction.nearestPath(
+      Math2DPoint(position.dx, position.dy),
+      widget.constructionRecords,
+      viewport,
+    );
+    if (tool == Math2DToolId.pointOnObject && hitPath != null) {
+      final point = Math2DConstruction.constrainToPath(
+        'p06-on-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}',
+        viewport.toMath(Math2DPoint(position.dx, position.dy)),
+        hitPath,
+        widget.constructionRecords,
+      );
+      widget.onConstructionCommitted?.call([point]);
+      return;
+    }
+    if (tool == Math2DToolId.selectObject && (hit != null || hitPath != null)) {
+      setState(() => _selectedConstructionId = hit?.id ?? hitPath!.id);
+      return;
+    }
+    if (tool == Math2DToolId.attachDetachPoint && hit != null) {
+      final updated = hit.payload['constraint'] == 'path'
+          ? Math2DConstruction.detachPoint(hit, widget.constructionRecords)
+          : hitPath == null
+          ? null
+          : Math2DConstruction.constrainToPath(
+              hit.id,
+              Math2DConstruction.resolvePoint(hit, widget.constructionRecords),
+              hitPath,
+              widget.constructionRecords,
+            );
+      if (updated != null) widget.onConstructionUpdated?.call(updated);
+      return;
+    }
+    if (tool == Math2DToolId.deleteObject && (hit != null || hitPath != null)) {
+      widget.onConstructionDeleted?.call(hit?.id ?? hitPath!.id);
+      return;
+    }
+    final selected = hit ?? hitPath;
+    if (tool == Math2DToolId.toggleObject && selected != null) {
+      widget.onConstructionUpdated?.call(
+        selected.copyWith(visible: !selected.visible),
+      );
+      return;
+    }
+    if (tool == Math2DToolId.toggleLabels && selected != null) {
+      widget.onConstructionUpdated?.call(
+        selected.copyWith(
+          payload: {
+            ...selected.payload,
+            'showLabel': selected.payload['showLabel'] == false,
+          },
+        ),
+      );
+      return;
+    }
+    if (tool == Math2DToolId.copyStyle && selected != null) {
+      if (_styleSource == null) {
+        setState(() => _styleSource = selected);
+      } else {
+        widget.onConstructionUpdated?.call(
+          MathSceneRecord(
+            id: selected.id,
+            kind: selected.kind,
+            dependencyIds: selected.dependencyIds,
+            parameters: selected.parameters,
+            style: _styleSource!.style,
+            visible: selected.visible,
+            label: selected.label,
+            payload: selected.payload,
+          ),
+        );
+        setState(() => _styleSource = null);
+      }
+      return;
+    }
+    if (tool == Math2DToolId.polyline && _constructionPoints.length >= 2) {
+      final first = _constructionPoints.first;
+      final at = viewport.toCanvas(
+        Math2DPoint(first.parameters['x']!, first.parameters['y']!),
+      );
+      if ((Offset(at.x, at.y) - position).distance <= 12) {
+        _finishConstruction(tool);
+        return;
+      }
+    }
+    if (const {
+          Math2DToolId.polygon,
+          Math2DToolId.regularPolygon,
+          Math2DToolId.vectorPolygon,
+          Math2DToolId.rigidPolygon,
+        }.contains(tool) &&
+        _constructionPoints.length >= 3) {
+      final first = _constructionPoints.first;
+      final at = viewport.toCanvas(
+        Math2DPoint(first.parameters['x']!, first.parameters['y']!),
+      );
+      if ((Offset(at.x, at.y) - position).distance <= 12) {
+        _finishConstruction(tool);
+        return;
+      }
+    }
+    final point =
+        hit ??
+        Math2DConstruction.point(
+          'p06-p-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}',
+          viewport.toMath(Math2DPoint(position.dx, position.dy)),
+        );
+    if (tool == Math2DToolId.point) {
+      if (hit == null) {
+        if (widget.onConstructionCommitted != null) {
+          widget.onConstructionCommitted!([point]);
+        } else {
+          widget.onConstructionCreated!(point);
+        }
+      }
+      return;
+    }
+    const paths = {
+      Math2DToolId.segment,
+      Math2DToolId.line,
+      Math2DToolId.ray,
+      Math2DToolId.vector,
+      Math2DToolId.fixedLengthSegment,
+      Math2DToolId.equalVector,
+    };
+    const polygons = {
+      Math2DToolId.polygon,
+      Math2DToolId.regularPolygon,
+      Math2DToolId.vectorPolygon,
+      Math2DToolId.rigidPolygon,
+    };
+    if (!paths.contains(tool) &&
+        !polygons.contains(tool) &&
+        tool != Math2DToolId.polyline)
+      return;
+    if (_constructionPoints.any((candidate) => candidate.id == point.id))
+      return;
+    setState(() => _constructionPoints.add(point));
+    if (paths.contains(tool) && _constructionPoints.length == 2)
+      _finishConstruction(tool);
+    if (tool == Math2DToolId.regularPolygon && _constructionPoints.length == 2)
+      _finishConstruction(tool);
+  }
+
+  void _finishConstruction(Math2DToolId tool) {
+    if (_constructionPoints.length >= 2 &&
+        (widget.onConstructionCreated != null ||
+            widget.onConstructionCommitted != null)) {
+      final points = <MathSceneRecord>[];
+      final additions = <MathSceneRecord>[];
+      for (final point in _constructionPoints) {
+        if (!widget.constructionRecords.any(
+          (record) => record.id == point.id,
+        )) {
+          additions.add(point);
+        }
+        points.add(point);
+      }
+      final id =
+          'p06-${tool.name}-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}';
+      if (tool == Math2DToolId.regularPolygon && points.length == 2) {
+        additions.addAll(
+          Math2DConstruction.regularPolygon(
+            id: id,
+            first: points.first,
+            second: points.last,
+            sides: widget.polygonSides,
+          ),
+        );
+      } else {
+        additions.add(
+          Math2DConstruction.path(id: id, tool: tool, points: points),
+        );
+      }
+      if (widget.onConstructionCommitted != null) {
+        widget.onConstructionCommitted!(List.unmodifiable(additions));
+      } else {
+        for (final record in additions) {
+          widget.onConstructionCreated!(record);
+        }
+      }
+    }
+    setState(_constructionPoints.clear);
+  }
+
   bool get showAxes => _showAxes;
   bool get showGrid => _showGrid;
   bool get showZeros => _categoryAggregate('X轴交点') == true;
@@ -2500,7 +2747,131 @@ class MathCanvasState extends State<MathCanvas> {
     _lastScale = 1.0;
   }
 
+  void _onConstructionPointerDown(PointerDownEvent event) {
+    if (_constructionPointer != null && _constructionPointer != event.pointer) {
+      setState(() {
+        _constructionPointer = null;
+        _dragStartRecord = null;
+        _dragPreview = null;
+        _dragBatchPreview = const [];
+      });
+      return;
+    }
+    final deviceAllowed = switch (event.kind) {
+      PointerDeviceKind.touch ||
+      PointerDeviceKind.stylus ||
+      PointerDeviceKind.invertedStylus => widget.allowTouchGestures,
+      _ => widget.allowMouseGestures,
+    };
+    if (!deviceAllowed) return;
+    if (widget.constructionTool != Math2DToolId.move &&
+        widget.constructionTool != Math2DToolId.selectObject)
+      return;
+    final (minY, maxY) = _effectiveYBounds();
+    final hit = Math2DConstruction.nearestPoint(
+      Math2DPoint(event.localPosition.dx, event.localPosition.dy),
+      widget.constructionRecords,
+      Math2DViewport(_xMin, minY, _xMax, maxY, _canvasWidth, _canvasHeight),
+      tolerance: 14,
+    );
+    if (hit == null) return;
+    _constructionPointer = event.pointer;
+    _dragStartRecord = hit;
+    _dragPreview = hit;
+  }
+
+  void _onConstructionPointerMove(PointerMoveEvent event) {
+    if (_constructionPointer != event.pointer || _dragStartRecord == null)
+      return;
+    _updateConstructionDrag(event.localPosition);
+  }
+
+  void _onConstructionPointerUp(PointerEvent event) {
+    if (_constructionPointer != event.pointer) return;
+    final dragged = _dragPreview;
+    if (dragged != null &&
+        _dragStartRecord != null &&
+        (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
+            dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
+      if (_dragBatchPreview.length > 1 &&
+          widget.onConstructionCommitted != null) {
+        widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
+      } else {
+        widget.onConstructionUpdated?.call(dragged);
+      }
+    }
+    setState(() {
+      _constructionPointer = null;
+      _dragPreview = null;
+      _dragBatchPreview = const [];
+      _dragStartRecord = null;
+    });
+  }
+
+  void _updateConstructionDrag(Offset position) {
+    final (minY, maxY) = _effectiveYBounds();
+    final viewport = Math2DViewport(
+      _xMin,
+      minY,
+      _xMax,
+      maxY,
+      _canvasWidth,
+      _canvasHeight,
+    );
+    final candidate = viewport.toMath(Math2DPoint(position.dx, position.dy));
+    final start = _dragStartRecord!;
+    final point =
+        start.payload['constraint'] == 'path' && start.dependencyIds.isNotEmpty
+        ? Math2DConstruction.projectToPath(
+            candidate,
+            widget.constructionRecords.firstWhere(
+              (record) => record.id == start.dependencyIds.first,
+            ),
+            widget.constructionRecords,
+          )
+        : candidate;
+    final moved = start.copyWith(
+      parameters: {...start.parameters, 'x': point.x, 'y': point.y},
+    );
+    final rigid = widget.constructionRecords
+        .where(
+          (record) =>
+              record.kind == 'polygon' &&
+              record.payload['rigid'] == true &&
+              record.dependencyIds.contains(start.id),
+        )
+        .firstOrNull;
+    final deltaX = point.x - (start.parameters['x'] ?? point.x);
+    final deltaY = point.y - (start.parameters['y'] ?? point.y);
+    _dragBatchPreview = [
+      moved,
+      if (rigid != null)
+        for (final id in rigid.dependencyIds)
+          if (id != start.id)
+            for (final other in widget.constructionRecords.where(
+              (record) => record.id == id,
+            ))
+              other.copyWith(
+                parameters: {
+                  ...other.parameters,
+                  'x': (other.parameters['x'] ?? 0) + deltaX,
+                  'y': (other.parameters['y'] ?? 0) + deltaY,
+                },
+              ),
+    ];
+    _dragPreview = moved;
+    setState(() {});
+  }
+
   void _onScaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount == 1 &&
+        _dragStartRecord != null &&
+        (widget.onConstructionUpdated != null ||
+            widget.onConstructionCommitted != null)) {
+      _updateConstructionDrag(details.localFocalPoint);
+      _lastFocalPoint = details.localFocalPoint;
+      return;
+    }
     final beforeGesture = viewport;
     final focalPoint = details.localFocalPoint;
     final scale = details.scale;
@@ -2609,6 +2980,29 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
+    final dragged = _dragPreview;
+    if (dragged != null &&
+        _dragStartRecord != null &&
+        widget.onConstructionUpdated != null &&
+        (dragged.parameters['x'] != _dragStartRecord!.parameters['x'] ||
+            dragged.parameters['y'] != _dragStartRecord!.parameters['y'])) {
+      if (_dragBatchPreview.length > 1 &&
+          widget.onConstructionCommitted != null) {
+        widget.onConstructionCommitted!(List.unmodifiable(_dragBatchPreview));
+      } else {
+        widget.onConstructionUpdated!(dragged);
+      }
+    }
+    if (_dragStartRecord != null) {
+      setState(() {
+        _dragPreview = null;
+        _dragBatchPreview = const [];
+        _dragStartRecord = null;
+      });
+      _lastFocalPoint = null;
+      _lastScale = null;
+      return;
+    }
     _lastFocalPoint = null;
     _lastScale = null;
     // Resample all formulas after gesture ends for smooth result
@@ -3469,7 +3863,7 @@ class MathCanvasState extends State<MathCanvas> {
                       ..supportedDevices = supportedDevices
                       ..gestureSettings = settings
                       ..onTapUp = (details) =>
-                          _inspectCharacteristicPoint(details.localPosition);
+                          _handleConstructionTap(details.localPosition);
                   },
                 ),
             _CanvasScaleGestureRecognizer:
@@ -3485,6 +3879,10 @@ class MathCanvasState extends State<MathCanvas> {
                 }),
           },
           child: Listener(
+            onPointerDown: _onConstructionPointerDown,
+            onPointerMove: _onConstructionPointerMove,
+            onPointerUp: _onConstructionPointerUp,
+            onPointerCancel: _onConstructionPointerUp,
             onPointerSignal: widget.allowMouseGestures
                 ? _onPointerSignal
                 : null,
@@ -3510,6 +3908,12 @@ class MathCanvasState extends State<MathCanvas> {
                       ],
                       localAnalysis: widget.localAnalysis,
                       localAnalysisColor: widget.localAnalysisColor,
+                      constructionRecords: widget.constructionRecords,
+                      previewPoints: [
+                        ..._constructionPoints,
+                        ..._dragBatchPreview,
+                      ],
+                      selectedConstructionId: _selectedConstructionId,
                       backgroundColor: cs.surface,
                       gridColor: cs.outlineVariant.withValues(alpha: 0.5),
                       axisColor: cs.onSurface,
@@ -3649,6 +4053,9 @@ class GraphPainter extends CustomPainter {
   final Color gridColor;
   final Color axisColor;
   final Color labelColor;
+  final List<MathSceneRecord> constructionRecords;
+  final List<MathSceneRecord> previewPoints;
+  final String? selectedConstructionId;
 
   const GraphPainter({
     required this.xMin,
@@ -3666,6 +4073,9 @@ class GraphPainter extends CustomPainter {
     this.gridColor = const Color(0x80CCCCCC),
     this.axisColor = Colors.black87,
     this.labelColor = Colors.grey,
+    this.constructionRecords = const [],
+    this.previewPoints = const [],
+    this.selectedConstructionId,
   });
 
   @override
@@ -3683,7 +4093,191 @@ class GraphPainter extends CustomPainter {
     if (showAxes) _drawAxes(canvas, size, eYMin, eYMax);
     _drawCurves(canvas, size, eYMin, eYMax);
     _drawCharacteristicPoints(canvas, size, eYMin, eYMax);
+    _drawConstructions(canvas, size, eYMin, eYMax);
     _drawLocalAnalysis(canvas, size, eYMin, eYMax);
+  }
+
+  void _drawConstructions(
+    Canvas canvas,
+    Size size,
+    double eYMin,
+    double eYMax,
+  ) {
+    final mapping = Math2DViewport(
+      xMin,
+      eYMin,
+      xMax,
+      eYMax,
+      size.width,
+      size.height,
+    );
+    final records = [...constructionRecords, ...previewPoints];
+    final points = <String, Offset>{};
+    for (final record in records.where(
+      (record) => record.kind == 'point' && record.visible,
+    )) {
+      if (!record.parameters.containsKey('x') ||
+          !record.parameters.containsKey('y'))
+        continue;
+      final resolved = Math2DConstruction.resolvePoint(record, records);
+      final at = mapping.toCanvas(resolved);
+      points[record.id] = Offset(at.x, at.y);
+    }
+    for (final record in records.where(
+      (record) => record.kind == 'path' || record.kind == 'polygon',
+    )) {
+      if (!record.visible) continue;
+      final vertices = [
+        for (final id in record.dependencyIds)
+          if (points[id] != null) points[id]!,
+      ];
+      if (vertices.length < 2) continue;
+      final colorValue = record.style['color'];
+      final color = colorValue is int
+          ? Color(colorValue)
+          : const Color(0xff2457c5);
+      final stroke = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (record.style['strokeWidth'] as num?)?.toDouble() ?? 2;
+      final path = Path()..moveTo(vertices.first.dx, vertices.first.dy);
+      for (final vertex in vertices.skip(1)) {
+        path.lineTo(vertex.dx, vertex.dy);
+      }
+      final tool = record.payload['tool'];
+      if (record.kind == 'path' &&
+          vertices.length == 2 &&
+          (tool == Math2DToolId.line.name || tool == Math2DToolId.ray.name)) {
+        final start = vertices.first;
+        final end = vertices.last;
+        final direction = end - start;
+        final candidates = <double>[];
+        if (direction.dx.abs() > 1e-8) {
+          candidates.add((0 - start.dx) / direction.dx);
+          candidates.add((size.width - start.dx) / direction.dx);
+        }
+        if (direction.dy.abs() > 1e-8) {
+          candidates.add((0 - start.dy) / direction.dy);
+          candidates.add((size.height - start.dy) / direction.dy);
+        }
+        final sorted = candidates.toList()..sort();
+        final forward = sorted.where((t) => t >= 0).toList();
+        if (sorted.length >= 2 && forward.isNotEmpty) {
+          final low = tool == Math2DToolId.ray.name ? 0.0 : sorted.first;
+          final high = forward.last;
+          final clipStart = start + direction * low;
+          final clipEnd = start + direction * high;
+          path.reset();
+          path.moveTo(clipStart.dx, clipStart.dy);
+          path.lineTo(clipEnd.dx, clipEnd.dy);
+        }
+      }
+      if (record.kind == 'polygon') {
+        path.close();
+        final opacity =
+            ((record.style['fillOpacity'] as num?)?.toDouble() ?? 0.12).clamp(
+              0.0,
+              1.0,
+            );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = color.withValues(alpha: opacity)
+            ..style = PaintingStyle.fill,
+        );
+      }
+      canvas.drawPath(path, stroke);
+      if (record.kind == 'path' &&
+          tool == Math2DToolId.vector.name &&
+          vertices.length == 2) {
+        final tip = vertices.last;
+        final direction = vertices.last - vertices.first;
+        if (direction.distance > 0) {
+          final unit = direction / direction.distance;
+          final perpendicular = Offset(-unit.dy, unit.dx);
+          final base = tip - unit * 9;
+          final arrow = Path()
+            ..moveTo(tip.dx, tip.dy)
+            ..lineTo(
+              base.dx + perpendicular.dx * 4,
+              base.dy + perpendicular.dy * 4,
+            )
+            ..lineTo(
+              base.dx - perpendicular.dx * 4,
+              base.dy - perpendicular.dy * 4,
+            )
+            ..close();
+          canvas.drawPath(arrow, Paint()..color = color);
+        }
+      }
+    }
+    for (final entry in points.entries) {
+      final preview = previewPoints.any((point) => point.id == entry.key);
+      final paint = Paint()
+        ..color = preview
+            ? const Color(0xff2457c5).withValues(alpha: 0.65)
+            : const Color(0xff2457c5);
+      canvas.drawCircle(
+        entry.value,
+        entry.key == selectedConstructionId ? 7 : 4.5,
+        paint,
+      );
+      if (entry.key == selectedConstructionId) {
+        canvas.drawCircle(
+          entry.value,
+          11,
+          Paint()
+            ..color = paint.color.withValues(alpha: 0.35)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+      final record = records
+          .where((candidate) => candidate.id == entry.key)
+          .firstOrNull;
+      if (record != null && record.payload['showLabel'] != false) {
+        final text = TextPainter(
+          text: TextSpan(
+            text: record.label?.trim().isNotEmpty == true
+                ? record.label
+                : record.id,
+            style: const TextStyle(color: Color(0xff2457c5), fontSize: 12),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: size.width);
+        text.paint(canvas, entry.value + const Offset(7, -18));
+      }
+    }
+    final previewVertices = [
+      for (final point in previewPoints)
+        if (points[point.id] != null) points[point.id]!,
+    ];
+    final previewPaint = Paint()
+      ..color = const Color(0xff2457c5).withValues(alpha: 0.68)
+      ..strokeWidth = 2;
+    for (var index = 0; index + 1 < previewVertices.length; index++) {
+      _drawDashedLine(
+        canvas,
+        previewVertices[index],
+        previewVertices[index + 1],
+        previewPaint,
+      );
+    }
+  }
+
+  void _drawDashedLine(Canvas canvas, Offset start, Offset end, Paint paint) {
+    final delta = end - start;
+    final distance = delta.distance;
+    if (distance <= 0) return;
+    final direction = delta / distance;
+    for (double offset = 0; offset < distance; offset += 10) {
+      final stop = dart_math.min(offset + 6, distance);
+      canvas.drawLine(
+        start + direction * offset,
+        start + direction * stop,
+        paint,
+      );
+    }
   }
 
   @override

@@ -21,8 +21,22 @@ void main() {
   });
 
   test('search and group views filter to registered wired IDs', () {
-    expect(Math2DToolCatalog.wiredIds, isEmpty);
-    expect(Math2DToolCatalog.visibleIds, isEmpty);
+    expect(
+      Math2DToolCatalog.wiredIds,
+      containsAll({
+        Math2DToolId.point,
+        Math2DToolId.segment,
+        Math2DToolId.line,
+        Math2DToolId.ray,
+        Math2DToolId.vector,
+        Math2DToolId.polyline,
+        Math2DToolId.polygon,
+        Math2DToolId.regularPolygon,
+        Math2DToolId.vectorPolygon,
+        Math2DToolId.rigidPolygon,
+      }),
+    );
+    expect(Math2DToolCatalog.visibleIds, Math2DToolCatalog.wiredIds);
     expect(Math2DToolCatalog.search('圆', wiredOnly: true), isEmpty);
     expect(
       Math2DToolCatalog.search('椭圆', wiredOnly: false).single.id,

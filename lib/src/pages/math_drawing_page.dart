@@ -4580,39 +4580,42 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                MathToolPickerGrid<Math2DWorkspaceAction>(
-                  items: Math2DWorkspaceAction.values,
-                  selected: _active2DAction,
-                  nameOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => '适合视图',
-                    Math2DWorkspaceAction.zoomIn => '放大',
-                    Math2DWorkspaceAction.zoomOut => '缩小',
-                    Math2DWorkspaceAction.plotFormula => '绘制公式',
-                  },
-                  tooltipOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => '适合视图',
-                    Math2DWorkspaceAction.zoomIn => '放大',
-                    Math2DWorkspaceAction.zoomOut => '缩小',
-                    Math2DWorkspaceAction.plotFormula => '绘制公式',
-                  },
-                  iconOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => Icons.filter_center_focus,
-                    Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
-                    Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
-                    Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
-                  },
-                  labelResolver: widget.options.presentation.labels.resolve,
-                  onSelected: _select2DAction,
-                ),
-                Math2DToolCatalogPicker(
-                  selected: _active2DTool,
-                  onSelected: _select2DTool,
-                  labelResolver: widget.options.presentation.labels.resolve,
-                ),
-              ],
+          ? SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MathToolPickerGrid<Math2DWorkspaceAction>(
+                    items: Math2DWorkspaceAction.values,
+                    selected: _active2DAction,
+                    nameOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView => '适合视图',
+                      Math2DWorkspaceAction.zoomIn => '放大',
+                      Math2DWorkspaceAction.zoomOut => '缩小',
+                      Math2DWorkspaceAction.plotFormula => '绘制公式',
+                    },
+                    tooltipOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView => '适合视图',
+                      Math2DWorkspaceAction.zoomIn => '放大',
+                      Math2DWorkspaceAction.zoomOut => '缩小',
+                      Math2DWorkspaceAction.plotFormula => '绘制公式',
+                    },
+                    iconOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView =>
+                        Icons.filter_center_focus,
+                      Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
+                      Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
+                      Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
+                    },
+                    labelResolver: widget.options.presentation.labels.resolve,
+                    onSelected: _select2DAction,
+                  ),
+                  Math2DToolCatalogPicker(
+                    selected: _active2DTool,
+                    onSelected: _select2DTool,
+                    labelResolver: widget.options.presentation.labels.resolve,
+                  ),
+                ],
+              ),
             )
           : const SizedBox.shrink(),
     );
@@ -5836,6 +5839,59 @@ class MathDrawingPageState extends State<MathDrawingPage>
     if (mounted) setState(() {});
   }
 
+  void _add2DConstructionRecords(List<MathSceneRecord> records) {
+    final existing =
+        widget.controller?.sceneRecords ??
+        _restoredSnapshot?.sceneRecords ??
+        const <MathSceneRecord>[];
+    final additions = records
+        .where((record) => record.payload['mode'] == '2D')
+        .toList();
+    if (additions.isEmpty) return;
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecords(additions);
+      return;
+    }
+    final byId = {for (final record in existing) record.id: record};
+    for (final record in additions) {
+      byId[record.id] = record;
+    }
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(byId.values.toList());
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _update2DConstructionRecord(MathSceneRecord record) {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecord(record);
+      return;
+    }
+    final records = [...?_restoredSnapshot?.sceneRecords];
+    final index = records.indexWhere((candidate) => candidate.id == record.id);
+    if (index < 0) return;
+    records[index] = record;
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _delete2DConstructionRecord(String id) {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.deleteSceneRecord(id);
+      return;
+    }
+    final history = MathSceneHistory(
+      _restoredSnapshot?.sceneRecords ?? const [],
+    );
+    history.delete(id);
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(history.records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _object3DAction(
     Object3D object,
     MathAlgebraAction action,
@@ -6398,6 +6454,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           : null,
                       localAnalysisColor:
                           _selectedAnalysisFormula?.color ?? Colors.deepOrange,
+                      constructionRecords: _algebraRecordsForCurrentMode
+                          .where(
+                            (record) =>
+                                record.payload['geometry'] == 'point' ||
+                                record.payload['geometry'] == 'path' ||
+                                record.payload['geometry'] == 'polygon',
+                          )
+                          .toList(growable: false),
+                      constructionTool: _active2DTool,
+                      polygonSides: _polygonSides,
+                      onConstructionCommitted: _add2DConstructionRecords,
+                      onConstructionUpdated: _update2DConstructionRecord,
+                      onConstructionDeleted: _delete2DConstructionRecord,
                       labelResolver: widget.options.presentation.labels.resolve,
                       allowTouchGestures: widget
                           .options
