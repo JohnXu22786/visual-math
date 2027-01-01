@@ -63,6 +63,18 @@ void main() {
     },
   );
 
+  test('equal vector places the matching displacement at its new origin', () {
+    final construction = ConstructionState(tool: ConstructionTool.equalVector);
+    construction.addPoint(const Point3D(1, 0, 0));
+    construction.addPoint(const Point3D(3, 1, 0));
+    construction.addPoint(const Point3D(0, 2, 0));
+
+    final vector = construction.result!;
+    expect(vector.type, Object3DType.vector);
+    expect(vector.point, const Point3D(0, 2, 0));
+    expect(vector.vector, const Vector3D(2, 1, 0));
+  });
+
   test('prism and cone extrusion create finite closed solids', () {
     final prism = ConstructionState(tool: ConstructionTool.prism);
     for (final point in const [

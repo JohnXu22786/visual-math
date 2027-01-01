@@ -44,6 +44,20 @@ void main() {
     expect(sceneChanges, beforeAction);
   });
 
+  testWidgets('volume tool reports the measured sphere volume', (tester) async {
+    final state = await setup(tester, onSceneChanged: () {});
+    state.setObjects(const [Object3D.sphere(radius: 1)]);
+    state.setTool(ConstructionTool.volume);
+    await tester.pump();
+
+    await tester.tapAt(const Offset(400, 300));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.textContaining('4.189'), findsOneWidget);
+    expect(state.objects, hasLength(1));
+  });
+
   testWidgets('first intersection source selection does not notify', (
     tester,
   ) async {
