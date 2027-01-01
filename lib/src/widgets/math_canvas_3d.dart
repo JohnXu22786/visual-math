@@ -1650,6 +1650,69 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
   }
 
+  /// Refreshes the worksheet cloud without cancelling a construction that
+  /// is still collecting inputs from the scene.
+  void replaceWorksheetPoints(
+    List<Object3D> points, {
+    List<PointAttachment> recoveredAttachments = const [],
+    List<ConstructionDependency> recoveredDependencies = const [],
+  }) {
+    // Only restore displaced links. Later user edits take precedence.
+    final attachments = {
+      for (final link in [...recoveredAttachments, ...documentPointAttachments])
+        link.pointId: link,
+    }.values.toList();
+    final dependencies = {
+      for (final link in [
+        ...recoveredDependencies,
+        ...documentConstructionDependencies,
+      ])
+        link.objectId: link,
+    }.values.toList();
+    final next = [
+      for (final object in _objects)
+        if (!object.documentId.startsWith('worksheet-p09:')) object,
+      ...points,
+    ];
+    final byId = {for (var i = 0; i < next.length; i++) next[i].documentId: i};
+    int? remap(int? i) => i == null ? null : byId[_objects[i].documentId];
+    final selectedPoint = remap(_selectedPointIndex);
+    final selectedObject = remap(_selectedObjectIndex);
+    final attachment = remap(_attachmentPointIndex);
+    final style = remap(_styleSourceIndex);
+    final intersection = remap(_intersectionSourceIndex);
+    final pointIntersection = remap(_pointIntersectionSourceIndex);
+    final conic = remap(_conicSourceIndex);
+    final sources = _constructionPointSources.map(remap).toList();
+    setObjects(next, notify: false);
+    restoreDocumentRelationships(
+      pointAttachments: attachments,
+      constructionDependencies: dependencies,
+    );
+    final linkedIds = {
+      for (final dependency in dependencies) ...dependency.sourcePointIds,
+      for (final attachment in attachments) attachment.targetId,
+    };
+    for (final point in points) {
+      if (linkedIds.contains(point.documentId)) {
+        _propagateConstructionAndAttachmentMoves(byId[point.documentId]!);
+      }
+    }
+    _selectedPointIndex = selectedPoint;
+    _selectedObjectIndex = selectedObject;
+    _attachmentPointIndex = attachment;
+    _styleSourceIndex = style;
+    _intersectionSourceIndex = intersection;
+    _pointIntersectionSourceIndex = pointIntersection;
+    _conicSourceIndex = conic;
+    _constructionPointSources.setAll(0, sources);
+    for (var i = 0; i < sources.length; i++) {
+      final source = sources[i];
+      if (source != null) _construction?.updatePoint(i, _objects[source].point);
+    }
+    _constructionPreview = _construction?.previewObject;
+  }
+
   /// Replaces one scene object while keeping attachments and construction
   /// dependencies associated with the scene's stable document IDs.
   void replaceObject(Object3D previous, Object3D replacement) {

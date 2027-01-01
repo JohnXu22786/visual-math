@@ -59,6 +59,29 @@ List<List<String>> _parseDelimitedText(String text, String delimiter) {
   return rows;
 }
 
+/// Row IDs preserve point references when preceding rows are deleted.
+/// Existing worksheets use the original row position until their first edit.
+List<int> worksheetRowIds(MathWorksheetData data, int count) {
+  final saved = data.analysisOptions['rowIds3D'];
+  final highWater = data.analysisOptions['nextRowId3D'];
+  final ids = <int>[];
+  for (var index = 0; index < count; index++) {
+    final id = saved is List && index < saved.length ? saved[index] : null;
+    final next = ids.isEmpty ? 0 : ids.last + 1;
+    // Deleting a visible row can promote an unnumbered overflow sample.
+    if (id is int && id >= next && id < 9007199254740991) {
+      ids.add(id);
+    } else if (highWater is int &&
+        highWater > next &&
+        highWater < 9007199254740991) {
+      ids.add(highWater);
+    } else {
+      ids.add(next);
+    }
+  }
+  return ids;
+}
+
 /// A normalized, evaluated worksheet row exposed to downstream analysis tools.
 @immutable
 class EvaluatedWorksheetRow {
@@ -187,6 +210,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
   static const _maxColumns = 32;
   late List<String> _columns;
   late List<List<String>> _rows;
+  late List<int> _rowIds;
   late Map<String, String> _formulas;
   late Map<String, List<String>> _overflowRawSources;
   late Map<String, String> _overflowFormulas;
@@ -244,6 +268,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
           math.max(n, math.min(data.rawSources[c]?.length ?? 0, _maxRows)),
     );
     final count = rowCount == 0 ? 11 : rowCount;
+    _rowIds = worksheetRowIds(data, count);
     _rows = List.generate(
       count,
       (r) => [
@@ -320,6 +345,18 @@ class _MathWorksheetState extends State<MathWorksheet> {
   }
 
   void _publish() {
+    if (widget.mode == '3d') {
+      final savedNext = _analysisOptions['nextRowId3D'];
+      var next = _rowIds.isEmpty ? 0 : _rowIds.last + 1;
+      if (savedNext is int && savedNext > next && savedNext < 9007199254740991)
+        next = savedNext;
+      while (_rowIds.length < _rows.length) {
+        _rowIds.add(next++);
+      }
+      _analysisOptions['nextRowId3D'] = next;
+      if (_rowIds.length > _rows.length) _rowIds.length = _rows.length;
+      _analysisOptions['rowIds3D'] = List.of(_rowIds);
+    }
     final sources = <String, List<String>>{};
     for (var c = 0; c < _columns.length; c++) {
       sources[_columns[c]] = [for (final row in _rows) row[c]];
@@ -343,14 +380,19 @@ class _MathWorksheetState extends State<MathWorksheet> {
   }
 
   _WorksheetEdit _copyState() => _WorksheetEdit(
+    rowIds: List.of(_rowIds),
     columns: List.of(_columns),
     rows: [for (final row in _rows) List.of(row)],
-    formulas: Map.of(_formulas),
+    // Formula rows have their own history. Worksheet undo only restores
+    // expressions authored in the worksheet.
+    formulas: Map.of(_formulas)
+      ..removeWhere((key, _) => _linkedFormulaColumns.contains(key)),
     overflowRawSources: {
       for (final entry in _overflowRawSources.entries)
         entry.key: List.of(entry.value),
     },
-    overflowFormulas: Map.of(_overflowFormulas),
+    overflowFormulas: Map.of(_overflowFormulas)
+      ..removeWhere((key, _) => _linkedFormulaColumns.contains(key)),
     start: _start,
     end: _end,
     step: _step,
@@ -383,14 +425,24 @@ class _MathWorksheetState extends State<MathWorksheet> {
   }
 
   void _restoreEdit(_WorksheetEdit edit) {
+    _rowIds = List.of(edit.rowIds);
     _columns = List.of(edit.columns);
     _rows = [for (final row in edit.rows) List.of(row)];
-    _formulas = Map.of(edit.formulas);
+    final managed = _linkedFormulaColumns;
+    final expressions = {
+      ...edit.formulas,
+      ...edit.overflowFormulas,
+      for (final entry in widget.data.calculatedColumns.entries)
+        if (managed.contains(entry.key) && !_columns.contains(entry.key))
+          entry.key: entry.value,
+    };
+    final capacity = math.max(0, _maxColumns - _columns.length);
+    _formulas = Map.fromEntries(expressions.entries.take(capacity));
     _overflowRawSources = {
       for (final entry in edit.overflowRawSources.entries)
         entry.key: List.of(entry.value),
     };
-    _overflowFormulas = Map.of(edit.overflowFormulas);
+    _overflowFormulas = Map.fromEntries(expressions.entries.skip(capacity));
     _start = edit.start;
     _end = edit.end;
     _step = edit.step;
@@ -414,6 +466,10 @@ class _MathWorksheetState extends State<MathWorksheet> {
     _recordUndo();
     setState(() {
       _rows.removeAt(index);
+      if (widget.mode == '3d') {
+        _analysisOptions.putIfAbsent('nextRowId3D', () => _rowIds.last + 1);
+        _rowIds.removeAt(index);
+      }
       _editorRevision++;
     });
     _publish();
@@ -448,7 +504,9 @@ class _MathWorksheetState extends State<MathWorksheet> {
       ),
     );
     if (name == null || name.isEmpty || _columns.contains(name)) return;
-    if (_formulas.containsKey(name) ||
+    final reserved = _analysisOptions['formulaColumnIds'];
+    if ((reserved is Map && reserved.containsKey(name)) ||
+        _formulas.containsKey(name) ||
         _overflowFormulas.containsKey(name) ||
         _overflowRawSources.containsKey(name)) {
       setState(() => _cellError = _label('列名称已存在。'));
@@ -1002,6 +1060,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
 
 class _WorksheetEdit {
   const _WorksheetEdit({
+    required this.rowIds,
     required this.columns,
     required this.rows,
     required this.formulas,
@@ -1012,6 +1071,7 @@ class _WorksheetEdit {
     required this.step,
   });
 
+  final List<int> rowIds;
   final List<String> columns;
   final List<List<String>> rows;
   final Map<String, String> formulas;
@@ -1026,6 +1086,16 @@ class _WorksheetEdit {
 class MathWorksheetHistory {
   final List<_WorksheetEdit> _undo = [];
   final List<_WorksheetEdit> _redo = [];
+
+  /// Reserve user columns which can return through undo or redo.
+  Iterable<String> get reservedColumns sync* {
+    for (final edit in _undo.followedBy(_redo)) {
+      yield* edit.columns;
+      yield* edit.overflowRawSources.keys;
+      yield* edit.formulas.keys;
+      yield* edit.overflowFormulas.keys;
+    }
+  }
 
   /// Whether at least one worksheet edit can be undone.
   bool get canUndo => _undo.isNotEmpty;
