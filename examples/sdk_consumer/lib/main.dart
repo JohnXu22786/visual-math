@@ -871,6 +871,10 @@ class _ConsumerAppState extends State<ConsumerApp> {
 String _english3DLabel(String source) {
   const groups = {
     '选择工具': 'Choose tool',
+    '分组': 'Groups',
+    '搜索工具': 'Search tools',
+    '未找到工具': 'No tools found',
+    '清除': 'Clear',
     '关闭': 'Close',
     '命令：': 'Command:',
     '基本工具': 'Basic',

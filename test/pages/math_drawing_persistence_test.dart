@@ -3228,7 +3228,11 @@ void main() {
       await _pumpWorkspace(tester);
       await tester.tap(find.byTooltip('另存为'));
       await _pumpWorkspace(tester);
-      await tester.enterText(find.byType(TextField), 'Saved');
+      final nameField = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(nameField, 'Saved');
       await tester.tap(find.text('继续'));
       await _pumpWorkspace(tester);
       final saved =
