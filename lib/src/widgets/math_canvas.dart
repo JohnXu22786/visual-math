@@ -4702,7 +4702,10 @@ class GraphPainter extends CustomPainter {
         oldDelegate.showGrid != showGrid ||
         oldDelegate.characteristicPoints != characteristicPoints ||
         oldDelegate.localAnalysis != localAnalysis ||
-        oldDelegate.localAnalysisColor != localAnalysisColor;
+        oldDelegate.localAnalysisColor != localAnalysisColor ||
+        oldDelegate.constructionRecords != constructionRecords ||
+        oldDelegate.previewPoints != previewPoints ||
+        oldDelegate.selectedConstructionId != selectedConstructionId;
   }
 
   // ==================================================================
