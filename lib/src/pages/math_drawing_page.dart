@@ -4046,14 +4046,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
               keyboardPreferredHeight,
         );
         final requestedPanelHeight = compact && !_activePanelHeightWasResized
-            ? dart_math.min(
-                _activePanelHeight,
-                constraints.maxWidth < 360
-                    ? 176.0
-                    : _formulas.length > 1 || _activeParameterNames.isNotEmpty
-                    ? 220.0
-                    : 72.0,
-              )
+            ? panel == _WorkspacePanel.formula
+                  ? dart_math.min(
+                      _compactFormulaPanelHeight,
+                      constraints.maxWidth < 360 ? 176.0 : 284.0,
+                    )
+                  : dart_math.min(
+                      constraints.maxWidth < 360 ? 176.0 : 352.0,
+                      constraints.maxHeight -
+                          selectorHeight -
+                          panelTabsHeight -
+                          resizeHandleHeight -
+                          320.0,
+                    )
             : _activePanelHeight;
         final panelHeight = canShowPanel
             ? _currentView == ViewMode.mode3D &&
@@ -4143,11 +4148,16 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           if (showPanelTabs) _buildWorkspacePanelTabs(cs),
                           if (canShowPanel)
                             SizedBox(
+                              key: const Key('workspace-panel-content'),
                               height: visiblePanelHeight,
                               child: _buildWorkspacePanel(cs, panel),
                             ),
                           if (resizeHandleHeight > 0)
-                            _buildPanelResizeHandle(cs, maxPanelHeight),
+                            _buildPanelResizeHandle(
+                              cs,
+                              maxPanelHeight,
+                              visiblePanelHeight,
+                            ),
                           if (keyboardOpen)
                             Flexible(fit: FlexFit.loose, child: keyboard),
                         ],
@@ -4179,11 +4189,12 @@ class MathDrawingPageState extends State<MathDrawingPage>
             if (showPanelTabs) _buildWorkspacePanelTabs(cs),
             if (canShowPanel)
               SizedBox(
+                key: const Key('workspace-panel-content'),
                 height: visiblePanelHeight,
                 child: _buildWorkspacePanel(cs, panel),
               ),
             if (resizeHandleHeight > 0)
-              _buildPanelResizeHandle(cs, maxPanelHeight),
+              _buildPanelResizeHandle(cs, maxPanelHeight, visiblePanelHeight),
             Expanded(child: canvas),
             if (keyboardOpen) keyboard,
             if (keyboardOpen) _buildFallbackEditor(),
@@ -4331,38 +4342,68 @@ class MathDrawingPageState extends State<MathDrawingPage>
     });
   }
 
-  Widget _buildPanelResizeHandle(ColorScheme cs, double maximum) =>
-      GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onVerticalDragUpdate: (details) {
-          final next = (_activePanelHeight + details.delta.dy)
-              .clamp(96.0, dart_math.max(96.0, maximum))
-              .toDouble();
-          setState(() {
-            if (_currentView == ViewMode.mode2D) {
-              _panelHeight2D = next;
-              _panelHeightResized2D = true;
-            } else {
-              _panelHeight3D = next;
-              _panelHeightResized3D = true;
-            }
-          });
-        },
-        child: SizedBox(
-          key: const Key('workspace-panel-resize'),
-          height: 20,
-          child: Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: cs.outlineVariant,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
+  double get _compactFormulaPanelHeight {
+    final formulaCount = widget.options.showFormulaEditor
+        ? _formulas.length
+        : 0;
+    final parameterCount = _activeParameterNames.isEmpty ? 0 : 1;
+    final algebraCount =
+        _algebraRecordsForCurrentMode.length +
+        _algebraObjectsForCurrentMode.length;
+    final hasHistoryActions =
+        widget.controller != null &&
+        (widget.controller!.canUndoScene || widget.controller!.canRedoScene);
+    return (72.0 +
+            dart_math.max(0, formulaCount - 1) * 56.0 +
+            parameterCount * 72.0 +
+            algebraCount * 64.0 +
+            (hasHistoryActions ? 48.0 : 0.0))
+        .clamp(72.0, 284.0)
+        .toDouble();
+  }
+
+  Widget _buildPanelResizeHandle(
+    ColorScheme cs,
+    double maximum,
+    double visibleHeight,
+  ) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onVerticalDragStart: (_) {
+      if (_currentView == ViewMode.mode2D) {
+        _panelHeight2D = visibleHeight;
+      } else {
+        _panelHeight3D = visibleHeight;
+      }
+    },
+    onVerticalDragUpdate: (details) {
+      final next = (_activePanelHeight + details.delta.dy)
+          .clamp(96.0, dart_math.max(96.0, maximum))
+          .toDouble();
+      setState(() {
+        if (_currentView == ViewMode.mode2D) {
+          _panelHeight2D = next;
+          _panelHeightResized2D = true;
+        } else {
+          _panelHeight3D = next;
+          _panelHeightResized3D = true;
+        }
+      });
+    },
+    child: SizedBox(
+      key: const Key('workspace-panel-resize'),
+      height: 20,
+      child: Center(
+        child: Container(
+          width: 36,
+          height: 4,
+          decoration: BoxDecoration(
+            color: cs.outlineVariant,
+            borderRadius: BorderRadius.circular(4),
           ),
         ),
-      );
+      ),
+    ),
+  );
 
   Widget _buildWorkspacePanel(ColorScheme cs, _WorkspacePanel panel) =>
       switch (panel) {
