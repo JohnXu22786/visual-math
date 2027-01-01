@@ -266,6 +266,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.object('选择第一个相交对象'),
         MathToolStepDefinition.object('选择第二个相交对象'),
       ],
+      wired: true,
     ),
     Math2DToolId.extremum: Math2DToolInfo(
       Math2DToolId.extremum,
@@ -273,6 +274,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.insights,
       steps: [MathToolStepDefinition.object('选择要分析的函数')],
+      wired: true,
     ),
     Math2DToolId.zero: Math2DToolInfo(
       Math2DToolId.zero,
@@ -280,13 +282,15 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.points,
       Icons.radio_button_checked,
       steps: [MathToolStepDefinition.object('选择要分析的函数')],
+      wired: true,
     ),
     Math2DToolId.bestFitLine: Math2DToolInfo(
       Math2DToolId.bestFitLine,
       '最佳拟合直线',
       Math2DToolGroup.basic,
       Icons.data_object,
-      steps: [MathToolStepDefinition.object('选择数据点集合')],
+      steps: [MathToolStepDefinition.object('选择点列表中的点')],
+      wired: true,
     ),
     Math2DToolId.selectObject: Math2DToolInfo(
       Math2DToolId.selectObject,
@@ -367,13 +371,18 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择顶点'),
         MathToolStepDefinition.point('选择第三点'),
       ],
+      wired: true,
     ),
     Math2DToolId.distance: Math2DToolInfo(
       Math2DToolId.distance,
       '距离/长度',
       Math2DToolGroup.measurement,
       Icons.compress,
-      steps: [MathToolStepDefinition.object('选择测量对象')],
+      steps: [
+        MathToolStepDefinition.point('选择第一个点或线段、曲线'),
+        MathToolStepDefinition.point('选择第二个点'),
+      ],
+      wired: true,
     ),
     Math2DToolId.area: Math2DToolInfo(
       Math2DToolId.area,
@@ -381,6 +390,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.measurement,
       Icons.square_foot,
       steps: [MathToolStepDefinition.object('选择封闭对象')],
+      wired: true,
     ),
     Math2DToolId.fixedAngle: Math2DToolInfo(
       Math2DToolId.fixedAngle,
@@ -388,9 +398,11 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.measurement,
       Icons.rotate_90_degrees_ccw,
       steps: [
+        MathToolStepDefinition.point('选择起始边上的点'),
         MathToolStepDefinition.point('选择顶点'),
-        MathToolStepDefinition.angle('输入角度'),
+        MathToolStepDefinition.angle('输入角度（°）'),
       ],
+      wired: true,
     ),
     Math2DToolId.slope: Math2DToolInfo(
       Math2DToolId.slope,
@@ -398,6 +410,7 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.measurement,
       Icons.trending_up,
       steps: [MathToolStepDefinition.object('选择直线')],
+      wired: true,
     ),
     Math2DToolId.pointOnObject: Math2DToolInfo(
       Math2DToolId.pointOnObject,
@@ -496,9 +509,10 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.construction,
       Icons.touch_app_outlined,
       steps: [
-        MathToolStepDefinition.point('选择切点'),
+        MathToolStepDefinition.point('选择圆锥曲线上的点、外部点或函数横坐标'),
         MathToolStepDefinition.object('选择曲线'),
       ],
+      wired: true,
     ),
     Math2DToolId.locus: Math2DToolInfo(
       Math2DToolId.locus,
@@ -506,9 +520,10 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.construction,
       Icons.route,
       steps: [
-        MathToolStepDefinition.point('选择运动点'),
-        MathToolStepDefinition.point('选择驱动点'),
+        MathToolStepDefinition.point('选择依赖驱动点的轨迹点'),
+        MathToolStepDefinition.point('选择路径上的驱动点'),
       ],
+      wired: true,
     ),
     Math2DToolId.segment: Math2DToolInfo(
       Math2DToolId.segment,
@@ -583,9 +598,10 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.lines,
       Icons.swap_horiz,
       steps: [
-        MathToolStepDefinition.point('选择曲线外一点'),
+        MathToolStepDefinition.point('选择点或方向直线'),
         MathToolStepDefinition.object('选择圆锥曲线'),
       ],
+      wired: true,
     ),
     Math2DToolId.polyline: Math2DToolInfo(
       Math2DToolId.polyline,
@@ -648,6 +664,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择圆心'),
         MathToolStepDefinition.point('选择圆周点'),
       ],
+      wired: true,
     ),
     Math2DToolId.circleByRadius: Math2DToolInfo(
       Math2DToolId.circleByRadius,
@@ -655,9 +672,11 @@ abstract final class Math2DToolCatalog {
       Math2DToolGroup.circles,
       Icons.radio_button_unchecked,
       steps: [
+        MathToolStepDefinition.point('选择半径起点'),
+        MathToolStepDefinition.point('选择半径终点'),
         MathToolStepDefinition.point('选择圆心'),
-        MathToolStepDefinition.number('输入半径'),
       ],
+      wired: true,
     ),
     Math2DToolId.semicircle: Math2DToolInfo(
       Math2DToolId.semicircle,
@@ -668,6 +687,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第一个端点'),
         MathToolStepDefinition.point('选择第二个端点'),
       ],
+      wired: true,
     ),
     Math2DToolId.circleCenterRadius: Math2DToolInfo(
       Math2DToolId.circleCenterRadius,
@@ -678,6 +698,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择圆心'),
         MathToolStepDefinition.number('输入半径'),
       ],
+      wired: true,
     ),
     Math2DToolId.circleThreePoints: Math2DToolInfo(
       Math2DToolId.circleThreePoints,
@@ -689,6 +710,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第二个点'),
         MathToolStepDefinition.point('选择第三个点'),
       ],
+      wired: true,
     ),
     Math2DToolId.arc: Math2DToolInfo(
       Math2DToolId.arc,
@@ -700,13 +722,19 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择起点'),
         MathToolStepDefinition.point('选择终点'),
       ],
+      wired: true,
     ),
     Math2DToolId.circumcircleArc: Math2DToolInfo(
       Math2DToolId.circumcircleArc,
       '外接圆弧',
       Math2DToolGroup.circles,
       Icons.draw,
-      steps: [MathToolStepDefinition.point('选择三个圆弧点')],
+      steps: [
+        MathToolStepDefinition.point('选择弧起点'),
+        MathToolStepDefinition.point('选择弧上经过点'),
+        MathToolStepDefinition.point('选择弧终点'),
+      ],
+      wired: true,
     ),
     Math2DToolId.circularSector: Math2DToolInfo(
       Math2DToolId.circularSector,
@@ -718,13 +746,19 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择起点'),
         MathToolStepDefinition.point('选择终点'),
       ],
+      wired: true,
     ),
     Math2DToolId.circumcircleSector: Math2DToolInfo(
       Math2DToolId.circumcircleSector,
       '外接扇形',
       Math2DToolGroup.circles,
       Icons.pie_chart,
-      steps: [MathToolStepDefinition.point('选择三个扇形边界点')],
+      steps: [
+        MathToolStepDefinition.point('选择弧起点'),
+        MathToolStepDefinition.point('选择弧上经过点'),
+        MathToolStepDefinition.point('选择弧终点'),
+      ],
+      wired: true,
     ),
     Math2DToolId.ellipse: Math2DToolInfo(
       Math2DToolId.ellipse,
@@ -736,13 +770,21 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第二个焦点'),
         MathToolStepDefinition.point('选择椭圆上的点'),
       ],
+      wired: true,
     ),
     Math2DToolId.conic: Math2DToolInfo(
       Math2DToolId.conic,
       '圆锥曲线',
       Math2DToolGroup.conics,
       Icons.functions,
-      steps: [MathToolStepDefinition.point('选择五个不共线的点')],
+      steps: [
+        MathToolStepDefinition.point('选择第一个点'),
+        MathToolStepDefinition.point('选择第二个点'),
+        MathToolStepDefinition.point('选择第三个点'),
+        MathToolStepDefinition.point('选择第四个点'),
+        MathToolStepDefinition.point('选择第五个点'),
+      ],
+      wired: true,
     ),
     Math2DToolId.parabola: Math2DToolInfo(
       Math2DToolId.parabola,
@@ -753,6 +795,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择焦点'),
         MathToolStepDefinition.object('选择准线'),
       ],
+      wired: true,
     ),
     Math2DToolId.hyperbola: Math2DToolInfo(
       Math2DToolId.hyperbola,
@@ -764,6 +807,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择第二个焦点'),
         MathToolStepDefinition.number('输入焦距差'),
       ],
+      wired: true,
     ),
     Math2DToolId.axialSymmetry: Math2DToolInfo(
       Math2DToolId.axialSymmetry,
@@ -774,6 +818,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.object('选择对象'),
         MathToolStepDefinition.object('选择对称轴'),
       ],
+      wired: true,
     ),
     Math2DToolId.centralSymmetry: Math2DToolInfo(
       Math2DToolId.centralSymmetry,
@@ -784,6 +829,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.object('选择对象'),
         MathToolStepDefinition.point('选择对称中心'),
       ],
+      wired: true,
     ),
     Math2DToolId.translation: Math2DToolInfo(
       Math2DToolId.translation,
@@ -794,6 +840,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.object('选择对象'),
         MathToolStepDefinition.object('选择平移向量'),
       ],
+      wired: true,
     ),
     Math2DToolId.rotation: Math2DToolInfo(
       Math2DToolId.rotation,
@@ -805,6 +852,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择旋转中心'),
         MathToolStepDefinition.angle('输入旋转角度'),
       ],
+      wired: true,
     ),
     Math2DToolId.dilation: Math2DToolInfo(
       Math2DToolId.dilation,
@@ -816,6 +864,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择位似中心'),
         MathToolStepDefinition.number('输入位似比'),
       ],
+      wired: true,
     ),
     Math2DToolId.inversion: Math2DToolInfo(
       Math2DToolId.inversion,
@@ -827,6 +876,7 @@ abstract final class Math2DToolCatalog {
         MathToolStepDefinition.point('选择反演中心'),
         MathToolStepDefinition.number('输入反演半径'),
       ],
+      wired: true,
     ),
     Math2DToolId.pen: Math2DToolInfo(
       Math2DToolId.pen,
@@ -920,6 +970,37 @@ abstract final class Math2DToolCatalog {
     Math2DToolId.angleBisector,
     Math2DToolId.fixedLengthSegment,
     Math2DToolId.equalVector,
+    Math2DToolId.intersectionPoint,
+    Math2DToolId.extremum,
+    Math2DToolId.zero,
+    Math2DToolId.bestFitLine,
+    Math2DToolId.angle,
+    Math2DToolId.distance,
+    Math2DToolId.area,
+    Math2DToolId.fixedAngle,
+    Math2DToolId.slope,
+    Math2DToolId.tangent,
+    Math2DToolId.locus,
+    Math2DToolId.polarDiameter,
+    Math2DToolId.circleCenterPoint,
+    Math2DToolId.circleByRadius,
+    Math2DToolId.semicircle,
+    Math2DToolId.circleCenterRadius,
+    Math2DToolId.circleThreePoints,
+    Math2DToolId.arc,
+    Math2DToolId.circumcircleArc,
+    Math2DToolId.circularSector,
+    Math2DToolId.circumcircleSector,
+    Math2DToolId.ellipse,
+    Math2DToolId.conic,
+    Math2DToolId.parabola,
+    Math2DToolId.hyperbola,
+    Math2DToolId.axialSymmetry,
+    Math2DToolId.centralSymmetry,
+    Math2DToolId.translation,
+    Math2DToolId.rotation,
+    Math2DToolId.dilation,
+    Math2DToolId.inversion,
   };
   static List<Math2DToolInfo> forGroup(
     Math2DToolGroup group, {

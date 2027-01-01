@@ -1,0 +1,289 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:visual_math/src/models/math_2d_advanced.dart';
+import 'package:visual_math/src/models/math_2d_construction.dart';
+import 'package:visual_math/src/models/math_2d_tool.dart';
+import 'package:visual_math/src/models/math_document_content.dart';
+import 'package:visual_math/src/widgets/math_canvas.dart';
+
+typedef T = Math2DToolId;
+typedef R = MathSceneRecord;
+typedef C = Math2DConstruction;
+void main() {
+  final batches = <List<R>>[];
+  Future<void> open(
+    WidgetTester tester,
+    T t, [
+    List<R> records = const [],
+    String? fn,
+  ]) async {
+    batches.clear();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 400,
+            child: MathCanvas(
+              key: ValueKey(t),
+              initialExpression: fn,
+              constructionRecords: records,
+              constructionTool: t,
+              onConstructionCommitted: batches.add,
+              onConstructionUpdated: (r) => batches.add([r]),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  const o = Offset(160, 200),
+      x = Offset(208, 200),
+      w = Offset(112, 200),
+      y = Offset(160, 152),
+      s = Offset(160, 248),
+      edge = Offset(240, 200);
+  testWidgets('an exact rotated point wins over a nearby source', (
+    tester,
+  ) async {
+    final a = C.point('a', const Math2DPoint(3, 0));
+    final center = C.point('center', const Math2DPoint(0, 0));
+    final rotated = AdvancedScene.record('rotated', T.rotation, [
+      a,
+      center,
+    ], 10);
+    await open(tester, T.circleCenterPoint, [a, center, rotated]);
+    await tester.tapAt(o + Offset.fromDirection(-math.pi / 18, 48));
+    await tester.pumpAndSettle();
+    await tester.tapAt(y);
+    await tester.pumpAndSettle();
+    expect(batches.single.last.dependencyIds.first, rotated.id);
+  });
+
+  testWidgets('dragging a radius recomputes area through undo and restore', (
+    tester,
+  ) async {
+    await open(tester, T.circleCenterPoint);
+    await tester.tapAt(o);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('选择圆周点'), findsOneWidget);
+    await tester.tapAt(x);
+    await tester.pumpAndSettle();
+    final history = MathSceneHistory(batches.single);
+    await open(tester, T.area, history.records);
+    await tester.tapAt(y);
+    await tester.pumpAndSettle();
+    history.putAll(batches.single);
+    final area = history.records.last;
+    double value() =>
+        AdvancedScene(history.records.map((r) => R.fromJson(r.toJson())))
+            .resolve(area)!
+            .value!;
+    expect(value(), closeTo(9 * math.pi, 1e-7));
+    await open(tester, T.move, history.records);
+    await tester.dragFrom(x, const Offset(32, 0));
+    await tester.pumpAndSettle();
+    history.putAll(batches.single);
+    expect(value(), closeTo(25 * math.pi, 1e-7));
+    expect(history.undo(), isTrue);
+    expect(value(), closeTo(9 * math.pi, 1e-7));
+    expect(history.redo(), isTrue);
+    expect(value(), closeTo(25 * math.pi, 1e-7));
+  });
+
+  testWidgets(
+    'all 31 advanced gestures commit their selected dependencies on a narrow canvas',
+    (tester) async {
+      final a = C.point('a', const Math2DPoint(-3, 0)),
+          b = C.point('b', const Math2DPoint(3, 0)),
+          p = C.point('p', const Math2DPoint(0, 3)),
+          center = C.point('o', const Math2DPoint(0, 0));
+      final line = C.path(id: 'line', tool: T.line, points: [a, b]);
+      final circle = AdvancedScene.record('circle', T.circleCenterPoint, [
+        center,
+        b,
+      ], null);
+      final driver = C.constrainToPath(
+        'driver',
+        const Math2DPoint(0, 0),
+        line,
+        [a, b, line],
+      );
+      final mid = C.midpoint('mid', driver, p);
+      final done = <T>{};
+      Future<void> play(
+        T t,
+        List<Offset> taps, {
+        String? number,
+        List<R> records = const [],
+        String? fn,
+      }) async {
+        await open(tester, t, records, fn);
+        for (final at in taps) {
+          await tester.tapAt(at);
+          await tester.pumpAndSettle();
+        }
+        if (number != null) {
+          await tester.enterText(find.byType(TextField), number);
+          await tester.tap(find.text('确定'));
+          await tester.pumpAndSettle();
+        }
+        expect(batches, hasLength(1), reason: t.name);
+        expect(batches.single.last.payload['tool'], t.name);
+        final history = MathSceneHistory(records)..putAll(batches.single);
+        expect(history.undo(), isTrue);
+        expect(history.records, records);
+        expect(history.redo(), isTrue);
+        if (fn == null) {
+          final restored = history.records
+              .map((r) => R.fromJson(r.toJson()))
+              .toList();
+          expect(
+            AdvancedScene(restored).resolve(restored.last),
+            isNotNull,
+            reason: t.name,
+          );
+          await open(tester, T.move, restored);
+        }
+        done.add(t);
+      }
+
+      for (final t in [T.circleCenterPoint, T.semicircle, T.distance]) {
+        await play(t, [o, x]);
+      }
+      for (final t in [
+        T.circleByRadius,
+        T.circleThreePoints,
+        T.arc,
+        T.circumcircleArc,
+        T.circularSector,
+        T.circumcircleSector,
+        T.angle,
+      ]) {
+        await play(t, [o, x, y]);
+      }
+      await play(T.circleCenterRadius, [o], number: '3');
+      await play(T.fixedAngle, [x, o], number: '90');
+      await play(T.ellipse, [w, x, y]);
+      final ellipse = AdvancedScene.record('ellipse', T.ellipse, [
+        a,
+        b,
+        p,
+      ], null);
+      await open(tester, T.distance, [a, b, p, ellipse]);
+      await tester.tapAt(s);
+      await tester.pumpAndSettle();
+      expect(batches.single.single.dependencyIds, ['ellipse']);
+      await play(T.hyperbola, [w, x], number: '2');
+      await play(T.conic, [w, y, x, s, const Offset(189, 162)]);
+      await play(T.parabola, [y, edge], records: [a, b, line]);
+      await play(T.slope, [edge], records: [a, b, line]);
+      final tangent = AdvancedScene.record('tangent', T.tangent, [
+        p,
+        circle,
+      ], null);
+      await open(tester, T.slope, [center, b, p, circle, tangent]);
+      await tester.tapAt(const Offset(240, 152));
+      await tester.pumpAndSettle();
+      final slope = batches.single.single;
+      expect(
+        AdvancedScene([
+          center,
+          b,
+          p.copyWith(parameters: {'x': 0, 'y': 5}),
+          circle,
+          tangent,
+          slope,
+        ]).resolve(slope)?.value,
+        isNotNull,
+      );
+      await play(T.area, [y], records: [center, b, circle]);
+      await play(
+        T.bestFitLine,
+        [y],
+        records: [
+          a,
+          b,
+          p,
+          C.pointList('list', [a, b, p]),
+        ],
+      );
+      for (final t in [T.tangent, T.polarDiameter]) {
+        await play(t, [edge, y], records: [center, b, circle]);
+      }
+      await play(
+        T.intersectionPoint,
+        [edge, y],
+        records: [a, b, center, line, circle],
+      );
+      await play(
+        T.locus,
+        [const Offset(160, 176), o],
+        records: [a, b, line, p, driver, mid],
+      );
+      await play(T.axialSymmetry, [y, edge], records: [a, b, p, line]);
+      await play(
+        T.translation,
+        [y, o],
+        records: [
+          a,
+          b,
+          p,
+          C.path(id: 'v', tool: T.vector, points: [a, b]),
+        ],
+      );
+      final measuredSlope = AdvancedScene.record('slope', T.slope, [
+        line,
+      ], null);
+      await play(
+        T.rotation,
+        [o, y],
+        records: [a, b, p, line, measuredSlope],
+        number: '90',
+      );
+      await play(T.centralSymmetry, [y, o], records: [p]);
+      for (final t in [T.inversion, T.rotation, T.dilation]) {
+        await play(t, [y, o], records: [p], number: '2');
+      }
+      await open(tester, T.intersectionPoint, [
+        a,
+        b,
+        center,
+        line,
+        circle,
+      ], '0.5');
+      await tester.tapAt(const Offset(160, 192));
+      await tester.pumpAndSettle();
+      await tester.tapAt(y);
+      await tester.pumpAndSettle();
+      expect(batches.single.single.dependencyIds, ['circle']);
+      await play(T.zero, [const Offset(160, 175)], fn: '100*x');
+      for (final t in [T.zero, T.extremum]) {
+        await play(t, [o], fn: 'x^2');
+      }
+      expect(done, hasLength(31));
+    },
+  );
+  testWidgets(
+    'radius validation retains dialog and cancellation discards pending center',
+    (tester) async {
+      await open(tester, T.circleCenterRadius);
+      await tester.tapAt(o);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '-1');
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(batches, isEmpty);
+      await tester.tapAt(x);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+    },
+  );
+}

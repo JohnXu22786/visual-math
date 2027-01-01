@@ -37,7 +37,7 @@ void main() {
       }),
     );
     expect(Math2DToolCatalog.visibleIds, Math2DToolCatalog.wiredIds);
-    expect(Math2DToolCatalog.search('圆', wiredOnly: true), isEmpty);
+    expect(Math2DToolCatalog.search('圆', wiredOnly: true), isNotEmpty);
     expect(
       Math2DToolCatalog.search('椭圆', wiredOnly: false).single.id,
       Math2DToolId.ellipse,
@@ -50,7 +50,7 @@ void main() {
 
   test('construction steps retain typed inputs', () {
     final angle = Math2DToolCatalog.all[Math2DToolId.fixedAngle]!;
-    expect(angle.steps, hasLength(2));
+    expect(angle.steps, hasLength(3));
     expect(angle.steps.last.inputType, MathToolStepInputType.angle);
     final text = Math2DToolCatalog.all[Math2DToolId.text]!;
     expect(text.steps.last.inputType, MathToolStepInputType.text);
