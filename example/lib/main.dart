@@ -13,6 +13,7 @@ import 'package:visual_math/visual_math.dart';
 import 'settings_backup.dart';
 import 'startup_sequence_controller.dart';
 import 'update_checker.dart';
+import 'update_architecture.dart';
 import 'update_dialog.dart';
 import 'linux_installation.dart';
 
@@ -28,6 +29,7 @@ class VisualMathExampleApp extends StatefulWidget {
     this.documentStorage = const MathDrawingStorage(),
     this.startupAudit,
     this.releaseFetcher,
+    this.downloadFactory,
     this.linuxInstallGuideDetector,
   });
 
@@ -37,6 +39,7 @@ class VisualMathExampleApp extends StatefulWidget {
   )?
   startupAudit;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
+  final UpdateDownloadController Function(ReleaseAsset asset)? downloadFactory;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
   @override
@@ -245,6 +248,7 @@ class _VisualMathExampleAppState extends State<VisualMathExampleApp> {
                   _isEnglish,
                 ),
                 releaseFetcher: widget.releaseFetcher,
+                downloadFactory: widget.downloadFactory,
                 linuxInstallGuideDetector: widget.linuxInstallGuideDetector,
               )
             : VisualMathStartupPage(
@@ -339,6 +343,7 @@ class _VisualMathShell extends StatefulWidget {
     required this.onMathematicalModeChanged,
     required this.readSavedSettings,
     this.releaseFetcher,
+    this.downloadFactory,
     this.warningSummary,
     this.linuxInstallGuideDetector,
   });
@@ -352,6 +357,7 @@ class _VisualMathShell extends StatefulWidget {
   final Future<void> Function(bool) onMathematicalModeChanged;
   final Future<VisualMathAppSettings> Function() readSavedSettings;
   final Future<GithubReleaseInfo> Function()? releaseFetcher;
+  final UpdateDownloadController Function(ReleaseAsset asset)? downloadFactory;
   final String? warningSummary;
   final LinuxInstallGuide Function()? linuxInstallGuideDetector;
 
@@ -720,7 +726,11 @@ class _VisualMathShellState extends State<_VisualMathShell> {
         onMathematicalModeChanged: widget.onMathematicalModeChanged,
         readSavedSettings: widget.readSavedSettings,
         onNoticeSuppressionChanged: _syncRuntimeNoticeSuppression,
+        onUpdateStateChanged: () {
+          if (mounted) setState(() {});
+        },
         releaseFetcher: widget.releaseFetcher,
+        downloadFactory: widget.downloadFactory,
         linuxInstallGuideDetector: widget.linuxInstallGuideDetector,
       ),
     ];
@@ -737,6 +747,8 @@ class _VisualMathShellState extends State<_VisualMathShell> {
           children: [
             if (_showRuntimeNotice && runtimeNoticeHasRoom)
               _runtimeNotice(context),
+            if (_settings.currentState?._updateBanner case final banner?)
+              banner,
             if (warning != null && !compactWarning)
               Container(
                 width: double.infinity,

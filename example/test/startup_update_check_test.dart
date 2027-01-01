@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -163,6 +164,297 @@ void main() {
     }),
   );
 
+  for (final failed in [false, true]) {
+    testWidgets(
+      'background completion notice appears once after resume, failed=$failed',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final release = GithubReleaseInfo.parse({
+          'tag_name': 'v99.0.0',
+          'html_url':
+              'https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0',
+          'body': 'Release notes',
+          'assets': [
+            {
+              'name': 'visual-math-linux-x64-release-v99.0.0.zip',
+              'browser_download_url': 'https://github.com/JohnXu22786/visual-math/releases/download/v99.0.0/visual-math-linux-x64-release-v99.0.0.zip',
+              'size': 1,
+              'digest': 'sha256:${'0' * 64}',
+            },
+          ],
+        });
+        final download = _BackgroundDownload(release.assets.single);
+        await _pumpToShell(
+          tester,
+          VisualMathExampleApp(
+            startupAudit: (_) async =>
+                const MathDrawingStoreAudit(documents: [], findings: []),
+            releaseFetcher: () async => release,
+            downloadFactory: (_) => download,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Download update'));
+        await tester.pump();
+        await tester.tap(find.text('Background download'));
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        download.finish(failed);
+        await tester.pump();
+        final action = find.text(failed ? 'Retry' : 'View');
+        expect(action, findsNothing);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(action, findsOneWidget);
+        expect(
+          find.text(
+            failed ? 'Update 99.0.0 download failed' : 'Update 99.0.0 is ready',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(find.text(failed ? 'Retry' : 'Open package'), findsOneWidget);
+        await tester.tap(
+          failed ? find.text('Later').last : find.text('Install later'),
+        );
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(action, findsNothing);
+        await _settings(tester);
+        await _check(tester);
+        await tester.pumpAndSettle();
+        expect(find.text(failed ? 'Retry' : 'Open package'), findsOneWidget);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
+
+  testWidgets('cancelled foreground download never emits a completion notice', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final release = GithubReleaseInfo.parse({
+      'tag_name': 'v99.0.0',
+      'html_url':
+          'https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0',
+      'body': 'Release notes',
+      'assets': [
+        {
+          'name': 'visual-math-linux-x64-release-v99.0.0.zip',
+          'browser_download_url': 'https://github.com/JohnXu22786/visual-math/releases/download/v99.0.0/visual-math-linux-x64-release-v99.0.0.zip',
+          'size': 1,
+          'digest': 'sha256:${'0' * 64}',
+        },
+      ],
+    });
+    final download = _BackgroundDownload(release.assets.single);
+    await _pumpToShell(
+      tester,
+      VisualMathExampleApp(
+        startupAudit: (_) async =>
+            const MathDrawingStoreAudit(documents: [], findings: []),
+        releaseFetcher: () async => release,
+        downloadFactory: (_) => download,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download update'));
+    await tester.pump();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(download.error, isNull);
+    expect(download.localPath, isNull);
+    expect(find.text('View'), findsNothing);
+    expect(find.text('Retry'), findsNothing);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets(
+    'new release without a matching asset drops the previous package',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      final releaseWithAsset = GithubReleaseInfo.parse({
+        'tag_name': 'v99.0.0',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0',
+        'body': 'Release notes',
+        'assets': [
+          {
+            'name': 'visual-math-linux-x64-release-v99.0.0.zip',
+            'browser_download_url': 'https://github.com/JohnXu22786/visual-math/releases/download/v99.0.0/visual-math-linux-x64-release-v99.0.0.zip',
+            'size': 1,
+            'digest': 'sha256:${'0' * 64}',
+          },
+        ],
+      });
+      final releaseWithoutAsset = GithubReleaseInfo.parse({
+        'tag_name': 'v99.1.0',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v99.1.0',
+        'body': 'New release notes',
+      });
+      var calls = 0;
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async =>
+              ++calls <= 2 ? releaseWithAsset : releaseWithoutAsset,
+          downloadFactory: (_) =>
+              _ReadyDownload(releaseWithAsset.assets.single),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download update'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Install later'));
+      await tester.pumpAndSettle();
+      await _settings(tester);
+      await _reveal(tester, _checkLabel);
+      await tester.tap(find.byTooltip('Check again'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Open package'), findsOneWidget);
+      await tester.tap(find.text('Install later'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Check again'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Update available'), findsOneWidget);
+      expect(find.text('Open release page'), findsOneWidget);
+      expect(find.text('Open package'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'refresh keeps an active background package attached to its release',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      GithubReleaseInfo release(String version) => GithubReleaseInfo.parse({
+        'tag_name': 'v$version',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v$version',
+        'body': 'Release notes',
+        'assets': [
+          {
+            'name': 'visual-math-linux-x64-release-v$version.zip',
+            'browser_download_url':
+                'https://github.com/JohnXu22786/visual-math/releases/download/v$version/visual-math-linux-x64-release-v$version.zip',
+            'size': 1,
+            'digest': 'sha256:${'0' * 64}',
+          },
+        ],
+      });
+      final downloads = <_BackgroundDownload>[];
+      var checks = 0;
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async =>
+              ++checks == 1 ? release('99.0.0') : release('99.1.0'),
+          downloadFactory: (asset) {
+            final controller = _BackgroundDownload(asset);
+            downloads.add(controller);
+            return controller;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download update'));
+      await tester.pump();
+      await tester.tap(find.text('Background download'));
+      await tester.pumpAndSettle();
+      await _settings(tester);
+      await _reveal(tester, _checkLabel);
+      await tester.tap(find.byTooltip('Check again'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(downloads, hasLength(1));
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.textContaining('still in progress'), findsOneWidget);
+      downloads.single.cancel();
+      await tester.pump();
+      expect(find.textContaining('still in progress'), findsNothing);
+      expect(downloads, hasLength(1));
+      expect(downloads.single.localPath, isNull);
+      expect(find.text('View'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'reopening an active background download suppresses its later notice',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      final release = GithubReleaseInfo.parse({
+        'tag_name': 'v99.0.0',
+        'html_url':
+            'https://github.com/JohnXu22786/visual-math/releases/tag/v99.0.0',
+        'body': 'Release notes',
+        'assets': [
+          {
+            'name': 'visual-math-linux-x64-release-v99.0.0.zip',
+            'browser_download_url': 'https://github.com/JohnXu22786/visual-math/releases/download/v99.0.0/visual-math-linux-x64-release-v99.0.0.zip',
+            'size': 1,
+            'digest': 'sha256:${'0' * 64}',
+          },
+        ],
+      });
+      late _BackgroundDownload download;
+      await _pumpToShell(
+        tester,
+        VisualMathExampleApp(
+          startupAudit: (_) async =>
+              const MathDrawingStoreAudit(documents: [], findings: []),
+          releaseFetcher: () async => release,
+          downloadFactory: (asset) => download = _BackgroundDownload(asset),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download update'));
+      await tester.pump();
+      await tester.tap(find.text('Background download'));
+      await tester.pumpAndSettle();
+      await _settings(tester);
+      await _reveal(tester, 'Preview Updates');
+      await tester.tap(find.byType(Switch));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _reveal(tester, _checkLabel);
+      await tester.tap(find.text(_checkLabel));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Downloading update'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      download.finish(false);
+      await tester.pumpAndSettle();
+      expect(find.text('Update ready'), findsOneWidget);
+      expect(find.text('Open package'), findsOneWidget);
+      expect(find.text('View'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   testWidgets('cached preview opt-out clears badge and permits stable check', (
     tester,
   ) async {
@@ -185,16 +477,12 @@ void main() {
         expect(requests, 1);
         await _settings(tester);
         await _reveal(tester, _checkLabel);
-        expect(find.text('Version 99.0.0-beta is available'), findsOneWidget);
+        expect(find.text('Update 99.0.0-beta available'), findsOneWidget);
         await _toggle(tester, switchControl: true);
         expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
         await _reveal(tester, _checkLabel);
-        expect(find.text('Version 99.0.0-beta is available'), findsNothing);
-        expect(
-          find.text('Current version v$visualMathVersion'),
-          findsOneWidget,
-        );
-        await _check(tester);
+        expect(find.text('Update 99.0.0-beta available'), findsNothing);
+        expect(find.text('You are using the latest version.'), findsOneWidget);
         await tester.pump(const Duration(milliseconds: 300));
         expect(stableRequests, 1);
         expect(find.text('Update available'), findsNothing);
@@ -233,7 +521,6 @@ void main() {
         await _settings(tester);
         await _expectChecking(tester, true);
         await _toggle(tester);
-        await _check(tester);
         expect(stableRequests, 1);
         old.complete(_releaseListResponse());
         await tester.pump();
@@ -243,11 +530,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await _expectChecking(tester, false);
-        expect(find.text('Version 99.0.0-beta is available'), findsNothing);
-        expect(
-          find.text('Current version v$visualMathVersion'),
-          findsOneWidget,
-        );
+        expect(find.text('Update 99.0.0-beta available'), findsNothing);
+        expect(find.text('You are using the latest version.'), findsOneWidget);
       },
       () => MockClient((request) {
         expect(request.url.path, endsWith('/releases'));
@@ -280,14 +564,11 @@ void main() {
               );
               await _settings(tester);
               await _toggle(tester);
-              await _check(tester);
               expect(previewCalls, 1);
               await _expectChecking(tester, true);
               await _toggle(tester, switchControl: true);
-              await _expectChecking(tester, false);
-              await _check(tester);
-              expect(stableCalls, 2);
               await _expectChecking(tester, true);
+              expect(stableCalls, 2);
               void finishOld() {
                 if (staleError) {
                   old.completeError(StateError('stale preview failed'));
@@ -320,11 +601,8 @@ void main() {
               await tester.tap(find.text('Later'));
               await tester.pump(const Duration(milliseconds: 300));
               await _expectChecking(tester, false);
-              expect(find.text('Version 98.0.0 is available'), findsOneWidget);
-              expect(
-                find.text('Version 99.0.0-beta is available'),
-                findsNothing,
-              );
+              expect(find.text('Update 98.0.0 available'), findsOneWidget);
+              expect(find.text('Update 99.0.0-beta available'), findsNothing);
             },
             () => MockClient((request) {
               expect(request.url.path, endsWith('/releases'));
@@ -361,7 +639,6 @@ void main() {
         );
         await _settings(tester);
         await _toggle(tester);
-        await _check(tester);
         expect(previewRequests, 1);
         old.complete(_releaseListResponse(stableVersion: '98.0.0'));
         await tester.pump();
@@ -374,7 +651,7 @@ void main() {
         await tester.tap(find.text('Later'));
         await tester.pump(const Duration(milliseconds: 300));
         await _expectChecking(tester, false);
-        expect(find.text('Version 99.0.0-beta is available'), findsOneWidget);
+        expect(find.text('Update 99.0.0-beta available'), findsOneWidget);
       },
       () => MockClient((request) {
         expect(request.url.path, endsWith('/releases'));
@@ -569,12 +846,11 @@ void main() {
             );
             await _settings(tester);
             await _toggle(tester);
-            await _check(tester);
             expect(store.calls, [true]);
             expect(previewRequests, 1);
             await _expectChecking(tester, true);
             expect(find.text('Update available'), findsNothing);
-            expect(find.text('Version 99.0.0-beta is available'), findsNothing);
+            expect(find.text('Update 99.0.0-beta available'), findsNothing);
             expect((await store.persisted())[_previewKey], isFalse);
 
             if (throws) {
@@ -586,7 +862,7 @@ void main() {
             await tester.pump(const Duration(milliseconds: 300));
             await _expectChecking(tester, false);
             expect(find.text('Update available'), findsNothing);
-            expect(find.text('Version 99.0.0-beta is available'), findsNothing);
+            expect(find.text('Update 99.0.0-beta available'), findsNothing);
             expect(
               find.text('Current version v$visualMathVersion'),
               findsOneWidget,
@@ -596,7 +872,6 @@ void main() {
             expect(tester.widget<Switch>(_previewSwitch()).value, isFalse);
 
             await _toggle(tester, switchControl: true);
-            await _check(tester);
             expect(store.calls, [true, true]);
             expect(previewRequests, 2);
             await _expectChecking(tester, true);
@@ -609,10 +884,7 @@ void main() {
             await tester.tap(find.text('Later'));
             await tester.pump(const Duration(milliseconds: 300));
             await _expectChecking(tester, false);
-            expect(
-              find.text('Version 99.0.0-beta is available'),
-              findsOneWidget,
-            );
+            expect(find.text('Update 99.0.0-beta available'), findsOneWidget);
           },
           () => MockClient((request) async {
             expect(request.url.path, endsWith('/releases'));
@@ -802,7 +1074,7 @@ void main() {
     await tester.tap(find.text('Check for updates'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(checks, 2);
+    expect(checks, 1);
     expect(find.text('Update available'), findsOneWidget);
   });
 }
@@ -826,4 +1098,40 @@ class _NoopWebView extends PlatformInAppWebViewWidget {
 
   @override
   void dispose() {}
+}
+
+class _BackgroundDownload extends UpdateDownloadController {
+  _BackgroundDownload(super.asset);
+
+  @override
+  Future<void> download() async {
+    downloading = true;
+    notifyListeners();
+  }
+
+  @override
+  void cancel() {
+    downloading = false;
+    notifyListeners();
+  }
+
+  void finish(bool failed) {
+    downloading = false;
+    if (failed) {
+      error = 'failure';
+    } else {
+      localPath = '/verified';
+    }
+    notifyListeners();
+  }
+}
+
+class _ReadyDownload extends UpdateDownloadController {
+  _ReadyDownload(super.asset);
+
+  @override
+  Future<void> download() async {
+    localPath = '/verified';
+    notifyListeners();
+  }
 }

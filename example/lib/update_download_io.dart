@@ -19,6 +19,7 @@ class UpdateDownloadController extends ChangeNotifier {
   final http.Client Function() _clientFactory;
   final Future<String> Function() _cacheDirectory;
   bool downloading = false;
+  bool verifying = false;
   int received = 0;
   int? total;
   String? error;
@@ -39,6 +40,7 @@ class UpdateDownloadController extends ChangeNotifier {
   Future<void> download() async {
     if (downloading) return;
     downloading = true;
+    verifying = false;
     error = null;
     received = 0;
     total = asset.size;
@@ -82,12 +84,15 @@ class UpdateDownloadController extends ChangeNotifier {
         await output.close();
       }
       digestInput.close();
+      verifying = true;
+      _notify();
       if (received != asset.size ||
           digestSink.digest?.toString() != asset.sha256) {
         throw const FormatException(
           'Downloaded package integrity check failed.',
         );
       }
+      if (_cancelled) throw const _DownloadCancelled();
       localPath = file.path;
       staging = null;
     } on _DownloadCancelled {
@@ -106,6 +111,7 @@ class UpdateDownloadController extends ChangeNotifier {
         }
       }
       downloading = false;
+      verifying = false;
       _notify();
     }
   }
