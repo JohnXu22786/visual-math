@@ -694,6 +694,9 @@ void main() {
     );
     final endpoint = construction.first;
     final path = construction.last;
+    final fartherDirection = direction.copyWith(
+      parameters: const {'x': 3, 'y': 0},
+    );
     final updates = <MathSceneRecord>[];
     await tester.pumpWidget(
       MaterialApp(
@@ -702,7 +705,7 @@ void main() {
             width: 400,
             height: 240,
             child: MathCanvas(
-              constructionRecords: [first, endpoint, direction, path],
+              constructionRecords: [first, endpoint, fartherDirection, path],
               constructionTool: Math2DToolId.move,
               onConstructionUpdated: updates.add,
             ),
@@ -713,12 +716,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.dragFrom(
       tester.getTopLeft(find.byType(MathCanvas)) + const Offset(240, 120),
-      const Offset(20, 0),
+      const Offset(40, 0),
     );
     await tester.pump();
     expect(updates, hasLength(1));
     expect(updates.single.id, 'direction');
-    expect(updates.single.parameters['x'], greaterThan(2));
+    expect(updates.single.parameters['x'], greaterThan(3));
   });
 
   testWidgets('rigid polygon vertex cannot attach to an unrelated path', (
