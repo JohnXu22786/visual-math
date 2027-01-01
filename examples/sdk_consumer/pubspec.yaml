@@ -11,6 +11,9 @@ dependencies:
     sdk: flutter
   visual_math:
     path: ../..
+  flutter_localizations:
+    sdk: flutter
+  intl: any
 
 dev_dependencies:
   flutter_test:

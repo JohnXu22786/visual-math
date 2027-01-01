@@ -68,7 +68,7 @@ jobs:
             '
 
   android:
-    name: Android emulator integration (airplane mode)
+    name: Android KVM integration (airplane mode)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -115,23 +115,36 @@ jobs:
       - name: Resolve Android host dependencies
         working-directory: examples/sdk_consumer
         run: flutter pub get
-      - name: Run offline host integration test on Android
+      - name: Grant this runner account access to KVM
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          ls -l /dev/kvm
+      - name: Prepare paired Stroom smoke when requested
+        id: stroom-smoke
+        run: python3 examples/sdk_consumer/tool/prepare_stroom_smoke.py
+      - name: Run offline host integration test on accelerated Android
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          ANDROID_I_WANT_MY_TCG: yes
+          STROOM_SMOKE_ENABLED: ${{ steps.stroom-smoke.outputs.enabled }}
         with:
-          # The API 35 Google APIs Pixel 6 image intermittently spent over
-          # 15 minutes booting under TCG and crashed before the test started.
-          # This offline canvas smoke needs no Google APIs components.
-          api-level: 30
-          target: default
+          api-level: 35
+          target: google_apis
           arch: x86_64
-          profile: pixel_2
+          profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -no-snapshot-save
+          disable-linux-hw-accel: false
+          emulator-options: -accel on -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -no-snapshot-save
           emulator-boot-timeout: 900
-          script: |
-            adb shell cmd connectivity airplane-mode enable
-            adb shell svc wifi disable
-            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "1"
-            cd examples/sdk_consumer && flutter test --no-pub integration_test/sdk_runtime_test.dart -d emulator-5554 --reporter expanded
+          script: bash examples/sdk_consumer/tool/run_android_smoke.sh
+      - name: Upload Android runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-kvm-runtime-evidence
+          path: |
+            examples/sdk_consumer/artifacts/*.png
+            examples/sdk_consumer/artifacts/*.log
+            examples/sdk_consumer/artifacts/webview-package.txt
+          if-no-files-found: warn
