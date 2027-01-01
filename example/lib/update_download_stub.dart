@@ -11,6 +11,7 @@ class UpdateDownloadController extends ChangeNotifier {
   });
   final ReleaseAsset asset;
   bool downloading = false;
+  bool verifying = false;
   int received = 0;
   int? total;
   String? error;

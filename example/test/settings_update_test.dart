@@ -176,6 +176,39 @@ void main() {
     );
 
     test(
+      'cancel during verification never publishes a ready package',
+      () async {
+        final bytes = [1, 2, 3, 4, 5];
+        final goodAsset = ReleaseAsset(
+          name: 'visual-math-linux-x64-release-v0.2.3.zip',
+          url: Uri.parse(asset['browser_download_url']! as String),
+          size: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+        );
+        final directory = await Directory.systemTemp.createTemp(
+          'vm-update-test',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final controller = UpdateDownloadController(
+          goodAsset,
+          cacheDirectory: () async => directory.path,
+          clientFactory: () =>
+              MockClient((_) async => http.Response.bytes(bytes, 200)),
+        );
+        addTearDown(controller.dispose);
+        controller.addListener(() {
+          if (controller.verifying) controller.cancel();
+        });
+
+        await controller.download();
+
+        expect(controller.error, isNull);
+        expect(controller.localPath, isNull);
+        expect(await directory.list().toList(), isEmpty);
+      },
+    );
+
+    test(
       'discards a package whose digest does not match release metadata',
       () async {
         final bytes = [1, 2, 3];

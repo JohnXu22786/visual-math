@@ -37,7 +37,8 @@ void main() {
 
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Skip this version'));
+    await tester.ensureVisible(find.text('Skip version'));
+    await tester.tap(find.text('Skip version'));
     await tester.pumpAndSettle();
 
     expect(
@@ -58,7 +59,7 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Download'));
+    await tester.tap(find.text('Download update'));
     await tester.pumpAndSettle();
     expect(find.textContaining('temporary failure'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
@@ -66,6 +67,9 @@ void main() {
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(controller.downloadCalls, 2);
+    expect(controller.openCalls, 0);
+    await tester.tap(find.text('Open package'));
+    await tester.pumpAndSettle();
     expect(controller.openCalls, 1);
     expect(
       find.text(
@@ -73,7 +77,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Done'), findsOneWidget);
+    expect(find.text('Install later'), findsOneWidget);
   });
 
   testWidgets(
@@ -85,8 +89,8 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Download'));
-      await tester.tap(find.text('Download'));
+      await tester.tap(find.text('Download update'));
+      await tester.tap(find.text('Download update'));
       await tester.pump();
       expect(controller.downloadCalls, 1);
       expect(find.text('Cancel download'), findsOneWidget);
@@ -97,6 +101,47 @@ void main() {
       expect(controller.downloading, isFalse);
     },
   );
+
+  testWidgets('background download keeps running without opening package', (
+    tester,
+  ) async {
+    final release = _releaseWithSupportedAsset();
+    final controller = _HoldingDownloadController(release.assets.single);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => UpdateDialog(
+                  release: release,
+                  isEnglish: true,
+                  download: controller,
+                  onBackgroundDownload: () => navigator.currentState!.pop(),
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download update'));
+    await tester.pump();
+    await tester.tap(find.text('Download in background'));
+    await tester.pumpAndSettle();
+    expect(find.byType(UpdateDialog), findsNothing);
+    expect(controller.downloading, isTrue);
+    controller.finishReady();
+    await tester.pump();
+    expect(controller.openCalls, 0);
+    expect(controller.localPath, '/verified/package.zip');
+  });
 }
 
 Widget _dialogHost(
@@ -181,6 +226,7 @@ class _HoldingDownloadController extends UpdateDownloadController {
   int downloadCalls = 0;
   int cancelCalls = 0;
   final Completer<void> _download = Completer<void>();
+  int openCalls = 0;
 
   @override
   Future<void> download() async {
@@ -196,5 +242,18 @@ class _HoldingDownloadController extends UpdateDownloadController {
     downloading = false;
     if (!_download.isCompleted) _download.complete();
     notifyListeners();
+  }
+
+  void finishReady() {
+    downloading = false;
+    localPath = '/verified/package.zip';
+    if (!_download.isCompleted) _download.complete();
+    notifyListeners();
+  }
+
+  @override
+  Future<bool> openDownloaded() async {
+    openCalls++;
+    return true;
   }
 }
