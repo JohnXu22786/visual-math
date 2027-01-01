@@ -78,6 +78,14 @@ and height for that mode.
   file to continue editing. A host that supplies its own file controls can
   serialize the controller snapshot with `MathDrawingDocument`.
 
+Function analysis searches the interval visible when you create the
+construction. It refines a grid of 1,024 intervals and merges intersection
+points less than `1e-7` coordinate units apart. Sampling can miss close roots,
+rapid oscillations, sharp discontinuities or contacts so flat that nearby
+values round to the same number. Zoom in and repeat the construction to
+inspect a smaller interval. Nonlinear loci use sampled points. Inverted
+polygon boundaries are drawn without a fill.
+
 See the [workspace acceptance checklist](docs/roadmap/v5-acceptance.md)
 for repeatable examples and the scope of automated checks.
 

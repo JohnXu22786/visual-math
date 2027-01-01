@@ -236,14 +236,24 @@ void main() {
       FileSelectorPlatform.instance = picker;
       addTearDown(() => FileSelectorPlatform.instance = original);
       await show(t, Math2DToolId.image);
-      Future<void> pick() async {
+      Future<void> pick({bool expectImage = false}) async {
         await t.tapAt(const Offset(100, 100));
-        for (var i = 0; i < 12; i++) {
-          await t.runAsync(
-            () => Future.delayed(const Duration(milliseconds: 10)),
+        if (expectImage) {
+          // Native image decoding advances in real time, outside the fake clock.
+          final watch = Stopwatch()..start();
+          while (scene.records.isEmpty &&
+              watch.elapsed < const Duration(seconds: 10)) {
+            await t.runAsync(
+              () => Future.delayed(const Duration(milliseconds: 10)),
+            );
+            await t.pump();
+          }
+          expect(
+            scene.records,
+            hasLength(1),
+            reason: 'The PNG did not finish decoding',
           );
-          await t.pump();
-          if (scene.records.isNotEmpty) break;
+          expect(scene.records.single.kind, 'image');
         }
         await t.pumpAndSettle();
       }
@@ -253,12 +263,13 @@ void main() {
       picker.file = XFile.fromData(Uint8List(2000000));
       await pick();
       expect(scene.records, isEmpty);
+      expect(find.textContaining('无法读取图片'), findsOneWidget);
       picker.file = XFile.fromData(
         base64Decode(
           'iVBORw0KGgoAAAANSUhEUgAACAAAAAQAAQMAAABPySsHAAAAA1BMVEX/AAAZ4gk3AAABFUlEQVR42u3BMQEAAADCoPVP7WENoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG4EPAABuImHAwAAAABJRU5ErkJggg==',
         ),
       );
-      await pick();
+      await pick(expectImage: true);
       reopen();
       await show(t, Math2DToolId.move);
       expect(scene.records.single.parameters['aspect'], .5);
