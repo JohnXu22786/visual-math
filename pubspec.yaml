@@ -35,6 +35,9 @@ dev_dependencies:
 flutter:
   plugin:
     platforms:
+      android:
+        package: dev.visualmath.visual_math
+        pluginClass: VisualMathPlugin
       linux:
         pluginClass: VisualMathPlugin
   assets:

@@ -23,11 +23,12 @@ class LinuxPage implements CanvasController {
 
   Future<void> setFocus(bool focus) => _invoke<void>('focus', [focus]);
 
-  Future<void> loadEditor() => _invoke<void>('editor', [
+  Future<void> loadEditor([
+    String assetPath =
+        'packages/visual_math/assets/vendor/mathlive/editor.html',
+  ]) => _invoke<void>('editor', [
     File(Platform.resolvedExecutable).parent.uri
-        .resolve(
-          'data/flutter_assets/packages/visual_math/assets/vendor/mathlive/editor.html',
-        )
+        .resolve('data/flutter_assets/$assetPath')
         .toString(),
   ]);
 

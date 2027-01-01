@@ -23,6 +23,276 @@ Future<void> _withTargetPlatformOverride(
 }
 
 void main() {
+  testWidgets('Android without INTERNET permission keeps local WebView loads', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    final channel = const MethodChannel('visual_math/android');
+    InAppWebViewPlatform.instance = platform;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => false);
+    addTearDown(() {
+      InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+    final source = TextEditingController(text: 'x');
+
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'Formula',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+    });
+
+    expect(platform.editor, isNotNull);
+    expect(platform.editor!.params.initialSettings?.blockNetworkLoads, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('Android with INTERNET permission leaves network loads open', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    final channel = const MethodChannel('visual_math/android');
+    InAppWebViewPlatform.instance = platform;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => true);
+    addTearDown(() {
+      InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+    final source = TextEditingController(text: 'x');
+    await _withTargetPlatformOverride(TargetPlatform.android, () async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'Formula',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+    });
+
+    expect(platform.editor, isNotNull);
+    expect(platform.editor!.params.initialSettings?.blockNetworkLoads, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('editor retries once then exposes a manual recovery action', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    final statuses = <MathEditorStatus>[];
+    await _withTargetPlatformOverride(TargetPlatform.iOS, () async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              key: key,
+              controller: source,
+              mathematical: true,
+              editorConfig: MathEditorConfig(
+                loadTimeout: const Duration(seconds: 1),
+                onStatusChanged: statuses.add,
+              ),
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'Formula',
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(platform.editors, hasLength(2));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(key.currentState!.failed, isTrue);
+      expect(find.text('重试公式编辑器'), findsOneWidget);
+      await tester.tap(find.text('重试公式编辑器'));
+      await tester.pump();
+      expect(platform.editors, hasLength(3));
+    });
+    expect(statuses, contains(MathEditorStatus.failed));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('host insertion updates source while the native editor starts', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x');
+    final key = GlobalKey<MathFormulaFieldState>();
+    await _withTargetPlatformOverride(TargetPlatform.iOS, () async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MathFormulaField(
+              key: key,
+              controller: source,
+              mathematical: true,
+              onModeChanged: (_) {},
+              onActivate: () {},
+              onChanged: () {},
+              onSubmitted: () {},
+              label: 'Formula',
+            ),
+          ),
+        ),
+      );
+      expect(platform.editors, hasLength(1));
+      await key.currentState!.insertLatex('+1');
+      expect(source.text, 'x+1');
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('host insertion follows source selection in source mode', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x+y');
+    source.selection = const TextSelection(baseOffset: 2, extentOffset: 3);
+    final key = GlobalKey<MathFormulaFieldState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathFormulaField(
+            key: key,
+            controller: source,
+            mathematical: false,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
+            onModeChanged: (_) {},
+            onActivate: () {},
+            onChanged: () {},
+            onSubmitted: () {},
+            label: 'Formula',
+          ),
+        ),
+      ),
+    );
+    final native = platform.editor!;
+    final controller = native.controllerFromPlatform<InAppWebViewController>(
+      native.controller,
+    );
+    native.params.onWebViewCreated!(controller);
+    native.params.onLoadStop!(controller, null);
+    native.controller.sendMessage({'type': 'ready', 'revision': -1});
+    await tester.pumpAndSettle();
+    await key.currentState!.insertLatex('z');
+    expect(source.text, 'x+z');
+    expect(
+      native.controller.scripts.where((script) => script.contains('.command(')),
+      isEmpty,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
+  testWidgets('callback-only config rebuild preserves the native editor', (
+    tester,
+  ) async {
+    final originalPlatform = InAppWebViewPlatform.instance;
+    final platform = _EditorPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(
+      () =>
+          InAppWebViewPlatform.instance = originalPlatform ?? _EditorPlatform(),
+    );
+    final source = TextEditingController(text: 'x');
+    final firstStatuses = <MathEditorStatus>[];
+    final nextStatuses = <MathEditorStatus>[];
+    var useNextCallback = false;
+    late StateSetter update;
+    await _withTargetPlatformOverride(TargetPlatform.iOS, () async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return MathFormulaField(
+                  controller: source,
+                  mathematical: true,
+                  editorConfig: MathEditorConfig(
+                    onStatusChanged: useNextCallback
+                        ? nextStatuses.add
+                        : firstStatuses.add,
+                  ),
+                  onModeChanged: (_) {},
+                  onActivate: () {},
+                  onChanged: () {},
+                  onSubmitted: () {},
+                  label: 'Formula',
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      expect(platform.editors, hasLength(1));
+      update(() => useNextCallback = true);
+      await tester.pump();
+      expect(platform.editors, hasLength(1));
+    });
+    expect(firstStatuses, contains(MathEditorStatus.loading));
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.dispose();
+  });
+
   testWidgets('fallback preview follows edits and controller replacement', (
     tester,
   ) async {
@@ -35,6 +305,7 @@ void main() {
               controller: controller,
               showWebView: false,
               mathematical: mathematical,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -90,6 +361,7 @@ void main() {
               controller: source,
               showWebView: false,
               mathematical: mathematical,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -133,6 +405,7 @@ void main() {
               controller: source,
               showWebView: false,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -180,6 +453,10 @@ void main() {
             key: key,
             controller: source,
             mathematical: true,
+            editorConfig: const MathEditorConfig(
+              blockNetworkLoads: true,
+              autoRetryCount: 0,
+            ),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -222,6 +499,10 @@ void main() {
           controller: source,
           showWebView: show,
           mathematical: true,
+          editorConfig: const MathEditorConfig(
+            blockNetworkLoads: true,
+            autoRetryCount: 0,
+          ),
           onModeChanged: (_) {},
           onActivate: () {},
           onChanged: () {},
@@ -273,6 +554,10 @@ void main() {
               onChanged: () {},
               onSubmitted: () {},
               label: '公式 1',
+              editorConfig: const MathEditorConfig(
+                blockNetworkLoads: true,
+                autoRetryCount: 0,
+              ),
             ),
           ),
         ),
@@ -342,6 +627,10 @@ void main() {
                 onChanged: () {},
                 onSubmitted: () {},
                 label: '公式 1',
+                editorConfig: const MathEditorConfig(
+                  blockNetworkLoads: true,
+                  autoRetryCount: 0,
+                ),
                 labelResolver: resolve,
               );
             },
@@ -402,6 +691,10 @@ void main() {
               onChanged: () {},
               onSubmitted: () {},
               label: '公式 1',
+              editorConfig: const MathEditorConfig(
+                blockNetworkLoads: true,
+                autoRetryCount: 0,
+              ),
             ),
           ),
         ),
@@ -491,6 +784,7 @@ void main() {
           controller: source,
           showWebView: showWebView,
           mathematical: true,
+          editorConfig: const MathEditorConfig(blockNetworkLoads: true),
           onModeChanged: (_) {},
           onActivate: () {},
           onChanged: () {},
@@ -592,6 +886,7 @@ void main() {
             key: key,
             controller: source,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -648,6 +943,7 @@ void main() {
           controller: source,
           showWebView: showWebView,
           mathematical: true,
+          editorConfig: const MathEditorConfig(blockNetworkLoads: true),
           onModeChanged: (_) {},
           onActivate: () {},
           onChanged: () {},
@@ -720,6 +1016,7 @@ void main() {
           key: key,
           controller: source,
           mathematical: true,
+          editorConfig: const MathEditorConfig(blockNetworkLoads: true),
           onModeChanged: (_) {},
           onActivate: () {},
           onChanged: () {},
@@ -787,6 +1084,7 @@ void main() {
             key: key,
             controller: source,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -851,6 +1149,7 @@ void main() {
             key: key,
             controller: source,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -913,6 +1212,7 @@ void main() {
             showWebView: showWebView,
             onReadyChanged: () => readinessNotifications++,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -993,6 +1293,7 @@ void main() {
               key: key,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1048,6 +1349,7 @@ void main() {
               key: key,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1118,6 +1420,7 @@ void main() {
             key: key,
             controller: controller,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1183,6 +1486,7 @@ void main() {
               controller: source,
               showWebView: !foundation.kIsWeb,
               mathematical: mathematical,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (value) => mathematical = value,
               onActivate: () => activated = true,
               onChanged: () {},
@@ -1274,6 +1578,7 @@ void main() {
             controller: source,
             showWebView: false,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1292,6 +1597,7 @@ void main() {
             controller: source,
             showWebView: false,
             mathematical: false,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1324,6 +1630,7 @@ void main() {
                 controller: source,
                 showWebView: false,
                 mathematical: true,
+                editorConfig: const MathEditorConfig(blockNetworkLoads: true),
                 onModeChanged: (_) {},
                 onActivate: () {},
                 onChanged: () {},
@@ -1463,6 +1770,7 @@ void main() {
               showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1505,6 +1813,7 @@ void main() {
               showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1558,6 +1867,7 @@ void main() {
               showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1615,6 +1925,7 @@ void main() {
             showWebView: !foundation.kIsWeb,
             controller: controller,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1661,6 +1972,7 @@ void main() {
               showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1738,6 +2050,7 @@ void main() {
               showWebView: !foundation.kIsWeb,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1792,6 +2105,7 @@ void main() {
             showWebView: !foundation.kIsWeb,
             controller: controller,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1836,6 +2150,7 @@ void main() {
             controller: source,
             showWebView: false,
             mathematical: true,
+            editorConfig: const MathEditorConfig(blockNetworkLoads: true),
             onModeChanged: (_) {},
             onActivate: () {},
             onChanged: () {},
@@ -1887,6 +2202,7 @@ void main() {
               key: key,
               controller: source,
               mathematical: true,
+              editorConfig: const MathEditorConfig(blockNetworkLoads: true),
               onModeChanged: (_) {},
               onActivate: () {},
               onChanged: () {},
@@ -1930,11 +2246,16 @@ String _css(Color color) =>
 
 class _EditorPlatform extends InAppWebViewPlatform {
   _NativeEditor? editor;
+  final editors = <_NativeEditor>[];
 
   @override
   PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
     PlatformInAppWebViewWidgetCreationParams params,
-  ) => editor = _NativeEditor(params);
+  ) {
+    editor = _NativeEditor(params);
+    editors.add(editor!);
+    return editor!;
+  }
 }
 
 class _NativeEditor extends PlatformInAppWebViewWidget {

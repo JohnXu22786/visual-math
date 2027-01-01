@@ -1079,14 +1079,12 @@ class _MathKey {
   final String? command, description;
   const _MathKey(this.label, this.value, {this.command, this.description});
 
-  bool get requiresStructuredEditing =>
-      value.contains('#') ||
-      const {
-        'addRowAfter',
-        'addColumnAfter',
-        'removeRow',
-        'removeColumn',
-      }.contains(command);
+  bool get requiresStructuredEditing => const {
+    'addRowAfter',
+    'addColumnAfter',
+    'removeRow',
+    'removeColumn',
+  }.contains(command);
 }
 
 typedef NumericMathInsert = void Function(String text, {int? cursorFromEnd});

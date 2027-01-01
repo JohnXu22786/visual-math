@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import '../pages/math_workspace_capabilities.dart';
+import '../pages/math_editor_config.dart';
 import 'math_editor_host.dart'
     if (dart.library.js_interop) 'math_editor_host_web.dart';
 import 'linux_webkit_runtime_stub.dart'
@@ -35,6 +36,7 @@ class MathFormulaField extends StatefulWidget {
   final TextEditingController controller;
   final bool mathematical;
   final bool showWebView;
+  final MathEditorConfig editorConfig;
   final String label;
   final String Function(String sourceText)? labelResolver;
   final Widget Function(BuildContext context, String message)? errorBuilder;
@@ -78,6 +80,7 @@ class MathFormulaField extends StatefulWidget {
     this.labelResolver,
     this.errorBuilder,
     this.showWebView = true,
+    this.editorConfig = const MathEditorConfig(),
     this.allowModeSwitch = true,
     this.showModeSwitch = true,
     this.onRevert,
@@ -95,8 +98,6 @@ class MathFormulaField extends StatefulWidget {
 
 class MathFormulaFieldState extends State<MathFormulaField>
     with AutomaticKeepAliveClientMixin {
-  static const Duration _initialLoadTimeout = Duration(seconds: 10);
-
   // The math container adds a one-pixel border on both sides; keep the full
   // row at the same 48dp height as the source TextField.
   static const double _formulaInputHeight = 46;
@@ -124,6 +125,9 @@ class MathFormulaFieldState extends State<MathFormulaField>
   VoidCallback? _focusOnReady;
   bool _editorDismissed = false;
   bool _sourceReady = false;
+  bool _networkPolicyReady = true;
+  bool _blockNetworkLoads = false;
+  int _networkPolicyRequest = 0;
   late bool _runtimeAvailable;
   (int, int)? _unconfirmedSourceImport;
   bool _receiving = false;
@@ -131,6 +135,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
   bool _applyingFallbackNavigation = false;
   bool _hasUnsupportedSyntax = false;
   int _webGeneration = 0;
+  int _loadAttempts = 0;
+  MathEditorStatus? _reportedEditorStatus;
+  Widget? _cachedPlatformEditor;
+  int? _cachedPlatformEditorGeneration;
   int _revision = 0;
   int _sequence = -1;
   final _nativePasteCaptures =
@@ -157,7 +165,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
   int get revision => _revision;
   int get nativeGeneration => _webGeneration;
   bool get _usesFallback =>
-      !widget.showWebView || !_nativeEditorAvailable || _failure != null;
+      !widget.showWebView ||
+      !_nativeEditorAvailable ||
+      !_networkPolicyReady ||
+      _failure != null;
   bool get _nativeEditorAvailable =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.linux
       ? LinuxWebKitRuntime.instance.canUseEmbedded
@@ -199,8 +210,34 @@ class MathFormulaFieldState extends State<MathFormulaField>
     LinuxWebKitRuntime.instance.addListener(_onLinuxRuntimeChanged);
     _lastSource = widget.controller.text;
     _lastSelection = widget.controller.selection;
+    _blockNetworkLoads = widget.editorConfig.blockNetworkLoads;
+    if (widget.showWebView &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      _networkPolicyReady = _blockNetworkLoads;
+      if (!_networkPolicyReady) _resolveAndroidNetworkPolicy();
+    }
     widget.controller.addListener(_sourceChanged);
     if (!kIsWeb) _startLoadTimer();
+  }
+
+  Future<void> _resolveAndroidNetworkPolicy() async {
+    final request = ++_networkPolicyRequest;
+    var canUseNetwork = false;
+    try {
+      canUseNetwork =
+          await const MethodChannel('visual_math/android')
+              .invokeMethod<bool>('hasInternetPermission') ??
+          false;
+    } catch (_) {
+      // Without a confirmed INTERNET permission, keep WebView requests local.
+    }
+    if (!mounted || request != _networkPolicyRequest) return;
+    setState(() {
+      _blockNetworkLoads = !canUseNetwork;
+      _networkPolicyReady = true;
+    });
+    _startLoadTimer();
   }
 
   void _onLinuxRuntimeChanged() {
@@ -214,13 +251,48 @@ class MathFormulaFieldState extends State<MathFormulaField>
 
   void _startLoadTimer() {
     _loadTimer?.cancel();
-    if (!widget.showWebView || !_nativeEditorAvailable) return;
+    if (!widget.showWebView || !_nativeEditorAvailable || !_networkPolicyReady)
+      return;
+    _reportEditorStatus(MathEditorStatus.loading);
     final generation = _webGeneration;
-    _loadTimer = Timer(_initialLoadTimeout, () {
+    _loadTimer = Timer(widget.editorConfig.loadTimeout, () {
       if (generation == _webGeneration && (!_sourceReady || _initializing)) {
-        _markFailed(generation);
+        _recoverFromLoadFailure(generation);
       }
     });
+  }
+
+  void _reportEditorStatus(MathEditorStatus status) {
+    if (_reportedEditorStatus == status) return;
+    _reportedEditorStatus = status;
+    final generation = _webGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _webGeneration ||
+          _reportedEditorStatus != status) {
+        return;
+      }
+      widget.editorConfig.onStatusChanged?.call(status);
+    });
+  }
+
+  void _recoverFromLoadFailure(int generation) {
+    if (!mounted || generation != _webGeneration || _failure != null) return;
+    if (_loadAttempts < widget.editorConfig.autoRetryCount) {
+      _loadAttempts++;
+      setState(_resetEditor);
+      return;
+    }
+    _markFailed(generation);
+  }
+
+  /// Retries MathLive after a load or WebView renderer failure.
+  ///
+  /// Formula source remains in [controller] while the native editor reloads.
+  void retryNativeEditor() {
+    if (!mounted || !widget.showWebView || !_nativeEditorAvailable) return;
+    _loadAttempts = 0;
+    setState(_resetEditor);
   }
 
   @override
@@ -253,8 +325,25 @@ class MathFormulaFieldState extends State<MathFormulaField>
     super.didUpdateWidget(oldWidget);
     if (!widget.mathematical) _focusOnReady = null;
     if (!oldWidget.mathematical && widget.mathematical) _sourceFocus.unfocus();
-    if (oldWidget.showWebView != widget.showWebView) {
+    final editorPolicyChanged = oldWidget.editorConfig
+        .requiresEditorReloadComparedTo(widget.editorConfig);
+    if (oldWidget.showWebView != widget.showWebView || editorPolicyChanged) {
+      _loadAttempts = 0;
+      _blockNetworkLoads = widget.editorConfig.blockNetworkLoads;
+      _networkPolicyReady =
+          widget.editorConfig.blockNetworkLoads ||
+          !widget.showWebView ||
+          kIsWeb ||
+          defaultTargetPlatform != TargetPlatform.android;
+      if (!_networkPolicyReady) {
+        _resolveAndroidNetworkPolicy();
+      } else {
+        _networkPolicyRequest++;
+      }
       _resetEditor();
+    } else if (oldWidget.editorConfig.loadTimeout !=
+        widget.editorConfig.loadTimeout) {
+      _startLoadTimer();
     }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_sourceChanged);
@@ -273,6 +362,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
   void _resetEditor() {
     _loadTimer?.cancel();
     _focusOnReady = null;
+    _reportedEditorStatus = null;
     _webGeneration++;
     _initializing = false;
     _invalidateStaleNativeClipboardCaptures();
@@ -361,9 +451,15 @@ class MathFormulaFieldState extends State<MathFormulaField>
     if (!mounted || generation != _webGeneration || _failure != null) return;
     _loadTimer?.cancel();
     _focusOnReady = null;
+    // Retire an empty session before queuing the failed status callback, so
+    // its generation guard sees the newly current fallback generation.
+    if (!_ready) _webGeneration++;
+    widget.editorConfig.onError?.call(
+      StateError('MathLive editor failed to load'),
+    );
+    _reportEditorStatus(MathEditorStatus.failed);
     // Activation can precede the initial load. Retire that empty session
     // so Save does not wait for a draft the editor could never accept.
-    if (!_ready) _webGeneration++;
     _ready = false;
     _sourceReady = false;
     _initializing = false;
@@ -401,6 +497,8 @@ class MathFormulaFieldState extends State<MathFormulaField>
       await _syncTheme();
       if (mounted && generation == _webGeneration && _failure == null) {
         _loadTimer?.cancel();
+        _loadAttempts = 0;
+        _reportEditorStatus(MathEditorStatus.ready);
         setState(() {});
         notifyReady = true;
       }
@@ -637,6 +735,18 @@ class MathFormulaFieldState extends State<MathFormulaField>
     if (value is Map) acceptSnapshot(Map<String, dynamic>.from(value));
   }
 
+  /// Inserts host-provided LaTeX even while the native editor is starting.
+  ///
+  /// During startup the source controller is authoritative, so editing it
+  /// directly lets the native editor import the latest revision when ready.
+  Future<void> insertLatex(String latex) async {
+    if (widget.mathematical && _ready && !_usesFallback) {
+      await command('insert', latex);
+      return;
+    }
+    _fallbackCommand('insert', latex);
+  }
+
   /// Queue commands and consume their returned snapshot before page actions.
   Future<void> command(String kind, String value) {
     if (_usesFallback) {
@@ -716,6 +826,10 @@ class MathFormulaFieldState extends State<MathFormulaField>
     }
 
     if (kind == 'insert') {
+      if (value.contains(RegExp(r'#[@?0]'))) {
+        _insertFallbackTemplate(text, start, end, value);
+        return;
+      }
       // A letter touching a TeX control word becomes part of its name.
       final letters = RegExp(r'[a-zA-Z]+');
       final slash = start > 0 ? text.lastIndexOf(r'\', start - 1) : -1;
@@ -764,6 +878,99 @@ class MathFormulaFieldState extends State<MathFormulaField>
       case 'redo':
         _restoreFallbackValue(_fallbackRedo, _fallbackUndo);
     }
+  }
+
+  void _insertFallbackTemplate(String text, int start, int end, String value) {
+    var replaceStart = start;
+    var selected = start < end ? text.substring(start, end) : '';
+    if (value.contains('#@') && selected.isEmpty) {
+      final atomStart = _fallbackAtomStart(text, start);
+      selected = text.substring(atomStart, start);
+      replaceStart = atomStart;
+    }
+
+    final output = StringBuffer();
+    int? caret;
+    var selectedFirstSlot = false;
+    final tokens = RegExp(r'#[@?0]');
+    var sourceOffset = 0;
+    for (final match in tokens.allMatches(value)) {
+      output.write(value.substring(sourceOffset, match.start));
+      final token = match.group(0)!;
+      final insertionOffset = output.length;
+      if (token == '#@') {
+        output.write(selected);
+      } else if (token == '#0') {
+        output.write(selected);
+        if (selected.isNotEmpty) {
+          selectedFirstSlot = true;
+        } else {
+          caret ??= insertionOffset;
+        }
+      } else if (selectedFirstSlot) {
+        caret ??= insertionOffset;
+      } else {
+        caret ??= insertionOffset;
+      }
+      sourceOffset = match.end;
+    }
+    output.write(value.substring(sourceOffset));
+    final replacement = output.toString();
+    if (selectedFirstSlot && caret == null) caret = replacement.length;
+    _replaceFallbackText(
+      text,
+      replaceStart,
+      end,
+      replacement,
+      caretOffset: caret ?? replacement.length,
+    );
+  }
+
+  int _fallbackAtomStart(String text, int caret) {
+    if (caret <= 0) return caret;
+    final prefix = text.substring(0, caret);
+    if (prefix.endsWith(r'\right)')) {
+      final open = prefix.lastIndexOf(r'\left(');
+      if (open >= 0) return open;
+    }
+
+    // Include complete trailing brace groups and the command that owns them,
+    // so #@ wraps atoms such as \frac{1}{2} and \sqrt{x} as one expression.
+    var start = caret;
+    var groups = 0;
+    while (start > 0 && text[start - 1] == '}') {
+      var depth = 0;
+      var cursor = start - 1;
+      for (; cursor >= 0; cursor--) {
+        if (text[cursor] == '}') depth++;
+        if (text[cursor] == '{' && --depth == 0) break;
+      }
+      if (cursor < 0) break;
+      start = cursor;
+      groups++;
+      if (start > 0 && text[start - 1] == '}') continue;
+      break;
+    }
+    if (groups > 0) {
+      var commandEnd = start;
+      while (start > 0 && RegExp(r'[A-Za-z]').hasMatch(text[start - 1])) {
+        start--;
+      }
+      if (start > 0 && text[start - 1] == r'\') {
+        start--;
+      } else {
+        start = commandEnd;
+      }
+      return start;
+    }
+
+    while (start > 0 && RegExp(r'[A-Za-z0-9_.]').hasMatch(text[start - 1])) {
+      start--;
+    }
+    if (start > 0 && text[start - 1] == r'\') {
+      start--;
+    }
+    return start;
   }
 
   int _lineStart(String text, int offset) {
@@ -821,12 +1028,14 @@ class MathFormulaFieldState extends State<MathFormulaField>
     String text,
     int start,
     int end,
-    String replacement,
-  ) {
+    String replacement, {
+    int? caretOffset,
+  }) {
+    final selectionOffset = start + (caretOffset ?? replacement.length);
     final updated = text.replaceRange(start, end, replacement);
     if (updated == text) {
       widget.controller.selection = TextSelection.collapsed(
-        offset: start + replacement.length,
+        offset: selectionOffset,
       );
       return;
     }
@@ -835,7 +1044,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
     _applyFallbackValue(
       TextEditingValue(
         text: updated,
-        selection: TextSelection.collapsed(offset: start + replacement.length),
+        selection: TextSelection.collapsed(offset: selectionOffset),
       ),
     );
   }
@@ -1651,9 +1860,70 @@ class MathFormulaFieldState extends State<MathFormulaField>
                   style: TextStyle(fontSize: 12, color: cs.error),
                 ),
           ),
+          TextButton(
+            onPressed: retryNativeEditor,
+            style: TextButton.styleFrom(
+              minimumSize: Size.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              _label('重试公式编辑器'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Widget _editorHost(int generation) {
+    final cachePlatformHost =
+        !kIsWeb && defaultTargetPlatform != TargetPlatform.linux;
+    if (cachePlatformHost &&
+        _cachedPlatformEditorGeneration == generation &&
+        _cachedPlatformEditor != null) {
+      return _cachedPlatformEditor!;
+    }
+    final host = buildMathEditor(
+      obscured: !ready || _hasUnsupportedSyntax,
+      blockNetworkLoads: _blockNetworkLoads,
+      editorAssetPath: widget.editorConfig.resolvedEditorAssetPath,
+      onAttached: () {
+        if (mounted &&
+            generation == _webGeneration &&
+            _failure == null &&
+            !_sourceReady) {
+          _startLoadTimer();
+        }
+      },
+      onCreated: (run) {
+        if (!mounted || generation != _webGeneration || _failure != null)
+          return false;
+        // Reloading just the iframe retires its JS document, including its
+        // undo and selection. Give it a new generation after this one ends.
+        if (kIsWeb && _web != null) {
+          setState(_resetEditor);
+          return false;
+        }
+        _web = run;
+        return true;
+      },
+      onError: () => _recoverFromLoadFailure(generation),
+      onPointerDown: () {
+        if (!mounted || generation != _webGeneration) return;
+        _editorDismissed = false;
+        widget.onActivationStarted?.call();
+      },
+      onMessage: (message) => _receiveMessage(message, generation),
+    );
+    if (cachePlatformHost) {
+      _cachedPlatformEditor = host;
+      _cachedPlatformEditorGeneration = generation;
+    }
+    return host;
   }
 
   @override
@@ -1703,6 +1973,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                     child:
                         !widget.showWebView ||
                             !_nativeEditorAvailable ||
+                            !_networkPolicyReady ||
                             _failure != null
                         ? GestureDetector(
                             behavior: HitTestBehavior.opaque,
@@ -1754,42 +2025,7 @@ class MathFormulaFieldState extends State<MathFormulaField>
                             children: [
                               KeyedSubtree(
                                 key: ValueKey(generation),
-                                child: buildMathEditor(
-                                  obscured: !ready || _hasUnsupportedSyntax,
-                                  onAttached: () {
-                                    if (mounted &&
-                                        generation == _webGeneration &&
-                                        _failure == null &&
-                                        !_sourceReady) {
-                                      _startLoadTimer();
-                                    }
-                                  },
-                                  onCreated: (run) {
-                                    if (!mounted ||
-                                        generation != _webGeneration ||
-                                        _failure != null)
-                                      return false;
-                                    // Reloading just the iframe retires its JS
-                                    // document, including its undo and selection.
-                                    // Recreate the host with fresh callbacks.
-                                    if (kIsWeb && _web != null) {
-                                      setState(_resetEditor);
-                                      return false;
-                                    }
-                                    _web = run;
-                                    return true;
-                                  },
-                                  onError: () => _markFailed(generation),
-                                  onPointerDown: () {
-                                    if (!mounted ||
-                                        generation != _webGeneration)
-                                      return;
-                                    _editorDismissed = false;
-                                    widget.onActivationStarted?.call();
-                                  },
-                                  onMessage: (message) =>
-                                      _receiveMessage(message, generation),
-                                ),
+                                child: _editorHost(generation),
                               ),
                               if (_sourceImportUnconfirmed)
                                 const Positioned.fill(child: AbsorbPointer()),
@@ -1805,18 +2041,44 @@ class MathFormulaFieldState extends State<MathFormulaField>
                                         )
                                       : Padding(
                                           padding: const EdgeInsets.all(4),
-                                          child:
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
                                               widget.errorBuilder?.call(
-                                                context,
-                                                _label(_failure!),
-                                              ) ??
-                                              Text(
-                                                _label(_failure!),
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: cs.error,
+                                                    context,
+                                                    _label(_failure!),
+                                                  ) ??
+                                                  Text(
+                                                    _label(_failure!),
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      color: cs.error,
+                                                    ),
+                                                  ),
+                                              TextButton(
+                                                onPressed: retryNativeEditor,
+                                                style: TextButton.styleFrom(
+                                                  minimumSize: Size.zero,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 4,
+                                                      ),
+                                                  tapTargetSize:
+                                                      MaterialTapTargetSize
+                                                          .shrinkWrap,
+                                                ),
+                                                child: Text(
+                                                  _label('重试公式编辑器'),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                  ),
                                                 ),
                                               ),
+                                            ],
+                                          ),
                                         ),
                                 ),
                               if (_hasUnsupportedSyntax)

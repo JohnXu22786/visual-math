@@ -22,6 +22,7 @@ import '../models/math_local_analysis.dart';
 import '../models/math_expression_3d.dart';
 import '../models/math_parameter.dart';
 import '../models/formula_entry.dart';
+import 'math_editor_config.dart';
 import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
 import '../widgets/math_3d_toolbar.dart';
@@ -61,6 +62,9 @@ class MathDrawingPage extends StatefulWidget {
   /// Configures the available views and composable workspace regions.
   final MathWorkspaceOptions options;
 
+  /// Configures the embedded formula editor and its network/recovery policy.
+  final MathEditorConfig editorConfig;
+
   /// Opt into guarding root Back. Return false to veto exit while the host
   /// is changing a file, before evaluating the editor's unsaved changes.
   final bool Function()? canExitRoot;
@@ -77,6 +81,7 @@ class MathDrawingPage extends StatefulWidget {
     this.controller,
     this.documentStorage = const MathDrawingStorage(),
     this.options = const MathWorkspaceOptions(),
+    this.editorConfig = const MathEditorConfig(),
   });
 
   @override
@@ -354,6 +359,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       setTool: _setActiveTool,
       setView: _controllerSetActiveView,
       setFormulas: _setFormulas,
+      focusActiveFormula: _focusActiveFormulaFromController,
+      insertLatex: _insertLatexFromController,
+      retryActiveEditor: _retryActiveEditorFromController,
       setParameters: _setParameters,
       setSceneRecords: _setSceneRecords,
       restore: _restoreSnapshot,
@@ -421,6 +429,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
         setTool: _setActiveTool,
         setView: _controllerSetActiveView,
         setFormulas: _setFormulas,
+        focusActiveFormula: _focusActiveFormulaFromController,
+        insertLatex: _insertLatexFromController,
+        retryActiveEditor: _retryActiveEditorFromController,
         setParameters: _setParameters,
         setSceneRecords: _setSceneRecords,
         restore: _restoreSnapshot,
@@ -1022,6 +1033,50 @@ class MathDrawingPageState extends State<MathDrawingPage>
     if (_tabController.index != (view == ViewMode.mode2D ? 0 : 1)) {
       _tabController.animateTo(view == ViewMode.mode2D ? 0 : 1);
     }
+  }
+
+  _FormulaState? _controllerFormula() =>
+      _activeFormula ?? _formulas.firstOrNull;
+
+  void _selectControllerFormula(_FormulaState formula) {
+    if (_mathMode) {
+      _activateFormula(formula);
+    } else if (_activeFormula != formula) {
+      setState(() => _changeActiveFormula(formula));
+    }
+  }
+
+  Future<bool> _focusActiveFormulaFromController() async {
+    final formula = _controllerFormula();
+    if (formula == null) return false;
+    _selectControllerFormula(formula);
+    final editor = formula.editorKey.currentState;
+    if (editor == null) return false;
+    await editor.focusInput(
+      isCurrent: () => mounted && _activeFormula == formula,
+    );
+    return true;
+  }
+
+  Future<bool> _insertLatexFromController(String latex) async {
+    final formula = _controllerFormula();
+    if (formula == null) return false;
+    _selectControllerFormula(formula);
+    final editor = formula.editorKey.currentState;
+    if (editor == null) return false;
+    await editor.focusInput(
+      isCurrent: () => mounted && _activeFormula == formula,
+    );
+    if (!mounted || _activeFormula != formula) return false;
+    await editor.insertLatex(latex);
+    return true;
+  }
+
+  bool _retryActiveEditorFromController() {
+    final editor = _controllerFormula()?.editorKey.currentState;
+    if (editor == null || !editor.failed) return false;
+    editor.retryNativeEditor();
+    return true;
   }
 
   void _setScene3D(List<Object3D> objects) {
@@ -3435,6 +3490,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         includeUpper: formula.includeDomainMax,
         mathematical: _mathMode,
         showWebView: widget.initialShowWebView,
+        editorConfig: widget.editorConfig,
         onClipboard: (editor, action, isTargetActive) async {
           if (!mounted || !isTargetActive()) return;
           try {
@@ -5011,6 +5067,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
               allowModeSwitch: true,
               showModeSwitch: _keyboardVisible,
               showWebView: widget.initialShowWebView,
+              editorConfig: widget.editorConfig,
               label: widget.options.presentation.labels.withIndex(
                 widget.options.presentation.labels.formulaLabel,
                 index + 1,
@@ -6222,6 +6279,7 @@ class _DomainEditorDialog extends StatefulWidget {
   final bool includeUpper;
   final bool mathematical;
   final bool showWebView;
+  final MathEditorConfig editorConfig;
   final String Function(String sourceText) labelResolver;
   final Future<void> Function(
     MathFormulaFieldState editor,
@@ -6238,6 +6296,7 @@ class _DomainEditorDialog extends StatefulWidget {
     required this.includeUpper,
     required this.mathematical,
     required this.showWebView,
+    required this.editorConfig,
     required this.onClipboard,
     required this.labelResolver,
   });
@@ -6426,6 +6485,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               mathematical: _mathematical,
                               allowModeSwitch: false,
                               showWebView: widget.showWebView,
+                              editorConfig: widget.editorConfig,
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },
@@ -6473,6 +6533,7 @@ class _DomainEditorDialogState extends State<_DomainEditorDialog> {
                               mathematical: _mathematical,
                               allowModeSwitch: false,
                               showWebView: widget.showWebView,
+                              editorConfig: widget.editorConfig,
                               onReadyChanged: () {
                                 if (mounted) setState(() {});
                               },

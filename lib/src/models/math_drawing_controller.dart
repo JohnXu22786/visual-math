@@ -171,6 +171,9 @@ class MathDrawingController {
   void Function(ConstructionTool)? _setTool;
   void Function(ViewMode)? _setView;
   void Function(List<FormulaEntry>)? _setFormulas;
+  Future<bool> Function()? _focusActiveFormula;
+  Future<bool> Function(String)? _insertLatex;
+  bool Function()? _retryActiveEditor;
   void Function(Map<String, MathParameter>)? _setParameters;
   ValueChanged<List<MathSceneRecord>>? _setSceneRecords;
   void Function(MathDrawingSnapshot)? _restore;
@@ -316,6 +319,17 @@ class MathDrawingController {
   void setFormulas(List<FormulaEntry> formulas) =>
       _setFormulas?.call(List.unmodifiable(formulas));
 
+  /// Focus the active formula row, or the first row when none is active.
+  Future<bool> focusActiveFormula() async =>
+      await _focusActiveFormula?.call() ?? false;
+
+  /// Insert LaTeX at the active formula's current caret or selection.
+  Future<bool> insertLatex(String latex) async =>
+      await _insertLatex?.call(latex) ?? false;
+
+  /// Retry loading the active formula's native editor after a renderer error.
+  bool retryActiveEditor() => _retryActiveEditor?.call() ?? false;
+
   /// Replace shared parameter values and slider ranges.
   void setParameters(Map<String, MathParameter> parameters) =>
       _setParameters?.call(Map.unmodifiable(parameters));
@@ -354,6 +368,9 @@ class MathDrawingController {
     required void Function(ConstructionTool) setTool,
     required void Function(ViewMode) setView,
     required void Function(List<FormulaEntry>) setFormulas,
+    required Future<bool> Function() focusActiveFormula,
+    required Future<bool> Function(String) insertLatex,
+    required bool Function() retryActiveEditor,
     required void Function(Map<String, MathParameter>) setParameters,
     ValueChanged<List<MathSceneRecord>>? setSceneRecords,
     required void Function(MathDrawingSnapshot) restore,
@@ -377,6 +394,9 @@ class MathDrawingController {
     _setTool = setTool;
     _setView = setView;
     _setFormulas = setFormulas;
+    _focusActiveFormula = focusActiveFormula;
+    _insertLatex = insertLatex;
+    _retryActiveEditor = retryActiveEditor;
     _setParameters = setParameters;
     _setSceneRecords = setSceneRecords;
     _restore = restore;
@@ -398,6 +418,9 @@ class MathDrawingController {
     _reset2D = _reset3D = _fit2D = _zoomIn2D = _zoomOut2D = null;
     _fit3D = _zoomIn3D = _zoomOut3D = null;
     _setViewport2D = null;
+    _focusActiveFormula = null;
+    _insertLatex = null;
+    _retryActiveEditor = null;
     _setCamera3D = null;
     _setProjection3D = null;
     _setScene3D = null;

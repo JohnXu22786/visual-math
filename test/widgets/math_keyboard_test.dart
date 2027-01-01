@@ -25,6 +25,7 @@ Future<void> _pumpKeyboard(
   double width = 320,
   double height = 400,
   bool enabled = true,
+  bool supportsStructuredEditing = true,
   bool persistenceEnabled = true,
   String preferenceNamespace = '',
   VoidCallback? onDismiss,
@@ -42,6 +43,7 @@ Future<void> _pumpKeyboard(
             child: MathKeyboard(
               activeLabel: '公式 1',
               enabled: enabled,
+              supportsStructuredEditing: supportsStructuredEditing,
               persistenceEnabled: persistenceEnabled,
               preferenceNamespace: preferenceNamespace,
               onDismiss: onDismiss ?? () {},
@@ -58,6 +60,23 @@ Future<void> _pumpKeyboard(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('source keyboard leaves template commands available', (
+    tester,
+  ) async {
+    final commands = <String>[];
+    await _pumpKeyboard(
+      tester,
+      commands,
+      supportsStructuredEditing: false,
+      persistenceEnabled: false,
+    );
+    final fraction = find.byTooltip('分数：选区放入分子');
+    await tester.ensureVisible(fraction);
+    await tester.tap(fraction);
+    await tester.pump();
+    expect(commands.removeLast(), r'insert:\frac{#0}{#?}');
+  });
   testWidgets('grid follows touch and snaps back without typing', (
     tester,
   ) async {

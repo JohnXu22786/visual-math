@@ -151,6 +151,14 @@ Widget _testDeleteActions(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('visual_math/android'),
+          (call) async => true,
+        );
+  });
   for (final english in [false, true]) {
     testWidgets(
       'integral pickers keep long expressions reachable in ${english ? 'English' : 'Chinese'}',
@@ -1092,7 +1100,6 @@ void main() {
       },
     );
   }
-  TestWidgetsFlutterBinding.ensureInitialized();
   editorInteractionTests();
 
   group('MathDrawingPage - toolbar controls', () {
@@ -4680,6 +4687,7 @@ void editorInteractionTests() {
           final previousCount = platform.editors.length;
           scroll.jumpTo(offset);
           await tester.pump();
+          await tester.pump();
           final created = platform.editors.sublist(previousCount);
           for (final editor in created) {
             final bridge = editor
@@ -7530,6 +7538,7 @@ void editorInteractionTests() {
     );
     await tester.tap(find.byTooltip('添加公式'));
     await tester.pump();
+    await tester.pump();
     final platform = InAppWebViewPlatform.instance! as _DelayedEditorPlatform;
     final second = platform.editors.last;
     final bridge = second.controllerFromPlatform<InAppWebViewController>(
@@ -7974,6 +7983,7 @@ Future<_DelayedEditorPlatform> _unloadedEditorPage(WidgetTester tester) async {
       home: MathDrawingPage(
         initialExpression: 'x',
         initialMathematicalMode: true,
+        editorConfig: const MathEditorConfig(autoRetryCount: 0),
         options: MathWorkspaceOptions(
           formulaEditorBuilder: (context, defaultContent, actions) => Column(
             mainAxisSize: MainAxisSize.min,
@@ -8001,6 +8011,7 @@ Future<_DelayedEditorPlatform> _unloadedEditorPage(WidgetTester tester) async {
       ),
     ),
   );
+  await tester.pump();
   platform.activeEditors = platform.editors;
   return platform;
 }
@@ -8079,6 +8090,7 @@ _pushNativeWorkspace(
   );
   unawaited((nested ?? navigator).currentState!.push(route));
   await tester.pump();
+  await tester.pump();
   for (final editor in platform.editors.skip(firstEditorLoading ? 1 : 0)) {
     final bridge = editor.controllerFromPlatform<InAppWebViewController>(
       editor.controller,
@@ -8118,6 +8130,7 @@ Future<_DelayedEditorPlatform> _delayedEditors(
     await tester.tap(find.byIcon(Icons.add));
     await tester.pump();
   }
+  await tester.pump();
   platform.activeEditors = platform.editors.sublist(
     platform.editors.length - rows,
   );
