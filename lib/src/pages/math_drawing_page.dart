@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/math_2d_tool.dart';
+import '../models/math_2d_construction.dart';
 import '../models/math_3d_object.dart';
 import '../models/math_3d_relationship.dart';
 import '../models/math_3d_scene.dart';
@@ -182,6 +183,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
   final _previewBase = <String, MathWorksheetData?>{};
   final _dataUndo = <String, List<Map<String, dynamic>>>{};
   final _dataRedo = <String, List<Map<String, dynamic>>>{};
+  MathSceneHistory _localSceneHistory = MathSceneHistory();
+  Set<String> _sceneSliderParameterNames = {};
   final Map<String, MathWorksheetData> _worksheets = {};
   final Map<String, MathWorksheetHistory> _worksheetHistory = {};
   final ValueNotifier<List<Offset>> _worksheetPoints2D = ValueNotifier(
@@ -314,6 +317,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void initState() {
     super.initState();
     _currentView = widget.options.initialView;
+    _localSceneHistory = MathSceneHistory(
+      widget.controller?.sceneRecords ??
+          widget.initialDocument?.drawing.sceneRecords ??
+          const [],
+    );
     final formulaPanelAvailable =
         widget.options.showFormulaEditor ||
         widget.options.formulaEditorBuilder != null ||
@@ -986,13 +994,36 @@ class MathDrawingPageState extends State<MathDrawingPage>
   };
 
   void _setSceneRecords(List<MathSceneRecord> records) {
+    final previousRecordIds = _localSceneHistory.records
+        .map((record) => record.id)
+        .toSet();
+    final hasNewRecord = records.any(
+      (record) => !previousRecordIds.contains(record.id),
+    );
+    final sliderNames = {
+      ..._sceneSliderParameterNames,
+      for (final record in records)
+        if (_sceneSliderParameterName(record) case final name?) name,
+    };
+    final oldSliderValues = {
+      for (final name in sliderNames) name: _parameters[name]?.value,
+    };
+    _localSceneHistory = MathSceneHistory(records);
+    _reconcileSceneSliderParameters(records: records);
     _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
-    if (records.isNotEmpty) {
+    if (hasNewRecord) {
       if (_currentView == ViewMode.mode2D && _panelFor2D == null) {
         _panelFor2D = _WorkspacePanel.formula;
       } else if (_currentView == ViewMode.mode3D && _panelFor3D == null) {
         _panelFor3D = _WorkspacePanel.formula;
       }
+    }
+    final sliderChanged = oldSliderValues.entries.any(
+      (entry) => entry.value != _parameters[entry.key]?.value,
+    );
+    if (sliderChanged) {
+      _refreshParameterCurves();
+      _refreshParameterPlots3D();
     }
     _syncController();
     if (mounted) setState(() {});
@@ -1178,6 +1209,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         ..clear()
         ..addAll(parameters);
       _activeParameterNames = {
+        ..._sceneSliderParameterNames,
         ...parameters.keys,
         ..._current3DParameterNames(),
         for (final entry in _plottedFormulas) ...{
@@ -1194,12 +1226,53 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _parameters.putIfAbsent(name, MathParameter.new);
       }
     });
+    _persistSceneSliderParameters();
     _refreshParameterCurves();
     _refreshParameterPlots3D();
     if (!wasInvalid && _hasInvalidDomainOrder()) {
       _showError('参数变化后，定义域端点或范围无效。');
     }
     _syncController();
+  }
+
+  String? _sceneSliderParameterName(MathSceneRecord record) {
+    if (record.kind != 'slider') return null;
+    final parameter = record.payload['parameter'];
+    if (parameter is String && parameter.trim().isNotEmpty) {
+      return parameter.trim();
+    }
+    final legacyLabel = record.label;
+    return legacyLabel?.trim().isNotEmpty == true ? legacyLabel!.trim() : null;
+  }
+
+  void _persistSceneSliderParameters() {
+    final records =
+        widget.controller?.sceneRecords ?? _localSceneHistory.records;
+    final updates = [
+      for (final record in records)
+        if (_sceneSliderParameterName(record) case final name?
+            when _parameters.containsKey(name) &&
+                _mathParameterForSceneSlider(record) != null)
+          record.copyWith(
+            parameters: {
+              ...record.parameters,
+              'value': _parameters[name]!.value,
+              'min': _parameters[name]!.min,
+              'max': _parameters[name]!.max,
+              'step': _parameters[name]!.step,
+            },
+          ),
+    ];
+    if (updates.isEmpty) return;
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecords(updates);
+    } else {
+      _localSceneHistory.putAll(updates);
+      _restoredSnapshot = _makeSnapshot().withSceneRecords(
+        _localSceneHistory.records,
+      );
+    }
   }
 
   void _restoreSnapshot(
@@ -1223,6 +1296,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _previewBase.clear();
     _dataUndo.clear();
     _dataRedo.clear();
+    _localSceneHistory = MathSceneHistory(snapshot.sceneRecords);
     _worksheets
       ..clear()
       ..addAll(snapshot.worksheets);
@@ -1310,6 +1384,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _polygonSides = snapshot.polygonSides3D;
       _activeParameterNames = _parameters.keys.toSet();
     });
+    _reconcileSceneSliderParameters(records: snapshot.sceneRecords);
     final restoredRevision = _drawingRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || request != _restoreRequest) return;
@@ -2535,6 +2610,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
   KeyEventResult _handle3DWorkspaceKeyEvent(KeyEvent event) {
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape &&
+        _currentView == ViewMode.mode2D &&
+        (_active2DTool != null || _active2DAction != null)) {
+      _cancel2DTool(MathToolCancellationReason.user);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
         _currentView == ViewMode.mode3D &&
         _current3DTool != ConstructionTool.move) {
       _setActiveTool(ConstructionTool.move);
@@ -2604,6 +2686,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       case Math2DToolId.plotFormula:
         _select2DAction(Math2DWorkspaceAction.plotFormula, legacyTool: tool);
         return;
+      case Math2DToolId.slider:
+        unawaited(_create2DSlider());
+        return;
       default:
         break;
     }
@@ -2612,6 +2697,123 @@ class MathDrawingPageState extends State<MathDrawingPage>
       _active2DTool = tool;
       _panelFor2D = null;
     });
+  }
+
+  Future<void> _create2DSlider() async {
+    final nameController = TextEditingController(text: 'a');
+    final valueController = TextEditingController(text: '1');
+    final minController = TextEditingController(text: '-5');
+    final maxController = TextEditingController(text: '5');
+    final stepController = TextEditingController(text: '0.1');
+    try {
+      final result = await showDialog<(String, MathParameter)?>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('新建滑动条'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameController,
+                  decoration: const InputDecoration(labelText: '参数名'),
+                ),
+                TextField(
+                  controller: valueController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '初始值'),
+                ),
+                TextField(
+                  controller: minController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '最小值'),
+                ),
+                TextField(
+                  controller: maxController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '最大值'),
+                ),
+                TextField(
+                  controller: stepController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '步长'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = nameController.text.trim();
+                final value = double.tryParse(valueController.text.trim());
+                final min = double.tryParse(minController.text.trim());
+                final max = double.tryParse(maxController.text.trim());
+                final step = double.tryParse(stepController.text.trim());
+                if (!RegExp(r'^[A-Za-z][A-Za-z0-9_]*$').hasMatch(name) ||
+                    _activeParameterNames.contains(name) ||
+                    value == null ||
+                    min == null ||
+                    max == null ||
+                    step == null) {
+                  ScaffoldMessenger.of(dialogContext)
+                      .showSnackBar(const SnackBar(content: Text('参数名或数字无效')));
+                  return;
+                }
+                try {
+                  Navigator.pop(dialogContext, (
+                    name,
+                    MathParameter(value: value, min: min, max: max, step: step),
+                  ));
+                } on ArgumentError {
+                  ScaffoldMessenger.of(dialogContext)
+                      .showSnackBar(const SnackBar(content: Text('数值范围或步长无效')));
+                }
+              },
+              child: const Text('创建'),
+            ),
+          ],
+        ),
+      );
+      if (result == null || !mounted) return;
+      final (name, parameter) = result;
+      setState(() {
+        _parameters[name] = parameter;
+        _activeParameterNames = {..._activeParameterNames, name};
+        _active2DTool = null;
+      });
+      _add2DConstructionRecords([
+        Math2DConstruction.slider(
+          'p06-slider-${DateTime.now().microsecondsSinceEpoch}',
+          name: name,
+          value: parameter.value,
+          min: parameter.min,
+          max: parameter.max,
+          step: parameter.step,
+        ),
+      ]);
+      _syncController();
+    } finally {
+      nameController.dispose();
+      valueController.dispose();
+      minController.dispose();
+      maxController.dispose();
+      stepController.dispose();
+    }
   }
 
   void _select2DAction(Math2DWorkspaceAction tool, {Math2DToolId? legacyTool}) {
@@ -2635,6 +2837,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _cancel2DTool(MathToolCancellationReason reason) {
     if (_active2DTool == null && _active2DAction == null) return;
+    _canvasKey.currentState?.cancelConstruction();
     switch (reason) {
       case MathToolCancellationReason.user:
       case MathToolCancellationReason.toolChanged:
@@ -2998,6 +3201,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     // Keep invalid drafts separate from their last committed curves.
     setState(() {
       _activeParameterNames = {
+        ..._sceneSliderParameterNames,
         ..._current3DParameterNames(),
         for (final entry in entries) ...{
           ...entry.parsed!.parameters.where(
@@ -3113,6 +3317,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   void _refreshActiveParameterNames() {
     setState(() {
       _activeParameterNames = {
+        ..._sceneSliderParameterNames,
         ..._current3DParameterNames(),
         for (final entry in _plottedFormulas) ...{
           ...entry.parsed!.parameters.where(
@@ -3150,6 +3355,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _refreshParameterPlots3D();
     _syncController();
     widget.controller?.onParameterChanged?.call(name, parameter);
+    if (!fromSliderDrag) _persistSceneSliderValue(name, parameter);
   }
 
   void _updateParameterFromSlider(String name, MathParameter parameter) =>
@@ -3163,6 +3369,28 @@ class MathDrawingPageState extends State<MathDrawingPage>
     if (_draggingParameter != name) return;
     _draggingParameter = null;
     _refreshParameterCurves();
+    final parameter = _parameters[name];
+    if (parameter != null) _persistSceneSliderValue(name, parameter);
+  }
+
+  void _persistSceneSliderValue(String name, MathParameter parameter) {
+    final records =
+        widget.controller?.sceneRecords ?? _localSceneHistory.records;
+    final slider = records
+        .where((record) => _sceneSliderParameterName(record) == name)
+        .firstOrNull;
+    if (slider == null) return;
+    _update2DConstructionRecord(
+      slider.copyWith(
+        parameters: {
+          ...slider.parameters,
+          'value': parameter.value,
+          'min': parameter.min,
+          'max': parameter.max,
+          'step': parameter.step,
+        },
+      ),
+    );
   }
 
   double? _parseDomainBound(
@@ -3343,6 +3571,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
     setState(() {
       _activeParameterNames = {
+        ..._sceneSliderParameterNames,
         for (final entry in _plottedFormulas) ...{
           ...entry.parsed!.parameters.where(
             (name) => name != 'x' && name != 'y',
@@ -4580,39 +4809,68 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                MathToolPickerGrid<Math2DWorkspaceAction>(
-                  items: Math2DWorkspaceAction.values,
-                  selected: _active2DAction,
-                  nameOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => '适合视图',
-                    Math2DWorkspaceAction.zoomIn => '放大',
-                    Math2DWorkspaceAction.zoomOut => '缩小',
-                    Math2DWorkspaceAction.plotFormula => '绘制公式',
-                  },
-                  tooltipOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => '适合视图',
-                    Math2DWorkspaceAction.zoomIn => '放大',
-                    Math2DWorkspaceAction.zoomOut => '缩小',
-                    Math2DWorkspaceAction.plotFormula => '绘制公式',
-                  },
-                  iconOf: (action) => switch (action) {
-                    Math2DWorkspaceAction.fitView => Icons.filter_center_focus,
-                    Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
-                    Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
-                    Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
-                  },
-                  labelResolver: widget.options.presentation.labels.resolve,
-                  onSelected: _select2DAction,
-                ),
-                Math2DToolCatalogPicker(
-                  selected: _active2DTool,
-                  onSelected: _select2DTool,
-                  labelResolver: widget.options.presentation.labels.resolve,
-                ),
-              ],
+          ? SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MathToolPickerGrid<Math2DWorkspaceAction>(
+                    items: Math2DWorkspaceAction.values,
+                    selected: _active2DAction,
+                    nameOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView => '适合视图',
+                      Math2DWorkspaceAction.zoomIn => '放大',
+                      Math2DWorkspaceAction.zoomOut => '缩小',
+                      Math2DWorkspaceAction.plotFormula => '绘制公式',
+                    },
+                    tooltipOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView => '适合视图',
+                      Math2DWorkspaceAction.zoomIn => '放大',
+                      Math2DWorkspaceAction.zoomOut => '缩小',
+                      Math2DWorkspaceAction.plotFormula => '绘制公式',
+                    },
+                    iconOf: (action) => switch (action) {
+                      Math2DWorkspaceAction.fitView =>
+                        Icons.filter_center_focus,
+                      Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
+                      Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
+                      Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
+                    },
+                    labelResolver: widget.options.presentation.labels.resolve,
+                    onSelected: _select2DAction,
+                  ),
+                  Math2DToolCatalogPicker(
+                    selected: _active2DTool,
+                    onSelected: _select2DTool,
+                    labelResolver: widget.options.presentation.labels.resolve,
+                  ),
+                  if (_active2DTool == Math2DToolId.regularPolygon)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(widget.options.presentation.labels.resolve('边数')),
+                        IconButton(
+                          tooltip: widget.options.presentation.labels.resolve(
+                            '减少边数',
+                          ),
+                          onPressed: _polygonSides > 3
+                              ? () => _setPolygonSides(_polygonSides - 1)
+                              : null,
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
+                        Text('$_polygonSides'),
+                        IconButton(
+                          tooltip: widget.options.presentation.labels.resolve(
+                            '增加边数',
+                          ),
+                          onPressed: _polygonSides < 12
+                              ? () => _setPolygonSides(_polygonSides + 1)
+                              : null,
+                          icon: const Icon(Icons.add_circle_outline),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             )
           : const SizedBox.shrink(),
     );
@@ -5594,9 +5852,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final algebraRecords = _algebraRecordsForCurrentMode;
     final algebraObjects = _algebraObjectsForCurrentMode;
     final algebraCount = algebraRecords.length + algebraObjects.length;
-    final showSceneHistoryActions =
-        widget.controller != null &&
-        (widget.controller!.canUndoScene || widget.controller!.canRedoScene);
+    final showSceneHistoryActions = widget.controller != null
+        ? widget.controller!.canUndoScene || widget.controller!.canRedoScene
+        : _localSceneHistory.canUndo || _localSceneHistory.canRedo;
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
       shrinkWrap: true,
@@ -5653,6 +5911,56 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
+  void _undoSceneEdit() {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.undoScene();
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
+      return;
+    }
+    if (!_localSceneHistory.undo()) return;
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _refreshLocalSceneHistoryAfterStep();
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _redoSceneEdit() {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.redoScene();
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
+      return;
+    }
+    if (!_localSceneHistory.redo()) return;
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _refreshLocalSceneHistoryAfterStep();
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _refreshLocalSceneHistoryAfterStep() {
+    final sliderNames = {
+      ..._sceneSliderParameterNames,
+      for (final record in _localSceneHistory.records)
+        if (_sceneSliderParameterName(record) case final name?) name,
+    };
+    final previousSliderValues = {
+      for (final name in sliderNames) name: _parameters[name]?.value,
+    };
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    final changed = previousSliderValues.entries.any(
+      (entry) => entry.value != _parameters[entry.key]?.value,
+    );
+    if (!changed) return;
+    _refreshParameterCurves();
+    _refreshParameterPlots3D();
+  }
+
   Widget _buildSceneHistoryActions(ColorScheme cs) => Padding(
     padding: const EdgeInsets.only(left: 8, right: 8, top: 2),
     child: Row(
@@ -5662,8 +5970,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
           tooltip: widget.options.presentation.labels.resolve(
             widget.options.presentation.labels.undoSceneEdit,
           ),
-          onPressed: widget.controller!.canUndoScene
-              ? () => widget.controller!.undoScene()
+          onPressed:
+              (widget.controller?.canUndoScene ?? _localSceneHistory.canUndo)
+              ? _undoSceneEdit
               : null,
           icon: const Icon(Icons.undo),
         ),
@@ -5671,8 +5980,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
           tooltip: widget.options.presentation.labels.resolve(
             widget.options.presentation.labels.redoSceneEdit,
           ),
-          onPressed: widget.controller!.canRedoScene
-              ? () => widget.controller!.redoScene()
+          onPressed:
+              (widget.controller?.canRedoScene ?? _localSceneHistory.canRedo)
+              ? _redoSceneEdit
               : null,
           icon: const Icon(Icons.redo),
         ),
@@ -5783,7 +6093,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _putSceneRecord(record.copyWith(visible: !record.visible));
       case MathAlgebraAction.rename:
         final label = await _askObjectName(record.label ?? record.kind);
-        if (label != null) _putSceneRecord(record.copyWith(label: label));
+        if (label != null) {
+          final payload = record.kind == 'slider'
+              ? {
+                  ...record.payload,
+                  'parameter':
+                      _sceneSliderParameterName(record) ??
+                      record.label ??
+                      label,
+                }
+              : record.payload;
+          _putSceneRecord(record.copyWith(label: label, payload: payload));
+        }
       case MathAlgebraAction.style:
         final color = await _askObjectColor(_recordColor(record));
         if (color != null)
@@ -5809,12 +6130,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
         final controller = widget.controller;
         if (controller != null) {
           controller.deleteSceneRecord(record.id);
+          _reconcileSceneSliderParameters(records: controller.sceneRecords);
         } else {
-          final history = MathSceneHistory(
-            _restoredSnapshot?.sceneRecords ?? const [],
+          _localSceneHistory.delete(record.id);
+          _restoredSnapshot = _makeSnapshot().withSceneRecords(
+            _localSceneHistory.records,
           );
-          history.delete(record.id);
-          _restoredSnapshot = _makeSnapshot().withSceneRecords(history.records);
+          _reconcileSceneSliderParameters(records: _localSceneHistory.records);
           _syncController();
           if (mounted) setState(() {});
         }
@@ -5825,15 +6147,132 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final controller = widget.controller;
     if (controller != null) {
       controller.setSceneRecord(record);
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
       return;
     }
-    final records = [...?_restoredSnapshot?.sceneRecords];
-    final index = records.indexWhere((candidate) => candidate.id == record.id);
-    if (index < 0) return;
-    records[index] = record;
-    _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
+    if (!_localSceneHistory.records.any(
+      (candidate) => candidate.id == record.id,
+    ))
+      return;
+    _localSceneHistory.put(record);
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
     _syncController();
     if (mounted) setState(() {});
+  }
+
+  void _add2DConstructionRecords(List<MathSceneRecord> records) {
+    final additions = records
+        .where((record) => record.payload['mode'] == '2D')
+        .toList();
+    if (additions.isEmpty) return;
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecords(additions);
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
+      return;
+    }
+    _localSceneHistory.putAll(additions);
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _update2DConstructionRecord(MathSceneRecord record) {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.setSceneRecord(record);
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
+      return;
+    }
+    if (!_localSceneHistory.records.any(
+      (candidate) => candidate.id == record.id,
+    ))
+      return;
+    _localSceneHistory.put(record);
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  void _delete2DConstructionRecord(String id) {
+    final controller = widget.controller;
+    if (controller != null) {
+      controller.deleteSceneRecord(id);
+      _reconcileSceneSliderParameters(records: controller.sceneRecords);
+      return;
+    }
+    _localSceneHistory.delete(id);
+    _restoredSnapshot = _makeSnapshot().withSceneRecords(
+      _localSceneHistory.records,
+    );
+    _reconcileSceneSliderParameters(records: _localSceneHistory.records);
+    _syncController();
+    if (mounted) setState(() {});
+  }
+
+  MathParameter? _mathParameterForSceneSlider(MathSceneRecord record) {
+    if (_sceneSliderParameterName(record) == null) return null;
+    try {
+      return MathParameter(
+        value: record.parameters['value'] ?? 0,
+        min: record.parameters['min'] ?? -10,
+        max: record.parameters['max'] ?? 10,
+        step: record.parameters['step'] ?? 0.1,
+      );
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  void _reconcileSceneSliderParameters({List<MathSceneRecord>? records}) {
+    final currentRecords =
+        records ??
+        widget.controller?.sceneRecords ??
+        _localSceneHistory.records;
+    final sliders = <String, MathParameter>{};
+    for (final record in currentRecords) {
+      final name = _sceneSliderParameterName(record);
+      if (name == null) continue;
+      final parameter = _mathParameterForSceneSlider(record);
+      if (parameter != null) sliders[name] = parameter;
+    }
+    final retained = <String>{
+      ..._activeParameterNames.difference(_sceneSliderParameterNames),
+      ..._current3DParameterNames(),
+      for (final formula in _plottedFormulas) ...{
+        ...formula.parsed!.parameters.where(
+          (name) => name != 'x' && name != 'y',
+        ),
+        ..._domainParameterNames(
+          formula.domainStartExpression,
+          formula.domainEndExpression,
+        ),
+      },
+    };
+    final nextNames = {...retained, ...sliders.keys};
+    void update() {
+      for (final stale in _sceneSliderParameterNames.difference(nextNames)) {
+        if (!retained.contains(stale)) _parameters.remove(stale);
+      }
+      _parameters.addAll(sliders);
+      _sceneSliderParameterNames = sliders.keys.toSet();
+      _activeParameterNames = nextNames;
+    }
+
+    if (mounted) {
+      setState(update);
+    } else {
+      update();
+    }
   }
 
   Future<void> _object3DAction(
@@ -6398,6 +6837,19 @@ class MathDrawingPageState extends State<MathDrawingPage>
                           : null,
                       localAnalysisColor:
                           _selectedAnalysisFormula?.color ?? Colors.deepOrange,
+                      constructionRecords: _algebraRecordsForCurrentMode
+                          .where(
+                            (record) =>
+                                record.payload['geometry'] == 'point' ||
+                                record.payload['geometry'] == 'path' ||
+                                record.payload['geometry'] == 'polygon',
+                          )
+                          .toList(growable: false),
+                      constructionTool: _active2DTool,
+                      polygonSides: _polygonSides,
+                      onConstructionCommitted: _add2DConstructionRecords,
+                      onConstructionUpdated: _update2DConstructionRecord,
+                      onConstructionDeleted: _delete2DConstructionRecord,
                       labelResolver: widget.options.presentation.labels.resolve,
                       allowTouchGestures: widget
                           .options

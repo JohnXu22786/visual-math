@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
+import 'package:visual_math/src/models/math_2d_construction.dart';
 
 ScaleGestureRecognizer canvasScaleRecognizer(WidgetTester tester) {
   final factory = tester
@@ -368,6 +369,25 @@ void main() {
         yMax: 10,
       );
       expect(painter1.shouldRepaint(painter2), isTrue);
+    });
+
+    test('returns true when construction geometry or selection changes', () {
+      const baseline = GraphPainter(xMin: -10, yMin: -10, xMax: 10, yMax: 10);
+      final point = Math2DConstruction.point(
+        'paint-point',
+        const Math2DPoint(1, 2),
+      );
+      final updated = GraphPainter(
+        xMin: -10,
+        yMin: -10,
+        xMax: 10,
+        yMax: 10,
+        constructionRecords: [point],
+        previewPoints: [point],
+        selectedConstructionId: point.id,
+      );
+      expect(updated.shouldRepaint(baseline), isTrue);
+      expect(baseline.shouldRepaint(updated), isTrue);
     });
 
     test('returns true when colors change', () {

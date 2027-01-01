@@ -398,4 +398,52 @@ void main() {
     expect(find.textContaining('(4, 9)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('invalid serialized slider does not block document restore', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathDrawingPage(
+            controller: controller,
+            initialShowWebView: false,
+            options: const MathWorkspaceOptions(showScaffold: false),
+            initialDocument: MathDrawingDocument(
+              name: 'legacy slider',
+              drawing: MathDrawingSnapshot(
+                formulas: const [],
+                parameters: const {},
+                activeView: ViewMode.mode2D,
+                activeTool: ConstructionTool.move,
+                viewport2D: Viewport.defaultViewport(),
+                camera3D: const Camera3D(),
+                projection3D: ProjectionType.parallel,
+                scene3D: const [],
+                sceneRecords: [
+                  MathSceneRecord(
+                    id: 'invalid-slider',
+                    kind: 'slider',
+                    label: 'A',
+                    parameters: const {
+                      'value': 1.0,
+                      'min': 1.0,
+                      'max': 1.0,
+                      'step': 0.1,
+                    },
+                    payload: const {'mode': '2D', 'geometry': 'slider'},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('A'), findsOneWidget);
+    expect(controller.sceneRecords.single.id, 'invalid-slider');
+    expect(tester.takeException(), isNull);
+  });
 }
