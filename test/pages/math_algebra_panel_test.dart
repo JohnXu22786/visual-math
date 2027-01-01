@@ -361,4 +361,41 @@ void main() {
     expect(find.textContaining('(4, 9)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('new host records reopen an unavailable formula panel', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MathDrawingPage(
+            controller: controller,
+            initialShowWebView: false,
+            options: const MathWorkspaceOptions(
+              showScaffold: false,
+              showFormulaEditor: false,
+              showParameterControls: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Late point'), findsNothing);
+
+    controller.setSceneRecord(
+      MathSceneRecord(
+        id: 'late-point',
+        kind: 'point',
+        label: 'Late point',
+        parameters: const {'x': 4, 'y': 9},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Late point'), findsOneWidget);
+    expect(find.textContaining('(4, 9)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

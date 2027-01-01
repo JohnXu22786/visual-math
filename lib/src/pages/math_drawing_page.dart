@@ -962,6 +962,13 @@ class MathDrawingPageState extends State<MathDrawingPage>
 
   void _setSceneRecords(List<MathSceneRecord> records) {
     _restoredSnapshot = _makeSnapshot().withSceneRecords(records);
+    if (records.isNotEmpty) {
+      if (_currentView == ViewMode.mode2D && _panelFor2D == null) {
+        _panelFor2D = _WorkspacePanel.formula;
+      } else if (_currentView == ViewMode.mode3D && _panelFor3D == null) {
+        _panelFor3D = _WorkspacePanel.formula;
+      }
+    }
     _syncController();
     if (mounted) setState(() {});
   }
