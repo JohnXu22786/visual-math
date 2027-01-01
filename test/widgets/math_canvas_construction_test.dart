@@ -639,4 +639,130 @@ void main() {
     expect(updates.single.style, styled.style);
     expect(updates.single.label, styled.label);
   });
+
+  testWidgets('second pointer cannot start a construction drag', (
+    tester,
+  ) async {
+    final point = Math2DConstruction.point('p', const Math2DPoint(0, 0));
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [point],
+              constructionTool: Math2DToolId.move,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final origin = tester.getTopLeft(find.byType(MathCanvas));
+    final firstFinger = await tester.startGesture(
+      origin + const Offset(80, 60),
+    );
+    await tester.pump();
+    final secondFinger = await tester.startGesture(
+      origin + const Offset(200, 120),
+    );
+    await tester.pump();
+    await secondFinger.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await secondFinger.up();
+    await firstFinger.up();
+    await tester.pumpAndSettle();
+    expect(updates, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('fixed-length endpoint dragging moves its direction point', (
+    tester,
+  ) async {
+    final first = Math2DConstruction.point('start', const Math2DPoint(0, 0));
+    final direction = Math2DConstruction.point(
+      'direction',
+      const Math2DPoint(2, 0),
+    );
+    final construction = Math2DConstruction.fixedLengthSegment(
+      'fixed',
+      first,
+      direction,
+    );
+    final endpoint = construction.first;
+    final path = construction.last;
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, endpoint, direction, path],
+              constructionTool: Math2DToolId.move,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(240, 120),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    expect(updates.single.id, 'direction');
+    expect(updates.single.parameters['x'], greaterThan(2));
+  });
+
+  testWidgets('rigid polygon vertex cannot attach to an unrelated path', (
+    tester,
+  ) async {
+    final a = Math2DConstruction.point('a', const Math2DPoint(0, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(4, 0));
+    final c = Math2DConstruction.point('c', const Math2DPoint(2, 3));
+    final rigid = Math2DConstruction.path(
+      id: 'rigid',
+      tool: Math2DToolId.rigidPolygon,
+      points: [a, b, c],
+    );
+    final otherA = Math2DConstruction.point(
+      'other-a',
+      const Math2DPoint(-2, -2),
+    );
+    final otherB = Math2DConstruction.point('other-b', const Math2DPoint(2, 2));
+    final unrelated = Math2DConstruction.path(
+      id: 'unrelated',
+      tool: Math2DToolId.segment,
+      points: [otherA, otherB],
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [a, b, c, unrelated, rigid, otherA, otherB],
+              constructionTool: Math2DToolId.attachDetachPoint,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+    );
+    await tester.pump();
+    expect(updates, isEmpty);
+  });
 }

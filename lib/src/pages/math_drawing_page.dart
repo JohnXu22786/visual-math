@@ -1231,21 +1231,30 @@ class MathDrawingPageState extends State<MathDrawingPage>
     _syncController();
   }
 
+  String? _sceneSliderParameterName(MathSceneRecord record) {
+    if (record.kind != 'slider') return null;
+    final parameter = record.payload['parameter'];
+    if (parameter is String && parameter.trim().isNotEmpty) {
+      return parameter.trim();
+    }
+    final legacyLabel = record.label;
+    return legacyLabel?.trim().isNotEmpty == true ? legacyLabel!.trim() : null;
+  }
+
   void _persistSceneSliderParameters() {
     final records =
         widget.controller?.sceneRecords ?? _localSceneHistory.records;
     final updates = [
       for (final record in records)
-        if (record.kind == 'slider' &&
-            record.label != null &&
-            _parameters[record.label] != null)
+        if (_sceneSliderParameterName(record) case final name?
+            when _parameters.containsKey(name))
           record.copyWith(
             parameters: {
               ...record.parameters,
-              'value': _parameters[record.label]!.value,
-              'min': _parameters[record.label]!.min,
-              'max': _parameters[record.label]!.max,
-              'step': _parameters[record.label]!.step,
+              'value': _parameters[name]!.value,
+              'min': _parameters[name]!.min,
+              'max': _parameters[name]!.max,
+              'step': _parameters[name]!.step,
             },
           ),
     ];
@@ -3363,7 +3372,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final records =
         widget.controller?.sceneRecords ?? _localSceneHistory.records;
     final slider = records
-        .where((record) => record.kind == 'slider' && record.label == name)
+        .where((record) => _sceneSliderParameterName(record) == name)
         .firstOrNull;
     if (slider == null) return;
     _update2DConstructionRecord(
@@ -6075,7 +6084,18 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _putSceneRecord(record.copyWith(visible: !record.visible));
       case MathAlgebraAction.rename:
         final label = await _askObjectName(record.label ?? record.kind);
-        if (label != null) _putSceneRecord(record.copyWith(label: label));
+        if (label != null) {
+          final payload = record.kind == 'slider'
+              ? {
+                  ...record.payload,
+                  'parameter':
+                      _sceneSliderParameterName(record) ??
+                      record.label ??
+                      label,
+                }
+              : record.payload;
+          _putSceneRecord(record.copyWith(label: label, payload: payload));
+        }
       case MathAlgebraAction.style:
         final color = await _askObjectColor(_recordColor(record));
         if (color != null)
@@ -6197,8 +6217,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
         _localSceneHistory.records;
     final sliders = {
       for (final record in currentRecords)
-        if (record.kind == 'slider' && record.label?.isNotEmpty == true)
-          record.label!: record,
+        if (_sceneSliderParameterName(record) case final name?) name: record,
     };
     final retained = <String>{
       ..._activeParameterNames.difference(_sceneSliderParameterNames),

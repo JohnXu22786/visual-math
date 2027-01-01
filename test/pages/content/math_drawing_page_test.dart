@@ -1691,6 +1691,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('对象操作：A'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重命名对象'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'renamed-A');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
       final canvas = tester.state<MathCanvasState>(find.byType(MathCanvas));
       final before = canvas.curvePoints;
       final controls = tester.widget<MathParameterControls>(

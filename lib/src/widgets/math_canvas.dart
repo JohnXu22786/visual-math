@@ -209,6 +209,8 @@ class MathCanvasState extends State<MathCanvas> {
   MathSceneRecord? _styleSource;
   String? _selectedConstructionId;
   int? _constructionPointer;
+  final Set<int> _activeConstructionPointers = {};
+  bool _suppressConstructionUntilPointersUp = false;
   int _constructionId = 0;
 
   void cancelConstruction() {
@@ -218,6 +220,8 @@ class MathCanvasState extends State<MathCanvas> {
       _styleSource = null;
       _selectedConstructionId = null;
       _constructionPointer = null;
+      _activeConstructionPointers.clear();
+      _suppressConstructionUntilPointersUp = false;
       _dragStartRecord = null;
       _dragPreview = null;
       _dragBatchPreview = const [];
@@ -270,8 +274,17 @@ class MathCanvasState extends State<MathCanvas> {
       return;
     }
     if (tool == Math2DToolId.attachDetachPoint && hit != null) {
+      final rigidVertex =
+          hit.payload['constraint'] != 'path' &&
+          widget.constructionRecords.any(
+            (record) =>
+                record.kind == 'polygon' &&
+                record.payload['rigid'] == true &&
+                record.dependencyIds.contains(hit.id),
+          );
       final canAttach =
           hitPath != null &&
+          !rigidVertex &&
           !Math2DConstruction.dependsOn(
             hitPath,
             hit.id,
@@ -1449,6 +1462,8 @@ class MathCanvasState extends State<MathCanvas> {
       _styleSource = null;
       _selectedConstructionId = null;
       _constructionPointer = null;
+      _activeConstructionPointers.clear();
+      _suppressConstructionUntilPointersUp = false;
       _dragStartRecord = null;
       _dragPreview = null;
       _dragBatchPreview = const [];
@@ -2952,8 +2967,11 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   void _onConstructionPointerDown(PointerDownEvent event) {
-    if (_constructionPointer != null && _constructionPointer != event.pointer) {
+    _activeConstructionPointers.add(event.pointer);
+    if (_suppressConstructionUntilPointersUp ||
+        _activeConstructionPointers.length > 1) {
       setState(() {
+        _suppressConstructionUntilPointersUp = true;
         _constructionPointer = null;
         _dragStartRecord = null;
         _dragPreview = null;
@@ -2979,9 +2997,16 @@ class MathCanvasState extends State<MathCanvas> {
       tolerance: 14,
     );
     if (hit == null) return;
+    final dragTarget =
+        hit.payload['rule'] == 'fixedLength' && hit.dependencyIds.length == 2
+        ? widget.constructionRecords
+                  .where((record) => record.id == hit.dependencyIds.last)
+                  .firstOrNull ??
+              hit
+        : hit;
     _constructionPointer = event.pointer;
-    _dragStartRecord = hit;
-    _dragPreview = hit;
+    _dragStartRecord = dragTarget;
+    _dragPreview = dragTarget;
   }
 
   void _onConstructionPointerMove(PointerMoveEvent event) {
@@ -2991,6 +3016,17 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   void _onConstructionPointerUp(PointerEvent event) {
+    _activeConstructionPointers.remove(event.pointer);
+    if (_suppressConstructionUntilPointersUp) {
+      if (_activeConstructionPointers.isEmpty) {
+        _suppressConstructionUntilPointersUp = false;
+        _constructionPointer = null;
+        _dragStartRecord = null;
+        _dragPreview = null;
+        _dragBatchPreview = const [];
+      }
+      return;
+    }
     if (_constructionPointer != event.pointer) return;
     final dragged = _dragPreview;
     if (dragged != null &&
@@ -3013,6 +3049,17 @@ class MathCanvasState extends State<MathCanvas> {
   }
 
   void _onConstructionPointerCancel(PointerCancelEvent event) {
+    _activeConstructionPointers.remove(event.pointer);
+    if (_suppressConstructionUntilPointersUp) {
+      if (_activeConstructionPointers.isEmpty) {
+        _suppressConstructionUntilPointersUp = false;
+        _constructionPointer = null;
+        _dragPreview = null;
+        _dragBatchPreview = const [];
+        _dragStartRecord = null;
+      }
+      return;
+    }
     if (_constructionPointer != event.pointer) return;
     setState(() {
       _constructionPointer = null;
@@ -4547,19 +4594,35 @@ class GraphPainter extends CustomPainter {
       ..color = const Color(0xff2457c5).withValues(alpha: 0.68)
       ..strokeWidth = 2;
     for (var index = 0; index + 1 < previewVertices.length; index++) {
-      _drawDashedLine(
-        canvas,
+      final clipped = _clipSegmentToCanvas(
         previewVertices[index],
         previewVertices[index + 1],
-        previewPaint,
+        size,
       );
+      if (clipped != null) {
+        _drawDashedLine(canvas, clipped.$1, clipped.$2, previewPaint);
+      }
     }
+  }
+
+  (Offset, Offset)? _clipSegmentToCanvas(Offset start, Offset end, Size size) {
+    final clipped = Math2DConstruction.clipSegmentToRect(
+      Math2DPoint(start.dx, start.dy),
+      Math2DPoint(end.dx, end.dy),
+      size.width,
+      size.height,
+    );
+    if (clipped == null) return null;
+    return (
+      Offset(clipped.first.x, clipped.first.y),
+      Offset(clipped.last.x, clipped.last.y),
+    );
   }
 
   void _drawDashedLine(Canvas canvas, Offset start, Offset end, Paint paint) {
     final delta = end - start;
     final distance = delta.distance;
-    if (distance <= 0) return;
+    if (!distance.isFinite || distance <= 0) return;
     final direction = delta / distance;
     for (double offset = 0; offset < distance; offset += 10) {
       final stop = dart_math.min(offset + 6, distance);

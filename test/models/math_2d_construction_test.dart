@@ -427,4 +427,48 @@ void main() {
       expect(detached.payload.containsKey('constraint'), isFalse);
     },
   );
+
+  test('segment clipping bounds very large preview coordinates', () {
+    expect(
+      Math2DConstruction.clipSegmentToRect(
+        const Math2DPoint(-1e12, 120),
+        const Math2DPoint(1e12, 120),
+        400,
+        240,
+      ),
+      const [Math2DPoint(0, 120), Math2DPoint(400, 120)],
+    );
+    expect(
+      Math2DConstruction.clipSegmentToRect(
+        const Math2DPoint(double.nan, 0),
+        const Math2DPoint(1, 1),
+        400,
+        240,
+      ),
+      isNull,
+    );
+  });
+
+  test('fixed-length endpoint retains its direction if inputs coincide', () {
+    final start = Math2DConstruction.point('start', const Math2DPoint(0, 0));
+    final direction = Math2DConstruction.point(
+      'direction',
+      const Math2DPoint(2, 0),
+    );
+    final construction = Math2DConstruction.fixedLengthSegment(
+      'fixed',
+      start,
+      direction,
+    );
+    final endpoint = construction.first;
+    final coincidentDirection = direction.copyWith(
+      parameters: const {'x': 0, 'y': 0},
+    );
+    final resolved = Math2DConstruction.resolvePoint(endpoint, [
+      start,
+      coincidentDirection,
+      endpoint,
+    ]);
+    expect(resolved, const Math2DPoint(2, 0));
+  });
 }

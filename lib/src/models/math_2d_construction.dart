@@ -154,7 +154,12 @@ abstract final class Math2DConstruction {
       id: '$id-end',
       kind: 'point',
       dependencyIds: [first.id, directionPoint.id],
-      parameters: {'x': direction.x, 'y': direction.y, 'length': length},
+      parameters: {
+        'x': direction.x,
+        'y': direction.y,
+        'length': length,
+        'angle': math.atan2(dy, dx),
+      },
       payload: const {'mode': '2D', 'geometry': 'point', 'rule': 'fixedLength'},
     );
     final pathRecord = path(
@@ -257,6 +262,48 @@ abstract final class Math2DConstruction {
         start.x + direction.x * intersections.last,
         start.y + direction.y * intersections.last,
       ),
+    ];
+  }
+
+  static List<Math2DPoint>? clipSegmentToRect(
+    Math2DPoint start,
+    Math2DPoint end,
+    double width,
+    double height,
+  ) {
+    if (![start.x, start.y, end.x, end.y, width, height]
+        .every((value) => value.isFinite)) {
+      return null;
+    }
+    final dx = end.x - start.x;
+    final dy = end.y - start.y;
+    if (!dx.isFinite || !dy.isFinite) return null;
+    var lower = 0.0;
+    var upper = 1.0;
+    for (final (p, q) in [
+      (-dx, start.x),
+      (dx, width - start.x),
+      (-dy, start.y),
+      (dy, height - start.y),
+    ]) {
+      if (p == 0) {
+        if (q < 0) return null;
+        continue;
+      }
+      final ratio = q / p;
+      if (!ratio.isFinite) continue;
+      if (p < 0) {
+        if (ratio > upper) return null;
+        if (ratio > lower) lower = ratio;
+      } else {
+        if (ratio < lower) return null;
+        if (ratio < upper) upper = ratio;
+      }
+    }
+    if (upper < lower) return null;
+    return [
+      Math2DPoint(start.x + dx * lower, start.y + dy * lower),
+      Math2DPoint(start.x + dx * upper, start.y + dy * upper),
     ];
   }
 
@@ -421,11 +468,19 @@ abstract final class Math2DConstruction {
             (direction.parameters['y'] ?? 0) - (start.parameters['y'] ?? 0);
         final length = math.sqrt(dx * dx + dy * dy);
         final fixed = point.parameters['length'] ?? 0;
-        if (length > 0)
+        if (length > 0) {
           return Math2DPoint(
             (start.parameters['x'] ?? 0) + dx / length * fixed,
             (start.parameters['y'] ?? 0) + dy / length * fixed,
           );
+        }
+        final angle = point.parameters['angle'];
+        if (angle != null && angle.isFinite) {
+          return Math2DPoint(
+            (start.parameters['x'] ?? 0) + math.cos(angle) * fixed,
+            (start.parameters['y'] ?? 0) + math.sin(angle) * fixed,
+          );
+        }
       }
     }
     if (rule == 'equalVector' && point.dependencyIds.length == 3) {
