@@ -1324,6 +1324,69 @@ String englishWorkspaceLabel(String source) =>
       '工具': 'Tools',
       '表格': 'Table',
       '数据': 'Data',
+      '分组': 'Groups',
+      '搜索工具': 'Search tools',
+      '关闭搜索': 'Close search',
+      '未找到工具': 'No tools found',
+      '清除': 'Clear',
+      '快捷操作': 'Shortcuts',
+      '适合视图': 'Fit to view',
+      '绘制公式': 'Plot formula',
+      '添加行': 'Add row',
+      '添加列': 'Add column',
+      '粘贴表格': 'Paste table',
+      '导入 CSV 或 TSV': 'Import CSV or TSV',
+      '生成采样': 'Generate samples',
+      '采样范围': 'Sampling range',
+      '开始': 'Start',
+      '结束': 'End',
+      '编辑公式': 'Edit formula',
+      '撤销': 'Undo',
+      '重做': 'Redo',
+      '列名称': 'Column name',
+      '列名称已存在。': 'A column with this name already exists.',
+      '例如：x^2 或 x^2+y^2': 'For example, x^2 or x^2+y^2',
+      '请输入有限范围和正数步长。': 'Enter a finite range and a positive step.',
+      '请输入有效数字。': 'Enter a valid number.',
+      '表格最多 2000 行。': 'Tables can have up to 2,000 rows.',
+      '表格最多 32 列。': 'Tables can have up to 32 columns.',
+      '导入最多支持 2000 行和 32 列。': 'Import up to 2,000 rows and 32 columns.',
+      '粘贴最多支持 2000 行和 32 列。': 'Paste up to 2,000 rows and 32 columns.',
+      '采样最多 2000 行，请增大步长。': 'Increase the step to stay within 2,000 rows.',
+      '统计': 'Statistics',
+      '散点': 'Scatter',
+      '回归拟合': 'Regression',
+      '频数分布': 'Frequency distribution',
+      '函数值分布': 'Function value distribution',
+      '高度分布': 'Height distribution',
+      '频数': 'Frequency',
+      '散点图': 'Scatter plot',
+      '回归与拟合': 'Regression and fitting',
+      '个样本': 'in sample',
+      '个点': 'points',
+      '个值': 'values',
+      '有效样本': 'valid samples',
+      '已跳过空值或无效行': 'Skipped blank or invalid rows',
+      '均值': 'Mean',
+      '中位数': 'Median',
+      '最佳拟合直线': 'Best-fit line',
+      '二次回归': 'Quadratic regression',
+      '空间最佳拟合直线': '3D best-fit line',
+      '平面拟合': 'Plane fit',
+      '二次曲面拟合': 'Quadratic surface fit',
+      '显示到画布': 'Show on canvas',
+      '应用到公式和画布': 'Apply to formula and canvas',
+      '撤销数据应用': 'Undo data application',
+      '重做数据应用': 'Redo data application',
+      '已关联的拟合无法绘制，请检查坐标列、样本数量和量级':
+          'Cannot plot the linked fit. Check the axes, sample count and scale.',
+      '仅分析前 2000 行、32 列，请缩小表格范围': 'Only the first 2,000 rows and 32 columns are analyzed. Reduce the table range.',
+      '请选择坐标列': 'Choose columns for',
+      '请在表格中填写所选列的有限数值': 'Enter finite values in the selected table columns.',
+      '请补充有效样本，至少需要': 'Minimum valid samples needed',
+      '无法唯一拟合，请更换坐标列或增加不同位置的样本': 'For a unique fit, change the axes or add samples at different positions.',
+      '当前绘图范围内无法显示曲面，请调整样本量级':
+          'Adjust the sample scale to show the surface in this view.',
       '3D 绘图工具': '3D graph tools',
       '分析与测量': 'Analysis and measurement',
       '视图与显示': 'View and display',
@@ -1766,6 +1829,12 @@ String? _englishToolLabel(String source) {
 }
 
 String _englishDynamicLabel(String source) {
+  final row = RegExp(r'^删除第 (\d+) 行$').firstMatch(source);
+  if (row != null) return 'Delete row ${row[1]}';
+  final column = RegExp(r'^删除 (.+) 列$').firstMatch(source);
+  if (column != null) return 'Delete column ${column[1]}';
+  final formulaColumn = RegExp(r'^列 (.+) 的公式$').firstMatch(source);
+  if (formulaColumn != null) return 'Formula for column ${formulaColumn[1]}';
   final domainLabel = RegExp(r'^公式 (\d+) 定义域$').firstMatch(source);
   if (domainLabel != null) return 'Domain of formula ${domainLabel[1]}';
   for (final (prefix, english) in [
