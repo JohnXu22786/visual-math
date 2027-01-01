@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/math_drawing_state.dart';
+import '../models/math_2d_tool.dart';
 import '../models/math_3d_tool.dart';
 import '../models/math_parameter.dart';
 
@@ -99,20 +100,14 @@ enum MathWorkspaceDensity { comfortable, compact }
 /// Anchor for the built-in 2D canvas actions.
 enum MathWorkspaceControlPlacement { bottomEnd, bottomStart }
 
-/// Stable identifiers for built-in actions available in the 2D tools panel.
-enum Math2DToolId { fitView, zoomIn, zoomOut, plotFormula }
-
-/// Typed input kinds used by interactive construction tools.
-///
-/// The current 2D panel only exposes actions that are already wired. These
-/// input kinds let later construction tools describe their steps without
-/// encoding input semantics in display strings.
-enum MathToolStepInputType { point, object, number, angle, text }
+/// Stable identifiers for existing canvas actions in the 2D tools panel.
+enum Math2DWorkspaceAction { fitView, zoomIn, zoomOut, plotFormula }
 
 /// Why an in-progress construction was cancelled.
 enum MathToolCancellationReason { user, toolChanged, viewChanged }
 
 void _ignore2DToolSelection(Math2DToolId _) {}
+void _ignore2DActionSelection(Math2DWorkspaceAction _) {}
 void _ignoreToolCancellation(MathToolCancellationReason _) {}
 
 /// Selects which pointer families can manipulate package-owned canvases.
@@ -207,6 +202,9 @@ class MathWorkspaceRegionActions {
   /// The selected built-in 2D tool action, if one has been chosen.
   final Math2DToolId? active2DTool;
 
+  /// The selected existing 2D canvas action, if one has been chosen.
+  final Math2DWorkspaceAction? active2DAction;
+
   /// The number of formula rows currently in the workspace.
   final int formulaCount;
 
@@ -239,6 +237,9 @@ class MathWorkspaceRegionActions {
 
   /// Selects a wired built-in 2D tool action by its stable identifier.
   final ValueChanged<Math2DToolId> select2DTool;
+
+  /// Runs a wired built-in 2D canvas action by its stable identifier.
+  final ValueChanged<Math2DWorkspaceAction> select2DAction;
 
   /// Cancels the active 2D tool step with an explicit reason.
   final ValueChanged<MathToolCancellationReason> cancel2DTool;
@@ -305,6 +306,7 @@ class MathWorkspaceRegionActions {
     required this.setActiveView,
     required this.active3DTool,
     this.active2DTool,
+    this.active2DAction,
     required this.formulaCount,
     required this.polygonSides,
     required this.toolInstruction,
@@ -316,6 +318,7 @@ class MathWorkspaceRegionActions {
     required this.editorLocation,
     required this.select3DTool,
     this.select2DTool = _ignore2DToolSelection,
+    this.select2DAction = _ignore2DActionSelection,
     this.cancel2DTool = _ignoreToolCancellation,
     required this.setPolygonSides,
     required this.setFormulaExpression,

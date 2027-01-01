@@ -173,9 +173,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(actions.active2DTool, isNull);
+    actions.select2DAction(Math2DWorkspaceAction.zoomIn);
+    await tester.pumpAndSettle();
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
+    // The original enum members and callback remain usable by embedding hosts.
     actions.select2DTool(Math2DToolId.zoomIn);
     await tester.pumpAndSettle();
     expect(actions.active2DTool, Math2DToolId.zoomIn);
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
     actions.cancel2DTool(MathToolCancellationReason.user);
     await tester.pumpAndSettle();
     expect(actions.active2DTool, isNull);
@@ -202,9 +207,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    actions.select2DTool(Math2DToolId.zoomIn);
+    actions.select2DAction(Math2DWorkspaceAction.zoomIn);
     await tester.pumpAndSettle();
-    expect(actions.active2DTool, Math2DToolId.zoomIn);
+    expect(actions.active2DAction, Math2DWorkspaceAction.zoomIn);
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
     expect(actions.active2DTool, isNull);

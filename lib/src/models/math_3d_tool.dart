@@ -93,6 +93,7 @@ enum ToolGroup {
 
   static const List<ToolGroup> visible = [
     basic,
+    edit,
     points,
     lines,
     solids,
@@ -108,12 +109,16 @@ enum ToolGroup {
   List<ConstructionTool> get tools => switch (this) {
     ToolGroup.basic => const [
       ConstructionTool.move,
-      ConstructionTool.deleteObject,
-      ConstructionTool.showHideLabels,
-      ConstructionTool.showHideObject,
-      ConstructionTool.viewDirection,
+      ConstructionTool.point,
+      ConstructionTool.pyramid,
+      ConstructionTool.cube,
+      ConstructionTool.sphere,
+      ConstructionTool.plane,
+      ConstructionTool.intersectionCurve,
+      ConstructionTool.unfoldNet,
     ],
-    // Retained for callers that still consume the legacy Edit grouping.
+    // Editing stays a distinct picker category; the basic group contains the
+    // construction shortcuts used most often in the compact workspace.
     ToolGroup.edit => const [
       ConstructionTool.showHideLabels,
       ConstructionTool.showHideObject,
@@ -164,7 +169,6 @@ enum ToolGroup {
       ConstructionTool.circleAxisPoint,
       ConstructionTool.circleCenterNormalRadius,
       ConstructionTool.circleThreePoints,
-      ConstructionTool.circle,
       ConstructionTool.arc,
       ConstructionTool.circumcircleArc,
       ConstructionTool.circularSector,
@@ -279,7 +283,7 @@ class ToolInfo {
     ConstructionTool.intersectionCurve: ToolInfo(
       ConstructionTool.intersectionCurve,
       '相交曲线',
-      Icons.device_hub,
+      Icons.join_full,
       '依次选择两个相交的平面或球面',
       ToolGroup.curves,
       steps: ['选择第一个相交的平面或球面', '选择第二个相交的平面或球面'],
@@ -299,7 +303,7 @@ class ToolInfo {
       '显示/隐藏标签',
       Icons.label_outline,
       '切换场景中对象标签的显示',
-      ToolGroup.basic,
+      ToolGroup.edit,
       behavior: ToolBehavior.command,
     ),
     ConstructionTool.showHideObject: ToolInfo(
@@ -307,7 +311,7 @@ class ToolInfo {
       '显示/隐藏对象',
       Icons.visibility_outlined,
       '点击对象切换其显示状态',
-      ToolGroup.basic,
+      ToolGroup.edit,
       steps: ['选择要切换显示状态的对象'],
       behavior: ToolBehavior.objectAction,
     ),
@@ -316,7 +320,7 @@ class ToolInfo {
       '删除',
       Icons.delete_outline,
       '点击对象将其删除',
-      ToolGroup.basic,
+      ToolGroup.edit,
       steps: ['选择要删除的对象'],
       behavior: ToolBehavior.objectAction,
     ),
@@ -325,7 +329,7 @@ class ToolInfo {
       '视图方向',
       Icons.explore_outlined,
       '切换到标准等轴测视图',
-      ToolGroup.basic,
+      ToolGroup.edit,
       behavior: ToolBehavior.command,
     ),
     ConstructionTool.intersectionPoint: ToolInfo(
@@ -373,7 +377,7 @@ class ToolInfo {
     ConstructionTool.fixedLengthSegment: ToolInfo(
       ConstructionTool.fixedLengthSegment,
       '定长线段',
-      Icons.straighten,
+      Icons.compress,
       '依次选择起点、方向点和长度',
       ToolGroup.lines,
       steps: ['选择起点', '选择方向点', '选择长度'],
@@ -470,7 +474,7 @@ class ToolInfo {
     ConstructionTool.sphereByRadius: ToolInfo(
       ConstructionTool.sphereByRadius,
       '球面(球心与半径)',
-      Icons.public,
+      Icons.radio_button_unchecked,
       '选择球心，再选择半径长度',
       ToolGroup.solids,
       steps: ['选择球心', '选择半径长度'],
@@ -494,7 +498,7 @@ class ToolInfo {
     ConstructionTool.extrudeCone: ToolInfo(
       ConstructionTool.extrudeCone,
       '拉成锥体',
-      Icons.change_history,
+      Icons.stacked_line_chart,
       '选择底面圆心、半径点和高度点',
       ToolGroup.solids,
       steps: ['选择底面圆心', '选择底面半径点', '选择高度点'],
@@ -526,7 +530,7 @@ class ToolInfo {
     ConstructionTool.parallelPlane: ToolInfo(
       ConstructionTool.parallelPlane,
       '平行平面',
-      Icons.layers_outlined,
+      Icons.filter_none,
       '选择参考平面上的三点和新平面经过点',
       ToolGroup.planes,
       steps: ['选择参考平面第一个点', '选择参考平面第二个点', '选择参考平面第三个点', '选择新平面经过点'],
@@ -534,7 +538,7 @@ class ToolInfo {
     ConstructionTool.perpendicularPlane: ToolInfo(
       ConstructionTool.perpendicularPlane,
       '垂直平面',
-      Icons.layers,
+      Icons.grid_3x3,
       '选择参考平面上的三点、新平面经过点和方向点',
       ToolGroup.planes,
       steps: [
@@ -548,7 +552,7 @@ class ToolInfo {
     ConstructionTool.circleAxisPoint: ToolInfo(
       ConstructionTool.circleAxisPoint,
       '圆(轴线与一点)',
-      Icons.circle_outlined,
+      Icons.donut_large,
       '选择轴线两点和圆周上一点',
       ToolGroup.circles,
       steps: ['选择轴线第一点', '选择轴线第二点', '选择圆周上一点'],
@@ -556,7 +560,7 @@ class ToolInfo {
     ConstructionTool.circleCenterNormalRadius: ToolInfo(
       ConstructionTool.circleCenterNormalRadius,
       '圆(圆心, 法向量与半径)',
-      Icons.radio_button_unchecked,
+      Icons.blur_circular,
       '选择圆心、法向量端点和圆周上一点',
       ToolGroup.circles,
       steps: ['选择圆心', '选择法向量端点', '选择圆周上一点'],
@@ -580,7 +584,7 @@ class ToolInfo {
     ConstructionTool.arc: ToolInfo(
       ConstructionTool.arc,
       '圆弧',
-      Icons.timeline,
+      Icons.turn_right,
       '选择圆心、起点和终点',
       ToolGroup.circles,
       steps: ['选择圆心', '选择圆弧起点', '选择圆弧终点'],
@@ -604,7 +608,7 @@ class ToolInfo {
     ConstructionTool.circumcircleSector: ToolInfo(
       ConstructionTool.circumcircleSector,
       '外接扇形',
-      Icons.donut_large,
+      Icons.pie_chart_rounded,
       '选择外接弧上的三个点',
       ToolGroup.circles,
       steps: ['选择扇形弧起点', '选择弧经过点', '选择扇形弧终点'],
@@ -668,7 +672,7 @@ class ToolInfo {
     ConstructionTool.rotation: ToolInfo(
       ConstructionTool.rotation,
       '旋转',
-      Icons.rotate_right,
+      Icons.rotate_90_degrees_ccw,
       '选择待变换点、旋转轴和角度点',
       ToolGroup.transforms,
       steps: ['选择待变换点', '选择旋转轴第一点', '选择旋转轴第二点', '选择角度点'],
@@ -724,7 +728,7 @@ class ToolInfo {
     ConstructionTool.volume: ToolInfo(
       ConstructionTool.volume,
       '体积',
-      Icons.view_in_ar,
+      Icons.format_shapes,
       '点击一个立体图形查看体积',
       ToolGroup.measurement,
       steps: ['选择要测量体积的立体图形'],
@@ -733,7 +737,7 @@ class ToolInfo {
     ConstructionTool.rotateView: ToolInfo(
       ConstructionTool.rotateView,
       '旋转视图',
-      Icons.rotate_right,
+      Icons.threed_rotation,
       '拖动视图旋转',
       ToolGroup.other,
       behavior: ToolBehavior.navigation,
@@ -741,7 +745,7 @@ class ToolInfo {
     ConstructionTool.panView: ToolInfo(
       ConstructionTool.panView,
       '移动视图',
-      Icons.open_with,
+      Icons.pan_tool_outlined,
       '拖动平移视图',
       ToolGroup.other,
       behavior: ToolBehavior.navigation,

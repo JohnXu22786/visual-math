@@ -5,28 +5,40 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
-  test(
-    'visible categories contain every tool exactly once with canonical groups',
-    () {
-      final grouped = [for (final group in ToolGroup.visible) ...group.tools];
-      expect(grouped.toSet(), ToolInfo.all.keys.toSet());
-      expect(grouped, hasLength(grouped.toSet().length));
-      for (final group in ToolGroup.visible) {
-        for (final tool in group.tools) {
-          expect(ToolInfo.all[tool]!.group, group, reason: '$tool');
-        }
+  test('74 grouped entries map all construction IDs and preserve searchable extras', () {
+    final grouped = [for (final group in ToolGroup.visible) ...group.tools];
+    expect(grouped, hasLength(74));
+    expect(
+      ToolInfo.all.values.map((info) => info.iconData).toSet(),
+      hasLength(68),
+    );
+    expect(
+      grouped.toSet().union({ConstructionTool.circle}),
+      ToolInfo.all.keys.toSet(),
+    );
+    for (final group in ToolGroup.visible) {
+      for (final tool in group.tools) {
+        expect(ToolInfo.all, contains(tool), reason: '$tool');
       }
-      expect(ToolGroup.visible, isNot(contains(ToolGroup.edit)));
-      expect(ToolGroup.basic.tools, [
-        ConstructionTool.move,
-        ConstructionTool.deleteObject,
-        ConstructionTool.showHideLabels,
-        ConstructionTool.showHideObject,
-        ConstructionTool.viewDirection,
-      ]);
-      expect(ToolGroup.points.tools.first, ConstructionTool.point);
-    },
-  );
+    }
+    for (final info in ToolInfo.all.values) {
+      if (info.tool != ConstructionTool.circle) {
+        expect(info.group.tools, contains(info.tool), reason: '${info.tool}');
+      }
+    }
+    expect(ToolGroup.visible, contains(ToolGroup.edit));
+    expect(ToolGroup.basic.tools, [
+      ConstructionTool.move,
+      ConstructionTool.point,
+      ConstructionTool.pyramid,
+      ConstructionTool.cube,
+      ConstructionTool.sphere,
+      ConstructionTool.plane,
+      ConstructionTool.intersectionCurve,
+      ConstructionTool.unfoldNet,
+    ]);
+    expect(ToolGroup.points.tools.first, ConstructionTool.point);
+  });
   testWidgets('initially selected tool is visible in a narrow toolbar', (
     tester,
   ) async {
@@ -179,7 +191,7 @@ void main() {
     await tester.tap(find.byTooltip('选择工具'));
     await tester.pumpAndSettle();
     final initialTiles = find.byType(TextButton);
-    expect(initialTiles, findsNWidgets(5));
+    expect(initialTiles, findsNWidgets(8));
     final firstRowTop = tester.getRect(initialTiles.at(0)).top;
     for (var index = 0; index < 4; index++) {
       expect(tester.getRect(initialTiles.at(index)).top, firstRowTop);

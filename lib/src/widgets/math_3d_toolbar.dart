@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../models/math_3d_tool.dart';
+import 'math_tool_picker_grid.dart';
 
 /// A single active-tool row opens the responsive 3D tool picker.
 class Math3DToolbar extends StatefulWidget {
@@ -470,9 +471,12 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final media = MediaQuery.sizeOf(context);
-    final scale = MediaQuery.textScalerOf(context).scale(1);
     final query = _searchController.text.trim().toLowerCase();
     final searching = _searchOpen && query.isNotEmpty;
+    final groupTools = [
+      ..._group.tools,
+      if (!_group.tools.contains(widget.activeTool)) widget.activeTool,
+    ];
     final visibleTools = searching
         ? ToolInfo.all.values
               .where((info) {
@@ -485,7 +489,7 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
               })
               .map((info) => info.tool)
               .toList()
-        : _group.tools;
+        : groupTools;
     final labelsVisible = widget.labelsVisible.value;
     final isPortrait = media.height >= media.width;
     final content = ConstrainedBox(
@@ -602,63 +606,33 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
               const SizedBox(height: 8),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final minCellWidth = 84 * scale.clamp(1, 1.8);
-                  final columns = (constraints.maxWidth / minCellWidth)
-                      .floor()
-                      .clamp(2, 6);
                   final tools = visibleTools;
-                  final cellWidth = (constraints.maxWidth / columns).toDouble();
-                  final minCellHeight = (80 * scale.clamp(1, 1.4)).toDouble();
                   if (tools.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.all(24),
                       child: Center(child: Text(label('没有匹配的工具'))),
                     );
                   }
-                  return Wrap(
-                    children: [
-                      for (final tool in tools)
-                        SizedBox(
-                          width: cellWidth,
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minHeight: minCellHeight,
-                              ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: _ToolButton(
-                                  key: tool == widget.activeTool
-                                      ? _selectedToolKey
-                                      : null,
-                                  info: ToolInfo.all[tool]!,
-                                  selected: tool == widget.activeTool,
-                                  iconData:
-                                      tool == ConstructionTool.showHideLabels
-                                      ? (labelsVisible == null
-                                            ? null
-                                            : (labelsVisible
-                                                  ? Icons.label_outline
-                                                  : Icons.label_off_outlined))
-                                      : null,
-                                  nameOverride:
-                                      tool == ConstructionTool.showHideLabels
-                                      ? (labelsVisible == null
-                                            ? null
-                                            : (labelsVisible ? '隐藏标签' : '显示标签'))
-                                      : null,
-                                  colorScheme: cs,
-                                  labelResolver: widget.labelResolver,
-                                  compact: true,
-                                  onPressed: () =>
-                                      Navigator.pop(context, (_group, tool)),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                  return MathToolPickerGrid<ConstructionTool>(
+                    items: tools,
+                    selected: widget.activeTool,
+                    selectedKey: _selectedToolKey,
+                    nameOf: (tool) =>
+                        tool == ConstructionTool.showHideLabels &&
+                            labelsVisible != null
+                        ? (labelsVisible ? '隐藏标签' : '显示标签')
+                        : ToolInfo.all[tool]!.name,
+                    tooltipOf: (tool) => ToolInfo.all[tool]!.tooltip,
+                    iconOf: (tool) =>
+                        tool == ConstructionTool.showHideLabels &&
+                            labelsVisible != null
+                        ? (labelsVisible
+                              ? Icons.label_outline
+                              : Icons.label_off_outlined)
+                        : ToolInfo.all[tool]!.iconData,
+                    labelResolver: widget.labelResolver,
+                    onSelected: (tool) =>
+                        Navigator.pop(context, (_group, tool)),
                   );
                 },
               ),
@@ -682,75 +656,5 @@ class _ToolPickerDialogState extends State<_ToolPickerDialog> {
       );
     }
     return Dialog(insetPadding: const EdgeInsets.all(12), child: content);
-  }
-}
-
-class _ToolButton extends StatelessWidget {
-  final ToolInfo info;
-  final bool selected;
-  final ColorScheme colorScheme;
-  final IconData? iconData;
-  final String? nameOverride;
-  final VoidCallback onPressed;
-  final String Function(String sourceText)? labelResolver;
-  final bool compact;
-
-  const _ToolButton({
-    super.key,
-    required this.info,
-    required this.selected,
-    required this.colorScheme,
-    required this.onPressed,
-    this.iconData,
-    this.nameOverride,
-    this.labelResolver,
-    this.compact = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: labelResolver?.call(info.tooltip) ?? info.tooltip,
-      child: Semantics(
-        selected: selected,
-        button: true,
-        label:
-            labelResolver?.call(nameOverride ?? info.name) ??
-            nameOverride ??
-            info.name,
-        child: TextButton(
-          style: TextButton.styleFrom(
-            minimumSize: Size(compact ? 0 : 112, compact ? 80 : 72),
-            maximumSize: Size(compact ? double.infinity : 112, double.infinity),
-            padding: EdgeInsets.zero,
-            foregroundColor: selected
-                ? colorScheme.onPrimaryContainer
-                : colorScheme.onSurface,
-            backgroundColor: selected
-                ? colorScheme.secondaryContainer
-                : colorScheme.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
-          onPressed: onPressed,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(iconData ?? info.iconData, size: 24),
-              const SizedBox(height: 4),
-              Text(
-                labelResolver?.call(nameOverride ?? info.name) ??
-                    nameOverride ??
-                    info.name,
-                textAlign: TextAlign.center,
-                maxLines: compact ? 2 : null,
-                overflow: compact ? TextOverflow.ellipsis : null,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }

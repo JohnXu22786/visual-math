@@ -8,6 +8,7 @@ import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/math_2d_tool.dart';
 import '../models/math_3d_object.dart';
 import '../models/math_3d_scene.dart';
 import '../models/math_3d_tool.dart';
@@ -25,6 +26,7 @@ import '../models/formula_entry.dart';
 import '../widgets/math_canvas.dart';
 import '../widgets/math_canvas_3d.dart';
 import '../widgets/math_3d_toolbar.dart';
+import '../widgets/math_tool_picker_grid.dart';
 import '../widgets/math_formula_field.dart';
 import '../widgets/math_keyboard.dart';
 import '../widgets/math_parameter_controls.dart';
@@ -135,6 +137,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
   _WorkspacePanel? _panelFor2D = _WorkspacePanel.formula;
   _WorkspacePanel? _panelFor3D = _WorkspacePanel.formula;
   Math2DToolId? _active2DTool;
+  Math2DWorkspaceAction? _active2DAction;
   double _panelHeight2D = 220;
   double _panelHeight3D = 220;
   bool _panelHeightResized2D = false;
@@ -2493,30 +2496,58 @@ class MathDrawingPageState extends State<MathDrawingPage>
   }
 
   void _select2DTool(Math2DToolId tool) {
+    switch (tool) {
+      case Math2DToolId.fitView:
+        _select2DAction(Math2DWorkspaceAction.fitView, legacyTool: tool);
+        return;
+      case Math2DToolId.zoomIn:
+        _select2DAction(Math2DWorkspaceAction.zoomIn, legacyTool: tool);
+        return;
+      case Math2DToolId.zoomOut:
+        _select2DAction(Math2DWorkspaceAction.zoomOut, legacyTool: tool);
+        return;
+      case Math2DToolId.plotFormula:
+        _select2DAction(Math2DWorkspaceAction.plotFormula, legacyTool: tool);
+        return;
+      default:
+        break;
+    }
     _cancel2DTool(MathToolCancellationReason.toolChanged);
     setState(() {
       _active2DTool = tool;
       _panelFor2D = null;
     });
+  }
+
+  void _select2DAction(Math2DWorkspaceAction tool, {Math2DToolId? legacyTool}) {
+    _cancel2DTool(MathToolCancellationReason.toolChanged);
+    setState(() {
+      _active2DTool = legacyTool;
+      _active2DAction = tool;
+      _panelFor2D = null;
+    });
     switch (tool) {
-      case Math2DToolId.fitView:
+      case Math2DWorkspaceAction.fitView:
         _fit2DCanvas();
-      case Math2DToolId.zoomIn:
+      case Math2DWorkspaceAction.zoomIn:
         _zoomIn2DCanvas();
-      case Math2DToolId.zoomOut:
+      case Math2DWorkspaceAction.zoomOut:
         _zoomOut2DCanvas();
-      case Math2DToolId.plotFormula:
+      case Math2DWorkspaceAction.plotFormula:
         _plotExplicitly();
     }
   }
 
   void _cancel2DTool(MathToolCancellationReason reason) {
-    if (_active2DTool == null) return;
+    if (_active2DTool == null && _active2DAction == null) return;
     switch (reason) {
       case MathToolCancellationReason.user:
       case MathToolCancellationReason.toolChanged:
       case MathToolCancellationReason.viewChanged:
-        setState(() => _active2DTool = null);
+        setState(() {
+          _active2DTool = null;
+          _active2DAction = null;
+        });
     }
   }
 
@@ -2538,6 +2569,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
       setActiveView: _setActiveView,
       active3DTool: _current3DTool,
       active2DTool: _active2DTool,
+      active2DAction: _active2DAction,
       formulaCount: _formulas.length,
       polygonSides: _polygonSides,
       toolInstruction: _current3DTool == ConstructionTool.move
@@ -2558,6 +2590,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
           editor?.location ?? (_fallbackEditorAvailable ? '公式' : null),
       select3DTool: _select3DTool,
       select2DTool: _select2DTool,
+      select2DAction: _select2DAction,
       cancel2DTool: _cancel2DTool,
       setPolygonSides: _setPolygonSides,
       setFormulaExpression: _setFormulaExpression,
@@ -4409,46 +4442,43 @@ class MathDrawingPageState extends State<MathDrawingPage>
     return _workspaceRegion(
       widget.options.canvas2DActionsBuilder,
       widget.options.show2DCanvasActions
-          ? Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                _panelAction(
-                  cs,
-                  '适合视图',
-                  Icons.filter_center_focus,
-                  () => _select2DTool(Math2DToolId.fitView),
+                MathToolPickerGrid<Math2DWorkspaceAction>(
+                  items: Math2DWorkspaceAction.values,
+                  selected: _active2DAction,
+                  nameOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => '适合视图',
+                    Math2DWorkspaceAction.zoomIn => '放大',
+                    Math2DWorkspaceAction.zoomOut => '缩小',
+                    Math2DWorkspaceAction.plotFormula => '绘制公式',
+                  },
+                  tooltipOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => '适合视图',
+                    Math2DWorkspaceAction.zoomIn => '放大',
+                    Math2DWorkspaceAction.zoomOut => '缩小',
+                    Math2DWorkspaceAction.plotFormula => '绘制公式',
+                  },
+                  iconOf: (action) => switch (action) {
+                    Math2DWorkspaceAction.fitView => Icons.filter_center_focus,
+                    Math2DWorkspaceAction.zoomIn => Icons.zoom_in,
+                    Math2DWorkspaceAction.zoomOut => Icons.zoom_out,
+                    Math2DWorkspaceAction.plotFormula => Icons.play_arrow,
+                  },
+                  labelResolver: widget.options.presentation.labels.resolve,
+                  onSelected: _select2DAction,
                 ),
-                _panelAction(
-                  cs,
-                  '放大',
-                  Icons.zoom_in,
-                  () => _select2DTool(Math2DToolId.zoomIn),
-                ),
-                _panelAction(
-                  cs,
-                  '缩小',
-                  Icons.zoom_out,
-                  () => _select2DTool(Math2DToolId.zoomOut),
-                ),
-                _panelAction(
-                  cs,
-                  '绘制公式',
-                  Icons.play_arrow,
-                  () => _select2DTool(Math2DToolId.plotFormula),
+                Math2DToolCatalogPicker(
+                  selected: _active2DTool,
+                  onSelected: _select2DTool,
+                  labelResolver: widget.options.presentation.labels.resolve,
                 ),
               ],
             )
           : const SizedBox.shrink(),
     );
   }
-
-  Widget _panelAction(
-    ColorScheme cs,
-    String label,
-    IconData icon,
-    VoidCallback action,
-  ) => TextButton.icon(onPressed: action, icon: Icon(icon), label: Text(label));
 
   Widget _build3DToolsPanel(ColorScheme cs) => _workspaceRegion(
     widget.options.threeDToolsBuilder,
