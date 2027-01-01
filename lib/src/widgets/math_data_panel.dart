@@ -75,23 +75,37 @@ class _MathDataPanelState extends State<MathDataPanel> {
     final emptyMesh = result != null && hasEmptyFitMesh(fit, result.expression);
     final count = view == 0 ? values.values.length : points.length;
     final skipped = sheet.rows.length - count;
-    Widget dropdown(int index) => Container(
-      decoration: BoxDecoration(
-        color: cs.primaryContainer,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+    final scale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(14) / 14,
+    );
+    Widget dropdown(int index) => SizedBox(
+      width: 116 * scale,
+      height: 40 * scale,
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           key: Key('data-axis-${names[index]}'),
           hint: Text(names[index]),
+          icon: Icon(Icons.expand_more, color: cs.primary, size: 18),
+          itemHeight: null,
+          selectedItemBuilder: (context) => [
+            for (final column in columns)
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  view == 0 || column == names[index]
+                      ? column
+                      : '${names[index]} ← $column',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
           menuWidth: math.min(320.0, MediaQuery.sizeOf(context).width),
           isExpanded: true,
           isDense: true,
           value: columns.contains(axes[index]) ? axes[index] : null,
-          style: theme.textTheme.labelLarge?.copyWith(
-            color: cs.onPrimaryContainer,
-          ),
+          style: theme.textTheme.labelLarge?.copyWith(color: cs.primary),
           items: [
             for (final column in columns)
               DropdownMenuItem(
@@ -113,58 +127,89 @@ class _MathDataPanelState extends State<MathDataPanel> {
         ),
       ),
     );
-    Widget action(int index, String key, String text, IconData icon) =>
-        TextButton.icon(
+    Widget action(int index, String key, String text) => Expanded(
+      child: Semantics(
+        selected: view == index,
+        child: TextButton(
           key: Key(key),
           onPressed: () => setState(() => view = index),
           style: TextButton.styleFrom(
-            backgroundColor: view == index ? cs.secondaryContainer : null,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: view == index
+                ? cs.primaryContainer
+                : cs.surfaceContainer,
+            foregroundColor: view == index ? cs.primary : cs.onSurfaceVariant,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
           ),
-          icon: Icon(icon, size: 17),
-          label: Text(label(text)),
-        );
+          child: Text(label(text), textAlign: TextAlign.center),
+        ),
+      ),
+    );
     Widget strip(List<Widget> children) => SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(spacing: 6, children: children),
     );
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
+              action(0, 'data-stats', '统计'),
+              action(1, 'data-scatter', '散点'),
+              action(2, 'data-fit', '回归拟合'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
               Expanded(
-                child: Text(
-                  label(
-                    view == 0
-                        ? (spatial ? '高度分布' : '函数值分布')
-                        : view == 1
-                        ? '散点图'
-                        : '回归与拟合',
-                  ),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: cs.primary,
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 32,
+                  children: [
+                    Text(
+                      label(
+                        view == 0
+                            ? '频数分布'
+                            : view == 1
+                            ? '散点图'
+                            : '回归与拟合',
+                      ),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      '$count ${label("个样本")}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              SizedBox(
-                width: 116,
-                height: 38,
-                child: dropdown(names.length - 1),
+              Flexible(
+                fit: FlexFit.loose,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: dropdown(names.length - 1),
+                ),
               ),
             ],
           ),
           if (view != 0)
-            strip([
-              for (var i = 0; i < names.length - 1; i++)
-                SizedBox(width: 116, height: 38, child: dropdown(i)),
-            ]),
-          Text(
-            '$count ${label(spatial ? "个点" : "个值")} · ${label(view == 0 ? "频数" : "有效样本")}${skipped == 0 ? "" : " · ${label("已跳过空值或无效行")} $skipped"}',
-            style: theme.textTheme.bodySmall,
-          ),
+            strip([for (var i = 0; i < names.length - 1; i++) dropdown(i)]),
+          if (skipped > 0)
+            Text(
+              '${label("已跳过空值或无效行")} $skipped',
+              style: theme.textTheme.bodySmall,
+            ),
           if (widget.options['fitId'] is String &&
               widget.options['fitSource'] == '')
             Text(label('已关联的拟合无法绘制，请检查坐标列、样本数量和量级')),
@@ -175,31 +220,53 @@ class _MathDataPanelState extends State<MathDataPanel> {
             Text(label('请在表格中填写所选列的有限数值')),
           if (view == 0 && count > 0) ...[
             _FrequencyChart(values.counts),
-            strip([
-              for (final item in [
-                ('均值', values.mean),
-                ('中位数', values.median),
-                ('最小值', values.values.first),
-                ('最大值', values.values.last),
-              ])
-                Container(
-                  constraints: const BoxConstraints(minWidth: 88),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(label(item.$1), style: theme.textTheme.labelSmall),
-                      Text(_number(item.$2), style: theme.textTheme.titleSmall),
-                    ],
-                  ),
-                ),
-            ]),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, bounds) {
+                final across = bounds.maxWidth >= 320 * scale ? 4 : 2;
+                return Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    for (final item in [
+                      ('均值', values.mean),
+                      ('中位数', values.median),
+                      ('最小值', values.values.first),
+                      ('最大值', values.values.last),
+                    ])
+                      Container(
+                        width: (bounds.maxWidth - 4 * (across - 1)) / across,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 9,
+                          horizontal: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              label(item.$1),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                _number(item.$2),
+                                style: theme.textTheme.titleMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
           ],
           if (view == 1 && points.isNotEmpty)
             SizedBox(
@@ -213,11 +280,6 @@ class _MathDataPanelState extends State<MathDataPanel> {
                 ),
               ),
             ),
-          strip([
-            action(0, 'data-stats', '统计', Icons.bar_chart),
-            action(1, 'data-scatter', '散点', Icons.scatter_plot),
-            action(2, 'data-fit', '回归拟合', Icons.show_chart),
-          ]),
           if (view == 2) ...[
             Wrap(
               spacing: 6,
@@ -292,58 +354,76 @@ class _FrequencyChart extends StatelessWidget {
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, size) {
-        final width = math.max(58.0, size.maxWidth / counts.length);
+        final scale = math.max(
+          1.0,
+          MediaQuery.textScalerOf(context).scale(12) / 12,
+        );
+        final width = math.max(54.0 * scale, size.maxWidth / counts.length);
+        final cs = theme.colorScheme;
         return SizedBox(
-          height: 144,
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
-            itemExtent: width,
-            itemCount: counts.length,
-            itemBuilder: (context, i) {
-              final entry = entries[i];
-              return Tooltip(
-                message: '${entry.key}: ${entry.value}',
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            FittedBox(
-                              child: Text(
-                                '${entry.value}',
-                                style: theme.textTheme.labelMedium,
-                              ),
-                            ),
-                            Container(
-                              height: 76 * entry.value / maxCount,
-                              width: math.min(44, width * .68),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primary,
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Divider(height: 1, color: theme.colorScheme.outlineVariant),
-                    SizedBox(
-                      height: 28,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          _number(entry.key),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                    ),
-                  ],
+          height: 64 + 44 * scale,
+          child: Stack(
+            children: [
+              for (final offset in [24.0, 56.0, 88.0])
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: offset + 24 * (scale - 1),
+                  child: Divider(height: 1, color: cs.outlineVariant),
                 ),
-              );
-            },
+              ListView.builder(
+                scrollDirection: Axis.horizontal,
+                itemExtent: width,
+                itemCount: counts.length,
+                itemBuilder: (context, i) {
+                  final entry = entries[i];
+                  return Tooltip(
+                    message: '${entry.key}: ${entry.value}',
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                FittedBox(
+                                  child: Text(
+                                    '${entry.value}',
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(backgroundColor: cs.surface),
+                                  ),
+                                ),
+                                Container(
+                                  height: 62 * entry.value / maxCount,
+                                  width: math.min(64, width * .68),
+                                  decoration: BoxDecoration(
+                                    color: entry.value == maxCount
+                                        ? cs.primary
+                                        : cs.primary.withValues(alpha: .55),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          height: 24 * scale,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              _number(entry.key),
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         );
       },

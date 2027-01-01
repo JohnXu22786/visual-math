@@ -282,6 +282,7 @@ class _MathWorksheetState extends State<MathWorksheet> {
                     : ''),
       ],
     );
+    _clampSelection();
     _start = data.sampling['start'] ?? -5;
     _end = data.sampling['end'] ?? 5;
     _step = data.sampling['step'] ?? 1;
@@ -344,7 +345,13 @@ class _MathWorksheetState extends State<MathWorksheet> {
     );
   }
 
+  void _clampSelection() {
+    _selectedRow = math.min(_selectedRow, _rows.length - 1);
+    _selectedColumn = math.min(_selectedColumn, _columns.length - 1);
+  }
+
   void _publish() {
+    _clampSelection();
     if (widget.mode == '3d') {
       final savedNext = _analysisOptions['nextRowId3D'];
       var next = _rowIds.isEmpty ? 0 : _rowIds.last + 1;
@@ -731,11 +738,78 @@ class _MathWorksheetState extends State<MathWorksheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return LayoutBuilder(
-      builder: (context, bounds) => _buildTable(theme, bounds.maxHeight),
+      builder: (context, bounds) => _buildTable(theme, bounds),
     );
   }
 
-  Widget _buildTable(ThemeData theme, double height) {
+  Widget _buildTable(ThemeData theme, BoxConstraints bounds) {
+    final height = bounds.maxHeight;
+    final cs = theme.colorScheme;
+    final scale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(14) / 14,
+    );
+    final rowHeight = 33 * scale;
+    final indexWidth = 42 * scale;
+    final columnWidth = math.max(
+      (bounds.maxWidth - 24 - indexWidth - 36) /
+          (_columns.length + _formulas.length),
+      (bounds.maxWidth < 320 ? 104 : 77) * scale,
+    );
+    final linked = _linkedFormulaColumns;
+    Widget action(String name, IconData icon, VoidCallback? onPressed) =>
+        IconButton(
+          tooltip: _label(name),
+          onPressed: onPressed,
+          icon: Icon(icon, size: 20),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            foregroundColor: cs.onSurfaceVariant,
+          ),
+        );
+    DataColumn heading(String column, {bool computed = false}) => DataColumn(
+      columnWidth: FixedColumnWidth(columnWidth),
+      label: Expanded(
+        child: Row(
+          children: [
+            const SizedBox(width: 28),
+            Expanded(
+              child: Tooltip(
+                message: column,
+                child: Text(
+                  column,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: computed ? cs.primary : cs.onSurface),
+                ),
+              ),
+            ),
+            if (computed && linked.contains(column))
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Icon(Icons.link, size: 16, color: cs.primary),
+              )
+            else
+              IconButton(
+                tooltip: computed ? _label('编辑公式') : _label('删除 $column 列'),
+                onPressed: computed
+                    ? () => _editFormula(column)
+                    : () => _deleteColumn(column),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(32),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: Icon(
+                  computed ? Icons.edit : Icons.close,
+                  size: 14,
+                  color: computed ? cs.primary : cs.outline,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
     final result = evaluated;
     return Column(
       children: [
@@ -748,51 +822,57 @@ class _MathWorksheetState extends State<MathWorksheet> {
             children: [
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: _label('添加行'),
-                      onPressed: _addRow,
-                      icon: const Icon(Icons.add_box_outlined),
-                    ),
-                    IconButton(
-                      tooltip: _label('添加列'),
-                      onPressed: _addColumn,
-                      icon: const Icon(Icons.view_column_outlined),
-                    ),
-                    IconButton(
-                      tooltip: _label('粘贴表格'),
-                      onPressed: _pasteGrid,
-                      icon: const Icon(Icons.content_paste),
-                    ),
-                    IconButton(
-                      tooltip: _label('导入 CSV 或 TSV'),
-                      onPressed: _importText,
-                      icon: const Icon(Icons.file_open_outlined),
-                    ),
-                    IconButton(
-                      tooltip: _label('撤销'),
-                      onPressed: _undo.isEmpty ? null : _undoChange,
-                      icon: const Icon(Icons.undo),
-                    ),
-                    IconButton(
-                      tooltip: _label('重做'),
-                      onPressed: _redo.isEmpty ? null : _redoChange,
-                      icon: const Icon(Icons.redo),
-                    ),
-                    IconButton(
-                      tooltip: _label('采样范围'),
-                      isSelected: _showSampling,
-                      onPressed: () =>
-                          setState(() => _showSampling = !_showSampling),
-                      icon: const Icon(Icons.tune),
-                    ),
-                    IconButton(
-                      tooltip: _label('生成采样'),
-                      onPressed: _generateSamples,
-                      icon: const Icon(Icons.auto_graph),
-                    ),
-                  ],
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: math.max(0, bounds.maxWidth - 16),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      action('添加行', Icons.add_box_outlined, _addRow),
+                      action('添加列', Icons.view_column_outlined, _addColumn),
+                      action('粘贴表格', Icons.content_paste, _pasteGrid),
+                      action(
+                        '导入 CSV 或 TSV',
+                        Icons.file_open_outlined,
+                        _importText,
+                      ),
+                      action('生成采样', Icons.auto_graph, _generateSamples),
+                      action(
+                        '撤销',
+                        Icons.undo,
+                        _undo.isEmpty ? null : _undoChange,
+                      ),
+                      action(
+                        '重做',
+                        Icons.redo,
+                        _redo.isEmpty ? null : _redoChange,
+                      ),
+                      Tooltip(
+                        message: _label('采样范围'),
+                        child: TextButton(
+                          onPressed: () =>
+                              setState(() => _showSampling = !_showSampling),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Row(
+                            children: [
+                              Text(_label('采样范围')),
+                              Icon(
+                                _showSampling
+                                    ? Icons.expand_less
+                                    : Icons.expand_more,
+                                size: 20,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (_showSampling)
@@ -829,211 +909,176 @@ class _MathWorksheetState extends State<MathWorksheet> {
           ),
         ),
         Expanded(
-          child: Scrollbar(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.vertical,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  headingRowHeight: 38,
-                  dataRowMinHeight: 38,
-                  dataRowMaxHeight: 44,
-                  horizontalMargin: 8,
-                  columnSpacing: 14,
-                  border: TableBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    top: BorderSide(color: theme.colorScheme.outlineVariant),
-                    bottom: BorderSide(color: theme.colorScheme.outlineVariant),
-                    left: BorderSide(color: theme.colorScheme.outlineVariant),
-                    right: BorderSide(color: theme.colorScheme.outlineVariant),
-                    horizontalInside: BorderSide(
-                      color: theme.colorScheme.outlineVariant,
-                      width: 0.5,
-                    ),
-                    verticalInside: BorderSide(
-                      color: theme.colorScheme.outlineVariant,
-                      width: 0.5,
-                    ),
-                  ),
-                  headingTextStyle: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  columns: [
-                    const DataColumn(
-                      label: SizedBox(width: 40, child: Text('#')),
-                    ),
-                    for (final column in _columns)
-                      DataColumn(
-                        label: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(column),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              tooltip: _label('删除 $column 列'),
-                              onPressed: () => _deleteColumn(column),
-                              icon: const Icon(Icons.close, size: 14),
-                            ),
-                          ],
-                        ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Scrollbar(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.vertical,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      headingRowHeight: rowHeight + 1,
+                      headingRowColor: WidgetStatePropertyAll(
+                        cs.surfaceContainer,
                       ),
-                    for (final column in _computedColumns)
-                      DataColumn(
-                        label: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('$column ƒ'),
-                            if (_linkedFormulaColumns.contains(column))
-                              const Icon(Icons.link, size: 13)
-                            else
-                              InkWell(
-                                onTap: () => _editFormula(column),
-                                child: const Icon(Icons.edit, size: 13),
-                              ),
-                          ],
-                        ),
+                      dataRowMinHeight: rowHeight,
+                      dataRowMaxHeight: rowHeight,
+                      horizontalMargin: 0,
+                      columnSpacing: 0,
+                      dividerThickness: 0,
+                      border: TableBorder.all(
+                        color: cs.outlineVariant,
+                        width: 0.6,
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                    const DataColumn(label: Text('')),
-                  ],
-                  rows: [
-                    for (var r = 0; r < _rows.length; r++)
-                      DataRow(
-                        color: WidgetStatePropertyAll(
-                          r == _selectedRow
-                              ? theme.colorScheme.primary.withValues(alpha: .06)
-                              : null,
+                      headingTextStyle: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      columns: [
+                        DataColumn(
+                          columnWidth: FixedColumnWidth(indexWidth),
+                          headingRowAlignment: MainAxisAlignment.center,
+                          label: const Text('#'),
                         ),
-                        cells: [
-                          DataCell(
-                            SizedBox(
-                              width: 40,
-                              child: Text(
-                                '${r + 1}',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          for (var c = 0; c < _columns.length; c++)
-                            DataCell(
-                              Tooltip(
-                                message:
-                                    _rows[r][c].trim().isNotEmpty &&
-                                        double.tryParse(_rows[r][c].trim()) ==
-                                            null
-                                    ? _label('请输入有效数字。')
-                                    : '',
-                                child: SizedBox(
-                                  width: 92,
-                                  child: TextFormField(
-                                    key: ValueKey(
-                                      '${widget.mode}:$_editorRevision:$r:$c',
-                                    ),
-                                    initialValue: _rows[r][c],
+                        for (final column in _columns) heading(column),
+                        for (final column in _computedColumns)
+                          heading(column, computed: true),
+                        const DataColumn(
+                          columnWidth: FixedColumnWidth(36),
+                          label: Text(''),
+                        ),
+                      ],
+                      rows: [
+                        for (var r = 0; r < _rows.length; r++)
+                          DataRow(
+                            cells: [
+                              DataCell(
+                                Center(
+                                  child: Text(
+                                    '${r + 1}',
                                     style: theme.textTheme.bodySmall?.copyWith(
-                                      fontSize: 14,
+                                      color: cs.onSurfaceVariant,
                                       fontFeatures: const [
                                         FontFeature.tabularFigures(),
                                       ],
                                     ),
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                          decimal: true,
-                                          signed: true,
-                                        ),
-                                    decoration: InputDecoration(
-                                      isDense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 7,
-                                          ),
-                                      border: OutlineInputBorder(
-                                        borderSide: BorderSide(
-                                          color:
-                                              theme.colorScheme.outlineVariant,
-                                        ),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderSide: BorderSide(
-                                          color:
-                                              _rows[r][c].trim().isNotEmpty &&
-                                                  double.tryParse(
-                                                        _rows[r][c].trim(),
-                                                      ) ==
-                                                      null
-                                              ? theme.colorScheme.error
-                                              : theme
-                                                    .colorScheme
-                                                    .outlineVariant,
-                                        ),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderSide: BorderSide(
-                                          color: theme.colorScheme.primary,
-                                          width: 1.5,
-                                        ),
+                                  ),
+                                ),
+                              ),
+                              for (var c = 0; c < _columns.length; c++)
+                                DataCell(_sourceCell(theme, r, c)),
+                              for (final column in _computedColumns)
+                                DataCell(
+                                  Center(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        result.rows[r].values[column]
+                                                ?.toStringAsPrecision(6) ??
+                                            '—',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: theme.colorScheme.primary,
+                                              fontSize: 14,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
                                       ),
                                     ),
-                                    onTap: () => setState(() {
-                                      _selectedRow = r;
-                                      _selectedColumn = c;
-                                    }),
-                                    onFieldSubmitted: (value) {
-                                      _rows[r][c] = value;
-                                      _publish();
-                                      if (r + 1 < _rows.length)
-                                        FocusScope.of(context).nextFocus();
-                                    },
-                                    onChanged: (value) {
-                                      if (_rows[r][c] != value) _recordUndo();
-                                      setState(() => _rows[r][c] = value);
-                                      _publish();
-                                    },
+                                  ),
+                                ),
+                              DataCell(
+                                IconButton(
+                                  padding: EdgeInsets.zero,
+                                  color: cs.outline,
+                                  tooltip: _label('删除第 ${r + 1} 行'),
+                                  onPressed: () => _deleteRow(r),
+                                  icon: const Icon(
+                                    Icons.remove_circle_outline,
+                                    size: 18,
                                   ),
                                 ),
                               ),
-                            ),
-                          for (final column in _computedColumns)
-                            DataCell(
-                              SizedBox(
-                                width: 92,
-                                child: Text(
-                                  result.rows[r].values[column]
-                                          ?.toStringAsPrecision(6) ??
-                                      '—',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.primary,
-                                    fontSize: 14,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          DataCell(
-                            IconButton(
-                              tooltip: _label('删除第 ${r + 1} 行'),
-                              onPressed: () => _deleteRow(r),
-                              icon: const Icon(
-                                Icons.remove_circle_outline,
-                                size: 18,
-                              ),
-                            ),
+                            ],
                           ),
-                        ],
-                      ),
-                  ],
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _sourceCell(ThemeData theme, int r, int c) {
+    final cs = theme.colorScheme;
+    final text = _rows[r][c].trim();
+    final invalid = text.isNotEmpty && double.tryParse(text) == null;
+    final selected = r == _selectedRow && c == _selectedColumn;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(5),
+      borderSide: invalid || selected
+          ? BorderSide(color: invalid ? cs.error : cs.primary, width: 1.5)
+          : BorderSide.none,
+    );
+    return Tooltip(
+      message: invalid ? _label('请输入有效数字。') : '',
+      child: Focus(
+        canRequestFocus: false,
+        onFocusChange: (focused) {
+          if (focused && !selected) {
+            setState(() {
+              _selectedRow = r;
+              _selectedColumn = c;
+            });
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(1),
+          child: TextFormField(
+            key: ValueKey('${widget.mode}:$_editorRevision:$r:$c'),
+            initialValue: _rows[r][c],
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            textAlign: TextAlign.center,
+            textAlignVertical: TextAlignVertical.center,
+            textInputAction: TextInputAction.done,
+            keyboardType: const TextInputType.numberWithOptions(
+              decimal: true,
+              signed: true,
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 3,
+                vertical: 5,
+              ),
+              filled: selected,
+              fillColor: cs.primaryContainer,
+              border: border,
+              enabledBorder: border,
+              focusedBorder: border,
+            ),
+            onFieldSubmitted: (value) {
+              _rows[r][c] = value;
+              _publish();
+              if (r + 1 < _rows.length) FocusScope.of(context).nextFocus();
+            },
+            onChanged: (value) {
+              if (_rows[r][c] != value) _recordUndo();
+              setState(() => _rows[r][c] = value);
+              _publish();
+            },
+          ),
+        ),
+      ),
     );
   }
 

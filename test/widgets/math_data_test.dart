@@ -7,6 +7,51 @@ import 'package:visual_math/src/widgets/math_worksheet.dart'
     show worksheetRowIds;
 
 void main() {
+  testWidgets('short enlarged data view counts only usable samples per view', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 180),
+            textScaler: TextScaler.linear(1.8),
+          ),
+          child: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 180,
+              child: MathDataPanel(
+                sheet: evaluateWorksheet(
+                  MathWorksheetData(
+                    mode: '2d',
+                    rawSources: {
+                      'x': ['1', '', '3'],
+                      'y': ['1', '2', ''],
+                    },
+                  ),
+                ),
+                spatial: false,
+                label: (s) => s,
+                options: const {},
+                capped: false,
+                undo: null,
+                redo: null,
+                onSelect: (_) {},
+                onApply: (_, _) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('2 个样本'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('data-scatter')));
+    await tester.pumpAndSettle();
+    expect(find.text('1 个样本'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test(
     'overflow rows promoted after deletion respect the ID high-water mark',
     () {
