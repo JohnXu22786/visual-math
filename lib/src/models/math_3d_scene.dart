@@ -214,7 +214,7 @@ Point3D? intersectRayPlane(
 
 /// A 3D camera controlled via spherical coordinates around a target point.
 ///
-/// GeoGebra-style coordinates are used throughout: xOy is the ground plane
+/// The xOy plane is the ground plane throughout the scene,
 /// and Z is the vertical axis.
 ///
 /// theta: azimuthal angle (rotation around Z axis)

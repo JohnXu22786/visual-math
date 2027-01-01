@@ -403,7 +403,7 @@ void main() {
       await pointer2.up();
       await tester.pump();
 
-      // Pinch in reveals more of the scene, matching GeoGebra and map apps.
+      // Pinching inward reveals more of the scene.
       expect(state.camera.distance, greaterThan(initialDistance));
     });
 
