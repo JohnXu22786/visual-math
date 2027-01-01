@@ -18,6 +18,10 @@ List<double> _solutions(
   final ys = xs.map(f).toList();
   final result = <double>[];
   void add(double x) {
+    if (!extrema &&
+        f(x) == 0 &&
+        (f(x - step * 1e-4) == 0 || f(x + step * 1e-4) == 0))
+      return;
     if (result.any((other) => (x - other).abs() <= step * 1e-6)) return;
     result.add(x);
   }
@@ -40,6 +44,26 @@ List<double> _solutions(
 
   for (var i = 0; i <= count; i++) {
     final y = ys[i];
+    if (!extrema && i > 0 && ys[i - 1].isFinite != y.isFinite) {
+      var finite = y.isFinite ? xs[i] : xs[i - 1],
+          invalid = y.isFinite ? xs[i - 1] : xs[i];
+      for (var k = 0; k < 64; k++) {
+        final mid = (finite + invalid) / 2;
+        if (mid == finite || mid == invalid) break;
+        if (f(mid).isFinite) {
+          finite = mid;
+        } else {
+          invalid = mid;
+        }
+      }
+      final boundary = f(finite);
+      if (boundary == 0) add(finite);
+      if (y.isFinite) {
+        bracket(finite, xs[i], boundary, y);
+      } else {
+        bracket(xs[i - 1], finite, ys[i - 1], boundary);
+      }
+    }
     if (!y.isFinite) continue;
     if (!extrema &&
         y == 0 &&
@@ -141,17 +165,34 @@ extension AdvancedAnalysis on AdvancedScene {
     if (t == _T.intersectionPoint) return _intersect(first, last);
     if (last.kind == 'function' && first.kind == 'point' && t == _T.tangent) {
       final x = _point(first).x, y = evaluate(last, x);
+      if (!y.isFinite) return null;
       var h = 1e-4 * math.max(1.0, x.abs());
+      double? previous;
+      var diverging = 0;
       // Curvature creates unequal secants even at a smooth point.
       // Refine both sides, rejecting persistent jumps and cusps.
       for (var i = 0; i < 12; i++, h *= .25) {
         final l = (y - evaluate(last, x - h)) / h,
             r = (evaluate(last, x + h) - y) / h;
-        if (l.isFinite &&
-            r.isFinite &&
-            (l - r).abs() <= 1e-5 * (1 + l.abs() + r.abs())) {
-          return _line(_P(x, y), _P(1, (l + r) / 2));
-        }
+        if (!l.isFinite && !r.isFinite) continue;
+        final both = l.isFinite && r.isFinite;
+        final slope = both
+            ? (l + r) / 2
+            : l.isFinite
+            ? l
+            : r;
+        final prior = previous;
+        previous = slope;
+        if (prior == null) continue;
+        if (both && (l - r).abs() > 1e-5 * (1 + l.abs() + r.abs())) continue;
+        // A vertical tangent has diverging slopes with a stable sign,
+        // while the function increments approach zero (ratio below four).
+        final ratio = slope / prior;
+        diverging = ratio > 1.15 && ratio < 3.95 ? diverging + 1 : 0;
+        if (diverging >= 6) return _line(_P(x, y), const _P(0, 1));
+        if (diverging > 0) continue;
+        if ((prior - slope).abs() <= 1e-5 * (1 + slope.abs()))
+          return _line(_P(x, y), _P(1, slope));
       }
       return null;
     }
@@ -308,6 +349,7 @@ extension AdvancedAnalysis on AdvancedScene {
 
     cut(a, sa, sb);
     cut(b, sb, sa);
+    final overlaps = <bool Function(_P)>[];
     for (final l in _edges(a, sa)) {
       for (final m in _edges(b, sb)) {
         final u = l.last - l.first, v = m.last - m.first;
@@ -315,23 +357,36 @@ extension AdvancedAnalysis on AdvancedScene {
         if (det.abs() <= _eps * u.norm * v.norm) {
           // Parallel segments or rays have a unique intersection only if
           // their closed ends touch and the interiors point away.
-          if (sa.lines.contains(l) || sb.lines.contains(m)) continue;
+
           if ((m.first - l.first).cross(u).abs() > _eps * u.norm) continue;
           final start = (m.first - l.first).dot(u) / u.dot(u);
           final delta = v.dot(u) / u.dot(u);
           final end = sb.ray ? delta.sign * double.infinity : start + delta;
-          final lower = math.max(0.0, math.min(start, end));
+          final lower = math.max(
+            sa.lines.contains(l) ? double.negativeInfinity : 0.0,
+            sb.lines.contains(m)
+                ? double.negativeInfinity
+                : math.min(start, end),
+          );
           final upper = math.min(
-            sa.ray ? double.infinity : 1.0,
-            math.max(start, end),
+            sa.ray || sa.lines.contains(l) ? double.infinity : 1.0,
+            sb.lines.contains(m) ? double.infinity : math.max(start, end),
           );
           if ((upper - lower).abs() <= _eps) add(l.first + u * lower);
+          if (upper - lower > _eps)
+            overlaps.add((p) {
+              final d = p - l.first, t = d.dot(u) / u.dot(u);
+              return d.cross(u).abs() <= _eps * u.norm &&
+                  t >= lower - _eps &&
+                  t <= upper + _eps;
+            });
           continue;
         }
         final p = l.first + u * ((m.first - l.first).cross(v) / det);
         if (_within(a, sa, l, p) && _within(b, sb, m, p)) add(p);
       }
     }
+    points.removeWhere((p) => overlaps.any((contains) => contains(p)));
     return AdvancedShape(points: points);
   }
 

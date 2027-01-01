@@ -97,14 +97,37 @@ extension _AdvancedGestures on MathCanvasState {
         tool == _Tool.tangent) {
       for (final f in scene.functions) {
         if (_constructionPoints.any((r) => r.id == f.id)) continue;
-        for (var i = -12; i <= 12; i++) {
-          final dx = i * viewport.unitsPerPixel,
-              dy = scene.evaluate(f, p.x + dx) - p.y;
+        double residual(double dx) => scene.evaluate(f, p.x + dx) - p.y;
+        void consider(double dx, double dy) {
           final distance = dart_math.sqrt(dx * dx + dy * dy);
           if (distance <= best) {
             best = distance;
             result = f;
           }
+        }
+
+        var left = -12 * viewport.unitsPerPixel, low = residual(left);
+        consider(left, low);
+        for (var i = -11; i <= 12; i++) {
+          final right = i * viewport.unitsPerPixel, high = residual(right);
+          consider(right, high);
+          // A steep graph can cross the tap between adjacent pixels.
+          // Re-evaluate intermediate points instead of joining across poles.
+          if (low.isFinite && high.isFinite && low.sign != high.sign) {
+            var a = left, b = right;
+            for (var j = 0; j < 26; j++) {
+              final mid = (a + b) / 2, dy = residual(mid);
+              if (!dy.isFinite) break;
+              consider(mid, dy);
+              if (dy.sign == low.sign) {
+                a = mid;
+              } else {
+                b = mid;
+              }
+            }
+          }
+          left = right;
+          low = high;
         }
       }
     }
@@ -144,7 +167,8 @@ extension _AdvancedGestures on MathCanvasState {
             r.id)
           distance = 0;
       }
-      if (s.lines.length > 1) {
+      if (s.lines.length > 1 ||
+          s.lines.isNotEmpty && r.payload['tool'] == 'tangent') {
         for (var i = 0; i < s.lines.length; i++) {
           if (_constructionPoints.any(
             (item) => item.id == r.id && item.payload['lineIndex'] == i,

@@ -156,6 +156,25 @@ void main() {
       await play(T.conic, [w, y, x, s, const Offset(189, 162)]);
       await play(T.parabola, [y, edge], records: [a, b, line]);
       await play(T.slope, [edge], records: [a, b, line]);
+      final tangent = AdvancedScene.record('tangent', T.tangent, [
+        p,
+        circle,
+      ], null);
+      await open(tester, T.slope, [center, b, p, circle, tangent]);
+      await tester.tapAt(const Offset(240, 152));
+      await tester.pumpAndSettle();
+      final slope = batches.single.single;
+      expect(
+        AdvancedScene([
+          center,
+          b,
+          p.copyWith(parameters: {'x': 0, 'y': 5}),
+          circle,
+          tangent,
+          slope,
+        ]).resolve(slope)?.value,
+        isNotNull,
+      );
       await play(T.area, [y], records: [center, b, circle]);
       await play(
         T.bestFitLine,
@@ -195,6 +214,7 @@ void main() {
       for (final t in [T.inversion, T.rotation, T.dilation]) {
         await play(t, [y, o], records: [p], number: '2');
       }
+      await play(T.zero, [const Offset(160, 175)], fn: '100*x');
       for (final t in [T.zero, T.extremum]) {
         await play(t, [o], fn: 'x^2');
       }

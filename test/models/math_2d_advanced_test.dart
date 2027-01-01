@@ -95,6 +95,18 @@ void main() {
       greaterThanOrEqualTo(2),
     );
     expect(shape(make(T.parabola, [o, line])), isNull);
+    final inverse = make(T.inversion, [
+      make(T.parabola, [y, line]),
+      o,
+    ], 1);
+    expect(
+      shape(inverse)!.distanceTo(const P(20 / 10601, 101 / 10601)),
+      lessThan(1e-5),
+    );
+    expect(
+      AdvancedScene(records, left: 20, right: 30).resolve(inverse)!.paths,
+      shape(inverse)!.paths,
+    );
     for (final p in shape(make(T.parabola, [y, line]))!.paths.first) {
       expect(p.y, closeTo(1 + p.x * p.x / 4, 1e-6));
     }
@@ -112,6 +124,8 @@ void main() {
         shape(make(T.intersectionPoint, [ellipse, circle]))!.points,
         hasLength(2),
       );
+      final square = path(T.polygon, [o, x, point('corner', 2, 2), y]);
+      expect(shape(make(T.intersectionPoint, [line, square])), isNull);
       final outside = point('a', 4, 0);
       final left = path(T.segment, [o, x]);
       final right = path(T.segment, [x, outside]);
@@ -248,6 +262,18 @@ void main() {
     check(T.inversion, [x, o], 4, 8, 0);
     expect(shape(make(T.inversion, [o, o], 2)), isNull);
     final ray = path(T.ray, [o, x]);
+    final smallCircle = make(T.circleCenterRadius, [o], 1e-6);
+    expect(
+      shape(make(T.inversion, [smallCircle, o], 1))!.radius,
+      closeTo(1e6, 1e-6),
+    );
+    final halfOpen = make(T.inversion, [
+      path(T.ray, [point('one', 1, 0), x]),
+      o,
+    ], 1);
+    final twice = make(T.inversion, [halfOpen, x], 1);
+    final atEnd = path(T.line, [point('end1', 1.5, 0), point('end2', 1.5, 1)]);
+    expect(shape(make(T.intersectionPoint, [twice, atEnd])), isNull);
     final translated = make(T.translation, [
       ray,
       path(T.vector, [o, y]),
@@ -259,6 +285,11 @@ void main() {
     );
     final inverse = make(T.inversion, [translated, o], 2);
     expect(shape(make(T.intersectionPoint, [inverse, line])), isNull);
+    final quarter = make(T.circularSector, [o, x, y]);
+    final inverted = shape(
+      make(T.inversion, [quarter, point('external', 4, 4)], 2),
+    )!;
+    expect(inverted.distanceTo(const P(3.52, 3.36)), lessThan(1e-5));
     final enlarged = make(T.dilation, [circle, o], -2);
     expect(shape(make(T.area, [enlarged]))!.value, closeTo(math.pi * 16, 1e-8));
   });
@@ -305,6 +336,64 @@ void main() {
     );
     final mid = Math2DConstruction.midpoint('mid', driver, y);
     records.addAll([driver, mid]);
+    final infinite = Math2DConstruction.constrainToPath(
+      'onLine',
+      const P(1, 0),
+      line,
+      records,
+    );
+    records.add(infinite);
+    final movingCircle = make(T.circleCenterRadius, [driver], 1);
+    final temporary = make(T.intersectionPoint, [
+      movingCircle,
+      path(T.line, [o, y]),
+    ]);
+    final partial = shape(
+      make(T.locus, [AdvancedScene.solution(temporary, 0), driver]),
+    )!;
+    expect(partial.paths.single.last.y, closeTo(0, 1e-8));
+    final moved = Math2DConstruction.constrainToPath(
+      driver.id,
+      const P(1.5, 0),
+      segment,
+      records,
+    );
+    expect(
+      AdvancedScene([...records, moved]).resolve(records.last)!.paths,
+      partial.paths,
+    );
+    final pair = make(T.tangent, [point('external', 4, 0), circle]);
+    final reflected = make(T.axialSymmetry, [
+      infinite,
+      pair.copyWith(payload: {...pair.payload, 'lineIndex': 1}),
+    ]);
+    expect(
+      shape(make(T.locus, [AdvancedScene.solution(reflected, 0), infinite]))!
+          .lines,
+      hasLength(1),
+    );
+    final far = Math2DConstruction.midpoint(
+      'far',
+      point('farAnchor', 8, 4),
+      infinite,
+    );
+    records.add(far);
+    final chained = make(T.dilation, [far, o], .1);
+    expect(
+      shape(make(T.locus, [AdvancedScene.solution(chained, 0), infinite]))!
+          .distanceTo(const P(-9, .2)),
+      closeTo(0, 1e-7),
+    );
+    expect(
+      shape(make(T.locus, [far, infinite]))!.distanceTo(const P(-10, 2)),
+      closeTo(0, 1e-7),
+    );
+    final small = make(T.dilation, [infinite, o], .1);
+    expect(
+      shape(make(T.locus, [AdvancedScene.solution(small, 0), infinite]))!
+          .distanceTo(const P(9, 0)),
+      closeTo(0, 1e-9),
+    );
     final locus = shape(make(T.locus, [mid, driver]))!.paths.single;
     expect(locus.first, const P(0, 1));
     expect(locus.last, const P(1, 1));
@@ -371,9 +460,16 @@ void main() {
       scene('x^2-1', min: -1).resolve(roots)!.points.single.x,
       closeTo(1, 1e-6),
     );
+    expect(scene('abs(x)+x').resolve(roots), isNull);
+    expect(scene('sqrt(x-1)').resolve(roots)!.points.single.x, 1);
+    expect(scene('sqrt(x-1)', min: 1).resolve(roots), isNull);
     final flat = scene('x^4+1').resolve(make(T.extremum, [f]))!.points.single;
     expect(flat.x, closeTo(0, 1e-6));
     final tangent = make(T.tangent, [o, f]);
+    final scaled = scene('0.01*sqrt(x)').resolve(tangent)!.lines.single;
+    expect(scaled.first.x, scaled.last.x);
+    final upright = scene('sqrt(x)').resolve(tangent)!.lines.single;
+    expect(upright.first.x, upright.last.x);
     expect(
       scene('100*x^2').resolve(tangent)!.lines.single.last.y,
       closeTo(0, 1e-7),

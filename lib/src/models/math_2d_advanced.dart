@@ -260,6 +260,15 @@ class AdvancedScene {
       // must never renumber the solutions referenced by other records.
       inputs.insert(i, f.copyWith(parameters: r.parameters));
     }
+    if (t == _T.locus) {
+      if (inputs.length != 2) return null;
+      final index = r.payload['solution0'];
+      if (index is int && index < 0) return null;
+      return _locus(
+        index is int ? solution(inputs.first, index) : inputs.first,
+        inputs.last,
+      );
+    }
     for (var i = 0; i < inputs.length; i++) {
       if (r.payload['line$i'] case final int branch) {
         inputs[i] = inputs[i].copyWith(
@@ -297,8 +306,7 @@ class AdvancedScene {
         t == _T.polarDiameter) {
       return _analysis(t, inputs);
     }
-    if (t == _T.locus)
-      return inputs.length == 2 ? _locus(a, inputs.last) : null;
+
     if (t == _T.bestFitLine) {
       final v = _vertices(a);
       if (v.length < 2) return null;
@@ -424,6 +432,7 @@ class AdvancedScene {
             final through = v.dot(w) <= 0;
             if (through) {
               return AdvancedShape(
+                excluded: excluded,
                 ray: true,
                 paths: [
                   if (v.norm > _eps) [map(a), map(a) - u],
@@ -436,6 +445,7 @@ class AdvancedScene {
               paths: [
                 [p, q],
               ],
+              excluded: excluded,
               length: (q - p).norm,
             );
           }
@@ -482,7 +492,8 @@ class AdvancedScene {
       if (source.radius != null && source.isConic && source.accepts == null) {
         final v = source.center! - center;
         final k = v.dot(v) - source.radius! * source.radius!;
-        if (k.abs() <= _eps)
+        if (v.norm > 0 &&
+            k.abs() <= _eps * (v.dot(v) + source.radius! * source.radius!))
           return _line(
             center + v * (n! * n / (2 * v.dot(v))),
             v.normal,
@@ -492,6 +503,26 @@ class AdvancedScene {
           center + v * (n! * n / k),
           source.radius! * (n * n / k).abs(),
           excluded: excluded,
+        );
+      }
+      final conic = source.equation;
+      if (conic != null && source.radius == null) {
+        if (conic.at(center) == 0) return null;
+        // Sweep directions through a fixed vertex. With w=dᵀQd the
+        // other intersection is center + v/w. Inverting it in homogeneous
+        // form covers both tails continuously, even when w vanishes.
+        final path = source.paths.first, p = path[path.length ~/ 2];
+        final gradient = conic.gradient(p);
+        final curve = _sample((s) {
+          final d = _direction(math.pi * s);
+          final w = d.dot(conic.apply(d));
+          final v = (p - center) * w - d * (2 * d.dot(gradient));
+          return center + v * (n! * n * w / v.dot(v));
+        }, 2048);
+        return AdvancedShape(
+          paths: [curve],
+          closed: source.closed,
+          excluded: [...excluded, if (!source.closed) center],
         );
       }
       if (source.lines.length > 1) return null;
@@ -536,6 +567,26 @@ class AdvancedScene {
       if (source.accepts != null)
         accepts = (p) => source.accepts!(q.origin + inverse(p - origin));
     }
+    List<_P> mapPath(List<_P> path) {
+      if (t != _T.inversion) return path.map(map).toList();
+      final output = [map(path.first)];
+      void edge(_P a, _P b, _P start, _P end, int depth) {
+        final m = (a + b) * .5, mid = map(m);
+        final error = (mid - (start + end) * .5).norm;
+        if (depth < 12 && error > 1e-4 * (1 + (end - start).norm)) {
+          edge(a, m, start, mid, depth + 1);
+          edge(m, b, mid, end, depth + 1);
+        } else {
+          output.add(end);
+        }
+      }
+
+      for (var i = 1; i < path.length; i++) {
+        edge(path[i - 1], path[i], output.last, map(path[i]), 0);
+      }
+      return output;
+    }
+
     return AdvancedShape(
       equation: equation,
       accepts: accepts,
@@ -556,20 +607,7 @@ class AdvancedScene {
       ray: source.ray,
       excluded: excluded,
       lines: [for (final l in source.lines) l.map(map).toList()],
-      paths: [
-        for (final v in source.paths)
-          if (t != _T.inversion || v.length >= 64)
-            v.map(map).toList()
-          else
-            [
-              map(v.first),
-              for (var i = 1; i < v.length; i++)
-                ..._sample(
-                  (s) => map(v[i - 1] + (v[i] - v[i - 1]) * s),
-                  48,
-                ).skip(1),
-            ],
-      ],
+      paths: [for (final v in source.paths) mapPath(v)],
     );
   }
 
@@ -580,43 +618,135 @@ class AdvancedScene {
       return null;
     final path = _byId[driver.dependencyIds.first];
     if (path == null) return null;
+    // A point transformed against a fixed reference sweeps the exact
+    // image of the entire driver path, including its unbounded portions.
+    final image = _byId[dependent.id];
+    if (image != null &&
+        image.dependencyIds.length == 2 &&
+        image.dependencyIds.first == driver.id &&
+        image.payload['solution1'] == null) {
+      final reference = _byId[image.dependencyIds.last];
+      final tool = _T.values
+          .where((t) => t.name == image.payload['tool'])
+          .firstOrNull;
+      if (reference != null &&
+          reference.id != driver.id &&
+          !Math2DConstruction.dependsOn(reference, driver.id, _byId.values) &&
+          (Math2DToolCatalog.all[tool]?.group == Math2DToolGroup.transforms ||
+              tool == _T.fixedAngle)) {
+        return _transform(
+          tool == _T.fixedAngle ? _T.rotation : tool!,
+          path,
+          image.payload['line1'] == null
+              ? reference
+              : reference.copyWith(
+                  payload: {
+                    ...reference.payload,
+                    'lineIndex': image.payload['line1'],
+                  },
+                ),
+          image.parameters['input'],
+        );
+      }
+    }
+    _P? at(_P q) {
+      final moved = Math2DConstruction.point(driver.id, q);
+      final records = [..._byId.values, moved];
+      if (dependent.payload['solution'] case final int index) {
+        final locations = AdvancedScene(
+          records,
+          formulas: _formulas.values,
+          left: left,
+          right: right,
+          bottom: bottom,
+          top: top,
+        ).resolve(_byId[dependent.id]!)?.points;
+        if (locations == null || index >= locations.length) return null;
+        return locations[index];
+      } else {
+        return Math2DConstruction.resolvePoint(dependent, records);
+      }
+    }
+
     final vertices = _vertices(path);
     if (vertices.length < 2) return null;
     if (path.kind == 'polygon') vertices.add(vertices.first);
     if (path.payload['tool'] == 'line' || path.payload['tool'] == 'ray') {
       final a = vertices.first, d = vertices.last - a;
       if (d.norm <= _eps) return null;
+      // Midpoints, vector copies and regular vertices are affine in
+      // their point inputs. Their line/ray loci have no sampling boundary.
+      final affine = <String, bool>{};
+      bool isAffine(_R r) => affine.putIfAbsent(r.id, () {
+        if (r.id == driver.id ||
+            !Math2DConstruction.dependsOn(r, driver.id, _byId.values))
+          return true;
+        if (r.kind == 'advanced' && r.dependencyIds.length == 2) {
+          final tool = _T.values
+              .where((t) => t.name == r.payload['tool'])
+              .firstOrNull;
+          final ref = _byId[r.dependencyIds.last]!;
+          final fixed =
+              ref.id != driver.id &&
+              !Math2DConstruction.dependsOn(ref, driver.id, _byId.values);
+          if (fixed &&
+              tool != _T.inversion &&
+              (tool == _T.fixedAngle ||
+                  Math2DToolCatalog.all[tool]?.group ==
+                      Math2DToolGroup.transforms)) {
+            return isAffine(_byId[r.dependencyIds.first]!);
+          }
+        }
+        return const {
+              'midpoint',
+              'equalVector',
+              'regularPolygonVertex',
+            }.contains(r.payload['rule']) &&
+            r.dependencyIds.every(
+              (id) => _byId[id] != null && isAffine(_byId[id]!),
+            );
+      });
+      if (isAffine(image ?? dependent)) {
+        final first = at(a), last = at(vertices.last);
+        if (first == null || last == null) return null;
+        if (first == last) return AdvancedShape(points: [first]);
+        return path.payload['tool'] == 'line'
+            ? _line(first, last - first)
+            : AdvancedShape(
+                ray: true,
+                paths: [
+                  [first, last],
+                ],
+              );
+      }
       final span =
           math.max(right - left, top - bottom) +
           (a - _P((right + left) / 2, (bottom + top) / 2)).norm;
       if (path.payload['tool'] == 'line') vertices[0] = a - d.unit * span;
       vertices[1] = a + d.unit * span;
     }
-    final trace = <_P>[];
+    final paths = <List<_P>>[];
+    var trace = <_P>[];
+    void finish() {
+      if (trace.length > 1) paths.add(trace);
+      trace = <_P>[];
+    }
+
     for (var i = 1; i < vertices.length; i++) {
       for (final q in _sample(
         (s) => vertices[i - 1] + (vertices[i] - vertices[i - 1]) * s,
         math.max(4, 160 ~/ vertices.length),
       )) {
-        final moved = Math2DConstruction.point(driver.id, q);
-        final records = [..._byId.values, moved];
-        if (dependent.payload['solution'] case final int index) {
-          final locations = AdvancedScene(
-            records,
-            formulas: _formulas.values,
-            left: left,
-            right: right,
-            bottom: bottom,
-            top: top,
-          ).resolve(_byId[dependent.id]!)?.points;
-          if (locations == null || index >= locations.length) return null;
-          trace.add(locations[index]);
+        final point = at(q);
+        if (point == null || !point.finite) {
+          finish();
         } else {
-          trace.add(Math2DConstruction.resolvePoint(dependent, records));
+          trace.add(point);
         }
       }
     }
-    return AdvancedShape(paths: [trace]);
+    finish();
+    return AdvancedShape(paths: paths);
   }
 }
 

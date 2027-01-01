@@ -4764,10 +4764,7 @@ class GraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant GraphPainter oldDelegate) {
-    return oldDelegate.constructionRecords != constructionRecords ||
-        oldDelegate.previewPoints != previewPoints ||
-        oldDelegate.advancedFormulas != advancedFormulas ||
-        oldDelegate.selectedConstructionId != selectedConstructionId ||
+    return oldDelegate.advancedFormulas != advancedFormulas ||
         oldDelegate.xMin != xMin ||
         oldDelegate.yMin != yMin ||
         oldDelegate.xMax != xMax ||
