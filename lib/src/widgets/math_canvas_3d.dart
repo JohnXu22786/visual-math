@@ -7885,33 +7885,18 @@ class MathCanvas3DState extends State<MathCanvas3D> {
   }
 
   Future<void> _showTextInput(Point3D point) async {
-    final controller = TextEditingController();
     final text = await showDialog<String>(
       context: context,
       builder: (dialogContext) => _dialog(
         dialogContext,
-        AlertDialog(
-          title: Text(_label('添加文本')),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(hintText: _label('输入要显示的内容')),
-            onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(_label('取消')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-              child: Text(_label('添加')),
-            ),
-          ],
+        _TextAnnotationDialog(
+          title: _label('添加文本'),
+          hint: _label('输入要显示的内容'),
+          cancelLabel: _label('取消'),
+          addLabel: _label('添加'),
         ),
       ),
     );
-    controller.dispose();
     if (!mounted || text == null || text.trim().isEmpty) return;
     _appendCreatedObject(
       Object3D.text(point, text: text.trim(), color: 0xFF1565C0),
@@ -10120,4 +10105,52 @@ class _Renderable {
   final void Function(Canvas canvas) draw;
 
   const _Renderable({required this.depth, required this.draw});
+}
+
+class _TextAnnotationDialog extends StatefulWidget {
+  final String title;
+  final String hint;
+  final String cancelLabel;
+  final String addLabel;
+
+  const _TextAnnotationDialog({
+    required this.title,
+    required this.hint,
+    required this.cancelLabel,
+    required this.addLabel,
+  });
+
+  @override
+  State<_TextAnnotationDialog> createState() => _TextAnnotationDialogState();
+}
+
+class _TextAnnotationDialogState extends State<_TextAnnotationDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      decoration: InputDecoration(hintText: widget.hint),
+      onSubmitted: (value) => Navigator.of(context).pop(value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(widget.cancelLabel),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text),
+        child: Text(widget.addLabel),
+      ),
+    ],
+  );
 }
