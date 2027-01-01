@@ -347,4 +347,84 @@ void main() {
       isTrue,
     );
   });
+
+  test('line clipping handles offscreen infinite lines and rays', () {
+    final clipped = Math2DConstruction.clipLineToRect(
+      const Math2DPoint(500, 120),
+      const Math2DPoint(600, 120),
+      400,
+      240,
+    );
+    expect(clipped, const [Math2DPoint(0, 120), Math2DPoint(400, 120)]);
+    expect(
+      Math2DConstruction.clipLineToRect(
+        const Math2DPoint(500, 120),
+        const Math2DPoint(600, 120),
+        400,
+        240,
+        ray: true,
+      ),
+      isNull,
+    );
+  });
+
+  test('path and point list reject vertex counts above the scene limit', () {
+    final points = [
+      for (var index = 0; index < 129; index++)
+        Math2DConstruction.point('p$index', Math2DPoint(index.toDouble(), 0)),
+    ];
+    expect(
+      () => Math2DConstruction.path(
+        id: 'too-many',
+        tool: Math2DToolId.polyline,
+        points: points,
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => Math2DConstruction.pointList('too-many', points),
+      throwsArgumentError,
+    );
+  });
+
+  test(
+    'detaching a point keeps complex representation and custom metadata',
+    () {
+      final point = MathSceneRecord(
+        id: 'complex',
+        kind: 'point',
+        dependencyIds: const ['path'],
+        parameters: const {'x': 2, 'y': 3, 'segment': 0, 't': 0.5},
+        style: const {'color': 0xff123456, 'radius': 8.0},
+        label: 'z',
+        payload: const {
+          'mode': '2D',
+          'geometry': 'point',
+          'constraint': 'path',
+          'representation': 'complex',
+          'showLabel': true,
+          'custom': 'kept',
+        },
+      );
+      final path = Math2DConstruction.path(
+        id: 'path',
+        tool: Math2DToolId.segment,
+        points: [
+          Math2DConstruction.point('a', const Math2DPoint(0, 0)),
+          Math2DConstruction.point('b', const Math2DPoint(4, 0)),
+        ],
+      );
+      final detached = Math2DConstruction.detachPoint(point, [
+        Math2DConstruction.point('a', const Math2DPoint(0, 0)),
+        Math2DConstruction.point('b', const Math2DPoint(4, 0)),
+        path,
+        point,
+      ]);
+      expect(detached.label, 'z');
+      expect(detached.style, point.style);
+      expect(detached.payload['representation'], 'complex');
+      expect(detached.payload['custom'], 'kept');
+      expect(detached.payload.containsKey('constraint'), isFalse);
+    },
+  );
 }

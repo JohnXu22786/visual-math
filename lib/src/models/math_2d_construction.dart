@@ -101,6 +101,9 @@ abstract final class Math2DConstruction {
   );
 
   static MathSceneRecord pointList(String id, List<MathSceneRecord> points) {
+    if (points.length > 128) {
+      throw ArgumentError('A point list supports at most 128 points.');
+    }
     if (points.length < 2 || points.any((point) => point.kind != 'point')) {
       throw ArgumentError('A point list needs at least two point records.');
     }
@@ -205,12 +208,67 @@ abstract final class Math2DConstruction {
     ];
   }
 
+  static List<Math2DPoint>? clipLineToRect(
+    Math2DPoint start,
+    Math2DPoint end,
+    double width,
+    double height, {
+    bool ray = false,
+  }) {
+    final direction = Math2DPoint(end.x - start.x, end.y - start.y);
+    final candidates = <double>[];
+    if (direction.x.abs() > 1e-8) {
+      candidates.add((0 - start.x) / direction.x);
+      candidates.add((width - start.x) / direction.x);
+    }
+    if (direction.y.abs() > 1e-8) {
+      candidates.add((0 - start.y) / direction.y);
+      candidates.add((height - start.y) / direction.y);
+    }
+    final intersections =
+        candidates
+            .where((t) {
+              final x = start.x + direction.x * t;
+              final y = start.y + direction.y * t;
+              return x >= -1e-6 &&
+                  x <= width + 1e-6 &&
+                  y >= -1e-6 &&
+                  y <= height + 1e-6 &&
+                  (!ray || t >= 0);
+            })
+            .toSet()
+            .toList()
+          ..sort();
+    if (ray &&
+        start.x >= 0 &&
+        start.x <= width &&
+        start.y >= 0 &&
+        start.y <= height) {
+      intersections.add(0);
+      intersections.sort();
+    }
+    if (intersections.length < 2) return null;
+    return [
+      Math2DPoint(
+        start.x + direction.x * intersections.first,
+        start.y + direction.y * intersections.first,
+      ),
+      Math2DPoint(
+        start.x + direction.x * intersections.last,
+        start.y + direction.y * intersections.last,
+      ),
+    ];
+  }
+
   static MathSceneRecord path({
     required String id,
     required Math2DToolId tool,
     required List<MathSceneRecord> points,
     bool rigid = false,
   }) {
+    if (points.length > 128) {
+      throw ArgumentError('A 2D path supports at most 128 vertices.');
+    }
     if (points.length < 2 || points.any((point) => point.kind != 'point')) {
       throw ArgumentError('A 2D path needs at least two point records.');
     }
@@ -773,14 +831,18 @@ abstract final class Math2DConstruction {
     Iterable<MathSceneRecord> records,
   ) {
     final resolved = resolvePoint(point, records);
+    final parameters = {...point.parameters, 'x': resolved.x, 'y': resolved.y}
+      ..remove('segment')
+      ..remove('t');
+    final payload = {...point.payload}..remove('constraint');
     return MathSceneRecord(
       id: point.id,
       kind: 'point',
-      parameters: {'x': resolved.x, 'y': resolved.y},
+      parameters: parameters,
       style: point.style,
       visible: point.visible,
       label: point.label,
-      payload: const {'mode': '2D', 'geometry': 'point'},
+      payload: payload,
     );
   }
 

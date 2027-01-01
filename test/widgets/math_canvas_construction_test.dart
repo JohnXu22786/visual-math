@@ -467,4 +467,176 @@ void main() {
     expect(updates, isEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('shared rigid polygon vertices move all polygons together', (
+    tester,
+  ) async {
+    final shared = Math2DConstruction.point('shared', const Math2DPoint(-4, 0));
+    final b = Math2DConstruction.point('b', const Math2DPoint(-1, 0));
+    final c = Math2DConstruction.point('c', const Math2DPoint(-3, 3));
+    final d = Math2DConstruction.point('d', const Math2DPoint(1, 0));
+    final e = Math2DConstruction.point('e', const Math2DPoint(-1, -3));
+    final first = Math2DConstruction.path(
+      id: 'first',
+      tool: Math2DToolId.rigidPolygon,
+      points: [shared, b, c],
+    );
+    final second = Math2DConstruction.path(
+      id: 'second',
+      tool: Math2DToolId.rigidPolygon,
+      points: [shared, d, e],
+    );
+    final updates = <List<MathSceneRecord>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [shared, b, c, d, e, first, second],
+              constructionTool: Math2DToolId.move,
+              onConstructionCommitted: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(120, 120),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(updates, hasLength(1));
+    final moved = {for (final point in updates.single) point.id: point};
+    expect(moved.keys, containsAll(['shared', 'b', 'c', 'd', 'e']));
+    for (final id in ['shared', 'b', 'c', 'd', 'e']) {
+      final original = [
+        shared,
+        b,
+        c,
+        d,
+        e,
+      ].firstWhere((point) => point.id == id);
+      expect(
+        moved[id]!.parameters['x'],
+        closeTo(original.parameters['x']! + 1, 0.05),
+      );
+    }
+  });
+
+  testWidgets('undo removal cancels a pending reused point gesture', (
+    tester,
+  ) async {
+    final point = Math2DConstruction.point('existing', const Math2DPoint(0, 0));
+    final commits = <List<MathSceneRecord>>[];
+    Widget canvas(List<MathSceneRecord> records) => MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 400,
+          height: 240,
+          child: MathCanvas(
+            key: const ValueKey('pending-segment-canvas'),
+            constructionRecords: records,
+            constructionTool: Math2DToolId.segment,
+            onConstructionCommitted: commits.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(canvas([point]));
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+    );
+    await tester.pump();
+    await tester.pumpWidget(canvas(const []));
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(300, 120),
+    );
+    await tester.pump();
+    expect(commits, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('attachment and constrained drag preserve point metadata', (
+    tester,
+  ) async {
+    final first = Math2DConstruction.point('a', const Math2DPoint(-4, 0));
+    final second = Math2DConstruction.point('b', const Math2DPoint(4, 0));
+    final segment = Math2DConstruction.path(
+      id: 'segment',
+      tool: Math2DToolId.segment,
+      points: [first, second],
+    );
+    final styled = MathSceneRecord(
+      id: 'complex',
+      kind: 'point',
+      parameters: const {'x': 0, 'y': 0},
+      style: const {'color': 0xff123456, 'radius': 8.0},
+      label: 'z',
+      payload: const {
+        'mode': '2D',
+        'geometry': 'point',
+        'representation': 'complex',
+        'showLabel': true,
+        'custom': 'kept',
+      },
+    );
+    final updates = <MathSceneRecord>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, segment, styled],
+              constructionTool: Math2DToolId.attachDetachPoint,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+    );
+    await tester.pump();
+    expect(updates.single.payload['representation'], 'complex');
+    expect(updates.single.payload['custom'], 'kept');
+    expect(updates.single.style, styled.style);
+    expect(updates.single.label, styled.label);
+
+    final constrained = updates.single;
+    updates.clear();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 240,
+            child: MathCanvas(
+              constructionRecords: [first, second, segment, constrained],
+              constructionTool: Math2DToolId.move,
+              onConstructionUpdated: updates.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(MathCanvas)) + const Offset(200, 120),
+      const Offset(20, 0),
+    );
+    await tester.pump();
+    expect(updates.single.payload['representation'], 'complex');
+    expect(updates.single.payload['custom'], 'kept');
+    expect(updates.single.style, styled.style);
+    expect(updates.single.label, styled.label);
+  });
 }
