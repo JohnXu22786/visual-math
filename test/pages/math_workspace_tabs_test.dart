@@ -32,8 +32,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('表格'));
     await tester.pumpAndSettle();
-    expect(find.text('公式 / x'), findsOneWidget);
-    expect(find.text('25.000'), findsNWidgets(2));
+    expect(find.text('x'), findsOneWidget);
+    expect(find.text('y'), findsOneWidget);
+    expect(find.text('f1 ƒ'), findsOneWidget);
+    expect(find.text('25.0000'), findsNWidgets(2));
     expect(
       find.byWidgetPredicate(
         (widget) =>
@@ -85,7 +87,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
-    expect(find.text('公式 / x'), findsOneWidget);
+    expect(find.text('x'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -190,7 +192,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
         home: SizedBox(
           width: 320,
           height: 700,
@@ -222,8 +224,10 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('表格'));
       await tester.pumpAndSettle();
-      expect(find.text('z (y=0)'), findsOneWidget);
-      expect(find.text('25.000'), findsNWidgets(2));
+      expect(find.text('x'), findsOneWidget);
+      expect(find.text('y'), findsOneWidget);
+      expect(find.text('f1 ƒ'), findsOneWidget);
+      expect(find.text('25.0000'), findsNWidgets(2));
       await tester.tap(find.text('工具'));
       await tester.pumpAndSettle();
       expect(find.byType(Math3DToolbar), findsOneWidget);
@@ -231,6 +235,121 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('editing a 3D worksheet source adds linked canvas points', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'a*x',
+          initialShowWebView: false,
+          options: const MathWorkspaceOptions(initialView: ViewMode.mode3D),
+          controller: controller,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('表格'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('3d:0:0:0')), '2');
+    await tester.pump();
+    final canvas = tester.state<MathCanvas3DState>(find.byType(MathCanvas3D));
+    expect(
+      canvas.objects.any((object) => object.documentId == 'worksheet-p09:0'),
+      isTrue,
+    );
+    expect(
+      canvas.objects
+          .firstWhere((object) => object.documentId == 'worksheet-p09:0')
+          .point
+          .x,
+      2,
+    );
+    expect(
+      canvas.objects
+          .firstWhere((object) => object.documentId == 'worksheet-p09:0')
+          .point
+          .z,
+      2,
+    );
+    controller.setParameters({'a': MathParameter(value: 2)});
+    await tester.pumpAndSettle();
+    expect(
+      canvas.objects
+          .firstWhere((object) => object.documentId == 'worksheet-p09:0')
+          .point
+          .z,
+      4,
+    );
+  });
+
+  testWidgets('worksheet undo history survives switching workspace modes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MathDrawingPage(
+          initialExpression: 'x^2',
+          initialShowWebView: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('表格'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('2d:0:0:0')), '2');
+    await tester.pump();
+    final history = tester
+        .widget<MathWorksheet>(find.byType(MathWorksheet))
+        .history!;
+    expect(history.canUndo, isTrue);
+    await tester.tap(find.text('3D'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2D'));
+    await tester.pumpAndSettle();
+    expect(
+      identical(
+        history,
+        tester.widget<MathWorksheet>(find.byType(MathWorksheet)).history,
+      ),
+      isTrue,
+    );
+    expect(history.canUndo, isTrue);
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(history.canRedo, isTrue);
+    final cell = find.byKey(const ValueKey('2d:1:0:0'));
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: cell, matching: find.byType(EditableText)),
+    );
+    expect(editable.controller.text, '-5');
+  });
+
+  testWidgets('removed formulas remove their linked worksheet columns', (
+    tester,
+  ) async {
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialExpression: 'x^2',
+          initialShowWebView: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('表格'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('2d:0:0:0')), '2');
+    await tester.pump();
+    expect(find.text('f1 ƒ'), findsOneWidget);
+    controller.setFormulas(const []);
+    await tester.pumpAndSettle();
+    expect(find.text('f1 ƒ'), findsNothing);
+  });
 
   testWidgets('short viewports suppress panel chrome before overflow', (
     tester,
