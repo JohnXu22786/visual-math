@@ -3,10 +3,10 @@ name: Nightly Build
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 17 * * *'
+    - cron: '0 19 * * *'
 
 concurrency:
-  group: nightly-example-build
+  group: nightly-example-${{ github.event_name }}-${{ github.event_name == 'schedule' && 'daily' || github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -27,6 +27,8 @@ jobs:
         run: flutter pub get
       - name: Run package tests with coverage
         run: flutter test --coverage
+      - name: Check CI workflow split
+        run: python3 -m unittest tools/test_ci_workflows.py
       - name: Run example widget tests when present
         run: |
           if [ -d example/test ] && find example/test -type f -name '*_test.dart' -print -quit | grep -q .; then
@@ -66,3 +68,47 @@ jobs:
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+  sdk-consumer-builds:
+    name: Build SDK consumer for Web and Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          pub-cache: true
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: Generate isolated consumer host
+        env:
+          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
+        run: |
+          flutter create --project-name visual_math_sdk_consumer --platforms=web,linux "$HOST_DIR"
+          cp examples/sdk_consumer/lib/main.dart "$HOST_DIR/lib/main.dart"
+          cat > "$HOST_DIR/pubspec.yaml" <<EOF
+          name: visual_math_sdk_consumer
+          publish_to: none
+          environment:
+            sdk: '>=3.13.7 <4.0.0'
+            flutter: '>=3.47.8'
+          dependencies:
+            flutter:
+              sdk: flutter
+            visual_math:
+              path: $GITHUB_WORKSPACE
+          flutter:
+            uses-material-design: true
+          EOF
+          cd "$HOST_DIR"
+          flutter pub get
+      - name: Build consumer for Web and Linux
+        env:
+          HOST_DIR: ${{ runner.temp }}/visual_math_sdk_consumer_host
+        run: |
+          cd "$HOST_DIR"
+          flutter build web --release
+          flutter build linux --release
