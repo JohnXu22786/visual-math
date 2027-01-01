@@ -1010,7 +1010,14 @@ void main() {
         c.snapshot!.worksheets['2d']!.calculatedColumns.containsKey('f1'),
         isFalse,
       );
-      expect(find.text('f1 ƒ'), findsNothing);
+      expect(find.text('f1'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(MathWorksheet),
+          matching: find.byIcon(Icons.link),
+        ),
+        findsNothing,
+      );
     },
   );
 

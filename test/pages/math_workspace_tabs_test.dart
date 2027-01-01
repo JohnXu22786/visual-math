@@ -3,6 +3,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  void expectLinkedFormulaColumn() {
+    final header = find.descendant(
+      of: find.byType(MathWorksheet),
+      matching: find.text('f1'),
+    );
+    expect(header, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.ancestor(of: header, matching: find.byType(Row)).first,
+        matching: find.byIcon(Icons.link),
+      ),
+      findsOneWidget,
+    );
+  }
+
   testWidgets('workspace tabs expose formula, tools, table, and data panels', (
     tester,
   ) async {
@@ -34,7 +49,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('x'), findsOneWidget);
     expect(find.text('y'), findsOneWidget);
-    expect(find.text('f1 ƒ'), findsOneWidget);
+    expectLinkedFormulaColumn();
     expect(find.text('25.0000'), findsNWidgets(2));
     expect(
       find.byWidgetPredicate(
@@ -226,7 +241,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('x'), findsOneWidget);
       expect(find.text('y'), findsOneWidget);
-      expect(find.text('f1 ƒ'), findsOneWidget);
+      expectLinkedFormulaColumn();
       expect(find.text('25.0000'), findsNWidgets(2));
       await tester.tap(find.text('工具'));
       await tester.pumpAndSettle();
@@ -345,10 +360,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('2d:0:0:0')), '2');
     await tester.pump();
-    expect(find.text('f1 ƒ'), findsOneWidget);
+    expectLinkedFormulaColumn();
     controller.setFormulas(const []);
     await tester.pumpAndSettle();
-    expect(find.text('f1 ƒ'), findsNothing);
+    expect(find.text('f1'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(MathWorksheet),
+        matching: find.byIcon(Icons.link),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('short viewports suppress panel chrome before overflow', (
