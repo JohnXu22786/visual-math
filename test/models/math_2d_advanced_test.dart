@@ -79,6 +79,9 @@ void main() {
         d = point('d', 2, 4),
         e = point('e', -2, 4);
     final parabola = make(T.conic, [o, a, b, d, e]);
+    final pole = shape(make(T.inversion, [parabola, o], 1))!;
+    expect(pole.distanceTo(const P(.5, .5)), lessThan(1e-5));
+    expect(pole.distanceTo(const P(-.5, .5)), lessThan(1e-5));
     final scaled = make(T.dilation, [parabola, o], .1);
     expect(shape(scaled)!.paths.single.last.y, greaterThanOrEqualTo(10));
     for (final p in shape(parabola)!.paths.expand((v) => v)) {
@@ -285,6 +288,12 @@ void main() {
     );
     final inverse = make(T.inversion, [translated, o], 2);
     expect(shape(make(T.intersectionPoint, [inverse, line])), isNull);
+    final semi = make(T.semicircle, [w, x]);
+    final rays = shape(make(T.inversion, [semi, y], 2))!;
+    expect(rays.ray, isTrue);
+    expect(rays.paths, hasLength(2));
+    expect(rays.distanceTo(const P(0, 1)), closeTo(1, 1e-7));
+    expect(rays.distanceTo(const P(-7, 1)), closeTo(0, 1e-7));
     final quarter = make(T.circularSector, [o, x, y]);
     final inverted = shape(
       make(T.inversion, [quarter, point('external', 4, 4)], 2),
@@ -327,6 +336,20 @@ void main() {
   );
 
   test('locus follows a path-constrained driver through a dependent point', () {
+    final wide = path(T.segment, [w, point('wide', 4, 0)]);
+    final mobile = Math2DConstruction.constrainToPath(
+      'mobile',
+      const P(1, 0),
+      wide,
+      records,
+    );
+    final half = Math2DConstruction.midpoint('half', mobile, o);
+    records.addAll([mobile, half]);
+    final inverted = make(T.inversion, [half, o], 1);
+    final pieces = shape(
+      make(T.locus, [AdvancedScene.solution(inverted, 0), mobile]),
+    )!;
+    expect(pieces.distanceTo(const P(0, 0)), closeTo(.5, 1e-7));
     final segment = path(T.segment, [o, x]);
     final driver = Math2DConstruction.constrainToPath(
       'driver',
@@ -463,6 +486,18 @@ void main() {
     expect(scene('abs(x)+x').resolve(roots), isNull);
     expect(scene('sqrt(x-1)').resolve(roots)!.points.single.x, 1);
     expect(scene('sqrt(x-1)', min: 1).resolve(roots), isNull);
+    expect(
+      scene('sqrt(sqrt(abs(x)))')
+          .resolve(make(T.extremum, [f]))!
+          .points
+          .single
+          .x,
+      closeTo(0, 1e-7),
+    );
+    expect(
+      scene('x^6+1').resolve(make(T.extremum, [f]))!.points.single.x,
+      closeTo(0, 1e-6),
+    );
     final flat = scene('x^4+1').resolve(make(T.extremum, [f]))!.points.single;
     expect(flat.x, closeTo(0, 1e-6));
     final tangent = make(T.tangent, [o, f]);

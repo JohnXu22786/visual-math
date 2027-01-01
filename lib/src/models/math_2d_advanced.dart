@@ -374,10 +374,18 @@ class AdvancedScene {
     return null;
   }
 
-  AdvancedShape? _transform(_T t, _R a, _R b, double? n) {
-    final source = a.payload['solution'] != null
-        ? AdvancedShape(points: [_point(a)])
-        : resolve(a);
+  AdvancedShape? _transform(
+    _T t,
+    _R a,
+    _R b,
+    double? n, {
+    AdvancedShape? sweep,
+  }) {
+    final source =
+        sweep ??
+        (a.payload['solution'] != null
+            ? AdvancedShape(points: [_point(a)])
+            : resolve(a));
     if (source == null) return null;
     final axis = t == _T.translation || t == _T.axialSymmetry;
     final l = axis ? _straight(b) : null;
@@ -489,39 +497,87 @@ class AdvancedScene {
           excluded: [...excluded, if (source.ray) center],
         );
       }
-      if (source.radius != null && source.isConic && source.accepts == null) {
+      if (source.radius != null &&
+          source.isConic &&
+          (source.accepts == null || !source.closed)) {
         final v = source.center! - center;
         final k = v.dot(v) - source.radius! * source.radius!;
+        final arc = source.paths.first;
+        final middle = arc[arc.length ~/ 2];
         if (v.norm > 0 &&
-            k.abs() <= _eps * (v.dot(v) + source.radius! * source.radius!))
-          return _line(
-            center + v * (n! * n / (2 * v.dot(v))),
-            v.normal,
+            k.abs() <= _eps * (v.dot(v) + source.radius! * source.radius!)) {
+          if (source.accepts == null)
+            return _line(
+              center + v * (n! * n / (2 * v.dot(v))),
+              v.normal,
+              excluded: excluded,
+            );
+          // On the supporting circle the pole separates the image
+          // into outward rays. At an endpoint only one ray survives.
+          final ends = [
+            for (final p in [arc.first, arc.last])
+              if ((p - center).norm > _eps * source.radius!) map(p),
+          ];
+          if (ends.isEmpty) return null;
+          if (ends.length == 1)
+            return AdvancedShape(
+              ray: true,
+              paths: [
+                [ends.first, map(middle)],
+              ],
+              excluded: excluded,
+            );
+          final delta = ends.last - ends.first;
+          if (source.accepts!(center))
+            return AdvancedShape(
+              ray: true,
+              paths: [
+                [ends.first, ends.first - delta],
+                [ends.last, ends.last + delta],
+              ],
+              excluded: excluded,
+            );
+          return AdvancedShape(
+            paths: [ends],
+            length: delta.norm,
             excluded: excluded,
           );
-        return _round(
-          center + v * (n! * n / k),
-          source.radius! * (n * n / k).abs(),
-          excluded: excluded,
-        );
+        }
+        final c = center + v * (n! * n / k),
+            r = source.radius! * (n * n / k).abs();
+        if (source.accepts == null) return _round(c, r, excluded: excluded);
+        final start = (map(arc.first) - c).angle;
+        var sweep = ((map(arc.last) - c).angle - start) % _tau;
+        if (((map(middle) - c).angle - start) % _tau > sweep) sweep -= _tau;
+        return _round(c, r, start: start, sweep: sweep, excluded: excluded);
       }
       final conic = source.equation;
       if (conic != null && source.radius == null) {
-        if (conic.at(center) == 0) return null;
+        final through =
+            conic.at(center).abs() <=
+            _eps *
+                (conic.f.abs() +
+                    conic.gradient(center).norm * (center - conic.origin).norm);
         // Sweep directions through a fixed vertex. With w=dᵀQd the
         // other intersection is center + v/w. Inverting it in homogeneous
         // form covers both tails continuously, even when w vanishes.
-        final path = source.paths.first, p = path[path.length ~/ 2];
+        final path = source.paths.first,
+            p = through ? center : path[path.length ~/ 2];
         final gradient = conic.gradient(p);
         final curve = _sample((s) {
-          final d = _direction(math.pi * s);
+          // If the pole is on the conic, make the tangent direction
+          // the open seam so no chord bridges its two infinite ends.
+          final angle = through
+              ? gradient.normal.angle + _eps + (math.pi - 2 * _eps) * s
+              : math.pi * s;
+          final d = _direction(angle);
           final w = d.dot(conic.apply(d));
           final v = (p - center) * w - d * (2 * d.dot(gradient));
           return center + v * (n! * n * w / v.dot(v));
         }, 2048);
         return AdvancedShape(
           paths: [curve],
-          closed: source.closed,
+          closed: source.closed && !through,
           excluded: [...excluded, if (!source.closed) center],
         );
       }
@@ -623,7 +679,7 @@ class AdvancedScene {
     final image = _byId[dependent.id];
     if (image != null &&
         image.dependencyIds.length == 2 &&
-        image.dependencyIds.first == driver.id &&
+        image.kind == 'advanced' &&
         image.payload['solution1'] == null) {
       final reference = _byId[image.dependencyIds.last];
       final tool = _T.values
@@ -634,6 +690,13 @@ class AdvancedScene {
           !Math2DConstruction.dependsOn(reference, driver.id, _byId.values) &&
           (Math2DToolCatalog.all[tool]?.group == Math2DToolGroup.transforms ||
               tool == _T.fixedAngle)) {
+        final input = _byId[image.dependencyIds.first];
+        if (input == null) return null;
+        final branch = image.payload['solution0'];
+        final sweep = input.id == driver.id
+            ? resolve(path)
+            : _locus(branch is int ? solution(input, branch) : input, driver);
+        if (sweep == null) return null;
         return _transform(
           tool == _T.fixedAngle ? _T.rotation : tool!,
           path,
@@ -646,6 +709,7 @@ class AdvancedScene {
                   },
                 ),
           image.parameters['input'],
+          sweep: sweep,
         );
       }
     }
@@ -671,54 +735,33 @@ class AdvancedScene {
     final vertices = _vertices(path);
     if (vertices.length < 2) return null;
     if (path.kind == 'polygon') vertices.add(vertices.first);
+    // An affine image of each edge is determined by its endpoints.
+    final affine = <String, bool>{};
+    bool isAffine(_R r) => affine.putIfAbsent(r.id, () {
+      if (r.id == driver.id ||
+          !Math2DConstruction.dependsOn(r, driver.id, _byId.values))
+        return true;
+      return const {
+            'midpoint',
+            'equalVector',
+            'regularPolygonVertex',
+          }.contains(r.payload['rule']) &&
+          r.dependencyIds.every(
+            (id) => _byId[id] != null && isAffine(_byId[id]!),
+          );
+    });
+    if (isAffine(image ?? dependent)) {
+      final mapped = vertices.map(at).whereType<_P>().toList();
+      if (mapped.length != vertices.length) return null;
+      if (mapped.every((p) => p == mapped.first))
+        return AdvancedShape(points: [mapped.first]);
+      if (path.payload['tool'] == 'line')
+        return _line(mapped.first, mapped.last - mapped.first);
+      return AdvancedShape(ray: path.payload['tool'] == 'ray', paths: [mapped]);
+    }
     if (path.payload['tool'] == 'line' || path.payload['tool'] == 'ray') {
       final a = vertices.first, d = vertices.last - a;
       if (d.norm <= _eps) return null;
-      // Midpoints, vector copies and regular vertices are affine in
-      // their point inputs. Their line/ray loci have no sampling boundary.
-      final affine = <String, bool>{};
-      bool isAffine(_R r) => affine.putIfAbsent(r.id, () {
-        if (r.id == driver.id ||
-            !Math2DConstruction.dependsOn(r, driver.id, _byId.values))
-          return true;
-        if (r.kind == 'advanced' && r.dependencyIds.length == 2) {
-          final tool = _T.values
-              .where((t) => t.name == r.payload['tool'])
-              .firstOrNull;
-          final ref = _byId[r.dependencyIds.last]!;
-          final fixed =
-              ref.id != driver.id &&
-              !Math2DConstruction.dependsOn(ref, driver.id, _byId.values);
-          if (fixed &&
-              tool != _T.inversion &&
-              (tool == _T.fixedAngle ||
-                  Math2DToolCatalog.all[tool]?.group ==
-                      Math2DToolGroup.transforms)) {
-            return isAffine(_byId[r.dependencyIds.first]!);
-          }
-        }
-        return const {
-              'midpoint',
-              'equalVector',
-              'regularPolygonVertex',
-            }.contains(r.payload['rule']) &&
-            r.dependencyIds.every(
-              (id) => _byId[id] != null && isAffine(_byId[id]!),
-            );
-      });
-      if (isAffine(image ?? dependent)) {
-        final first = at(a), last = at(vertices.last);
-        if (first == null || last == null) return null;
-        if (first == last) return AdvancedShape(points: [first]);
-        return path.payload['tool'] == 'line'
-            ? _line(first, last - first)
-            : AdvancedShape(
-                ray: true,
-                paths: [
-                  [first, last],
-                ],
-              );
-      }
       final span =
           math.max(right - left, top - bottom) +
           (a - _P((right + left) / 2, (bottom + top) / 2)).norm;

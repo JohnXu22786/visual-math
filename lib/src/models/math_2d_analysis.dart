@@ -88,17 +88,23 @@ List<double> _solutions(
     if (!z.isFinite) continue;
     if (extrema) {
       // Exclude discontinuities and one-sided unbounded peaks.
-      for (var h = step * 1e-4; h < step * .25; h *= 2) {
+      var previous = (a - z).abs() + (b - z).abs();
+      var shrinking = 0;
+      for (var h = step * .8; h >= step * 1e-8; h *= .8) {
         final m = f(x - h), n = f(x + h);
-        if (m == z || n == z) continue;
-        if (m.isFinite &&
-            n.isFinite &&
-            sign * (m - z) > 0 &&
-            sign * (n - z) > 0 &&
-            (m - z).abs() + (n - z).abs() <=
-                .01 * ((a - z).abs() + (b - z).abs()))
+        if (!m.isFinite ||
+            !n.isFinite ||
+            sign * (m - z) <= 0 ||
+            sign * (n - z) <= 0)
+          break;
+        final gap = (m - z).abs() + (n - z).abs();
+        if (gap >= previous) break;
+        if (gap < .98 * previous) shrinking++;
+        if (shrinking >= 3) {
           add(x);
-        break;
+          break;
+        }
+        previous = gap;
       }
     } else if (z.abs() <= touchTolerance * math.max(a.abs(), b.abs())) {
       add(x);
