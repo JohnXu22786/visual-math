@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/math_2d_tool.dart';
+import '../models/math_2d_advanced.dart';
 import '../models/math_2d_construction.dart';
 import '../models/math_3d_object.dart';
 import '../models/math_3d_relationship.dart';
@@ -6023,6 +6024,24 @@ class MathDrawingPageState extends State<MathDrawingPage>
     final mode = _currentView == ViewMode.mode2D ? '2D' : '3D';
     final resolved = widget.options.sceneValueResolver?.call(record, mode);
     if (resolved != null) return resolved;
+    if (mode == '2D' && record.kind == 'advanced') {
+      final view = _canvasKey.currentState?.viewport;
+      final shape = AdvancedScene(
+        _algebraRecordsForCurrentMode,
+        left: view?.$1 ?? -10,
+        bottom: view?.$2 ?? -10,
+        right: view?.$3 ?? 10,
+        top: view?.$4 ?? 10,
+        formulas: _plottedFormulas,
+      ).resolve(record);
+      if (shape == null)
+        return widget.options.presentation.labels.resolve('未定义');
+      return shape.summary.isEmpty
+          ? widget.options.presentation.labels.resolve(
+              record.label ?? record.kind,
+            )
+          : shape.summary;
+    }
     final stored = record.payload['value'];
     if (stored != null) return '$stored';
     if (record.parameters.isEmpty)
@@ -6848,7 +6867,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                 record.payload['geometry'] == 'path' ||
                                 record.payload['geometry'] == 'media' ||
                                 record.kind == 'slider' ||
-                                record.payload['geometry'] == 'polygon',
+                                record.payload['geometry'] == 'polygon' ||
+                                record.payload['geometry'] == 'point-list' ||
+                                record.payload['geometry'] == 'advanced',
                           )
                           .toList(growable: false),
                       constructionTool: _active2DTool,
@@ -6856,6 +6877,8 @@ class MathDrawingPageState extends State<MathDrawingPage>
                       onConstructionCommitted: _add2DConstructionRecords,
                       onConstructionUpdated: _update2DConstructionRecord,
                       onConstructionDeleted: _delete2DConstructionRecord,
+                      onConstructionCancelled: () =>
+                          _cancel2DTool(MathToolCancellationReason.user),
                       labelResolver: widget.options.presentation.labels.resolve,
                       allowTouchGestures: widget
                           .options

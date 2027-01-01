@@ -13,6 +13,7 @@ import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import '../models/math_expression.dart' show MathExpression, MathExpressionType;
 import '../models/math_expression_parser.dart' show MathExpressionParser;
 import '../models/formula_entry.dart';
+import '../models/math_2d_advanced.dart';
 import '../models/math_2d_construction.dart';
 import '../models/math_2d_tool.dart';
 import '../models/math_2d_media.dart';
@@ -25,6 +26,7 @@ import 'plot_tools.dart';
 import 'math_canvas_controller.dart';
 
 part 'math_canvas_media.dart';
+part 'math_canvas_advanced.dart';
 
 class _CanvasScaleGestureRecognizer extends ScaleGestureRecognizer {
   // Flutter's scale recognizer bypasses supportedDevices for native pan/zoom.
@@ -123,6 +125,9 @@ class MathCanvas extends StatefulWidget {
   /// Deletes an object and its dependent construction records.
   final ValueChanged<String>? onConstructionDeleted;
 
+  /// Lets an embedding workspace exit the selected tool from its step prompt.
+  final VoidCallback? onConstructionCancelled;
+
   /// Creates a Flutter-rendered 2D graph canvas.
   const MathCanvas({
     super.key,
@@ -148,6 +153,7 @@ class MathCanvas extends StatefulWidget {
     this.onConstructionCommitted,
     this.onConstructionUpdated,
     this.onConstructionDeleted,
+    this.onConstructionCancelled,
   });
 
   @override
@@ -221,12 +227,18 @@ class MathCanvasState extends State<MathCanvas> {
   bool _suppressConstructionUntilPointersUp = false;
   int _constructionId = 0;
   final _mediaKey = GlobalKey<_MediaLayerState>();
+  String? _advancedError;
+  int _advancedRevision = 0;
+
+  void _updateAdvanced(VoidCallback update) => setState(update);
 
   void cancelConstruction() {
     _mediaKey.currentState?.cancel();
     if (!mounted) return;
     setState(() {
       _constructionPoints.clear();
+      _advancedRevision++;
+      _advancedError = null;
       _styleSource = null;
       _selectedConstructionId = null;
       _constructionPointer = null;
@@ -263,12 +275,23 @@ class MathCanvasState extends State<MathCanvas> {
       viewport,
       includeHidden: tool == Math2DToolId.toggleObject,
     );
+    if (AdvancedScene.supports(tool)) {
+      _advancedTap(tool, viewport, Math2DPoint(position.dx, position.dy), hit);
+      return;
+    }
     final hitPath = Math2DConstruction.nearestPath(
       Math2DPoint(position.dx, position.dy),
       widget.constructionRecords,
       viewport,
       includeHidden: tool == Math2DToolId.toggleObject,
     );
+    final objectHit =
+        hitPath ??
+        _advancedHit(
+          viewport,
+          Math2DPoint(position.dx, position.dy),
+          includeHidden: tool == Math2DToolId.toggleObject,
+        );
     if (tool == Math2DToolId.pointOnObject && hitPath != null) {
       final point = Math2DConstruction.constrainToPath(
         'p06-on-${DateTime.now().microsecondsSinceEpoch}-${_constructionId++}',
@@ -279,8 +302,9 @@ class MathCanvasState extends State<MathCanvas> {
       widget.onConstructionCommitted?.call([point]);
       return;
     }
-    if (tool == Math2DToolId.selectObject && (hit != null || hitPath != null)) {
-      setState(() => _selectedConstructionId = hit?.id ?? hitPath!.id);
+    if (tool == Math2DToolId.selectObject &&
+        (hit != null || objectHit != null)) {
+      setState(() => _selectedConstructionId = hit?.id ?? objectHit!.id);
       return;
     }
     if (tool == Math2DToolId.attachDetachPoint && hit != null) {
@@ -321,11 +345,12 @@ class MathCanvasState extends State<MathCanvas> {
       if (updated != null) widget.onConstructionUpdated?.call(updated);
       return;
     }
-    if (tool == Math2DToolId.deleteObject && (hit != null || hitPath != null)) {
-      widget.onConstructionDeleted?.call(hit?.id ?? hitPath!.id);
+    if (tool == Math2DToolId.deleteObject &&
+        (hit != null || objectHit != null)) {
+      widget.onConstructionDeleted?.call(hit?.id ?? objectHit!.id);
       return;
     }
-    final selected = hit ?? hitPath;
+    final selected = hit ?? objectHit;
     if (tool == Math2DToolId.toggleObject && selected != null) {
       widget.onConstructionUpdated?.call(
         selected.copyWith(visible: !selected.visible),
@@ -1471,6 +1496,8 @@ class MathCanvasState extends State<MathCanvas> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.constructionTool != widget.constructionTool) {
       _constructionPoints.clear();
+      _advancedRevision++;
+      _advancedError = null;
       _styleSource = null;
       _selectedConstructionId = null;
       _constructionPointer = null;
@@ -4282,11 +4309,16 @@ class MathCanvasState extends State<MathCanvas> {
                       localAnalysis: widget.localAnalysis,
                       localAnalysisColor: widget.localAnalysisColor,
                       constructionRecords: widget.constructionRecords,
+                      advancedFormulas: List.of(_formulaEntries),
                       previewPoints: [
-                        ..._constructionPoints,
+                        ..._constructionPoints.where((r) => r.kind == 'point'),
                         ..._dragBatchPreview,
                       ],
-                      selectedConstructionId: _selectedConstructionId,
+                      selectedConstructionId:
+                          AdvancedScene.supports(widget.constructionTool) &&
+                              _constructionPoints.isNotEmpty
+                          ? _constructionPoints.last.id
+                          : _selectedConstructionId,
                       backgroundColor: cs.surface,
                       gridColor: cs.outlineVariant.withValues(alpha: 0.5),
                       axisColor: cs.onSurface,
@@ -4295,6 +4327,8 @@ class MathCanvasState extends State<MathCanvas> {
                     size: Size(constraints.maxWidth, constraints.maxHeight),
                   ),
                 ),
+                if (AdvancedScene.supports(widget.constructionTool))
+                  _advancedPrompt(widget.constructionTool!),
                 Positioned(
                   right: 8,
                   top: 8,
@@ -4449,6 +4483,7 @@ class GraphPainter extends CustomPainter {
   final Color axisColor;
   final Color labelColor;
   final List<MathSceneRecord> constructionRecords;
+  final List<FormulaEntry> advancedFormulas;
   final List<MathSceneRecord> previewPoints;
   final String? selectedConstructionId;
 
@@ -4469,6 +4504,7 @@ class GraphPainter extends CustomPainter {
     this.axisColor = Colors.black87,
     this.labelColor = Colors.grey,
     this.constructionRecords = const [],
+    this.advancedFormulas = const [],
     this.previewPoints = const [],
     this.selectedConstructionId,
   });
@@ -4507,6 +4543,7 @@ class GraphPainter extends CustomPainter {
       size.height,
     );
     final records = [...constructionRecords, ...previewPoints];
+    _drawAdvanced(canvas, size, mapping, records);
     final points = <String, Offset>{};
     final pointRecords = records
         .where((record) => record.kind == 'point')
@@ -4727,7 +4764,11 @@ class GraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant GraphPainter oldDelegate) {
-    return oldDelegate.xMin != xMin ||
+    return oldDelegate.constructionRecords != constructionRecords ||
+        oldDelegate.previewPoints != previewPoints ||
+        oldDelegate.advancedFormulas != advancedFormulas ||
+        oldDelegate.selectedConstructionId != selectedConstructionId ||
+        oldDelegate.xMin != xMin ||
         oldDelegate.yMin != yMin ||
         oldDelegate.xMax != xMax ||
         oldDelegate.yMax != yMax ||

@@ -1,0 +1,416 @@
+import 'dart:math' as math;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:visual_math/src/models/formula_entry.dart';
+import 'package:visual_math/src/models/math_expression.dart';
+import 'package:visual_math/src/models/math_2d_advanced.dart';
+import 'package:visual_math/src/models/math_2d_construction.dart';
+import 'package:visual_math/src/models/math_2d_tool.dart';
+import 'package:visual_math/src/models/math_document_content.dart';
+
+typedef T = Math2DToolId;
+typedef P = Math2DPoint;
+typedef R = MathSceneRecord;
+void main() {
+  final records = <R>[];
+  R point(String id, double x, double y) {
+    final p = Math2DConstruction.point(id, P(x, y));
+    records.add(p);
+    return p;
+  }
+
+  R path(T t, List<R> points) {
+    final r = Math2DConstruction.path(
+      id: 's${records.length}',
+      tool: t,
+      points: points,
+    );
+    records.add(r);
+    return r;
+  }
+
+  R make(T t, List<R> inputs, [double? value]) {
+    final r = AdvancedScene.record('r${records.length}', t, inputs, value);
+    records.add(r);
+    return r;
+  }
+
+  AdvancedShape? shape(R r) => AdvancedScene(records).resolve(r);
+  late R o, x, y, w, circle, line;
+  setUp(() {
+    records.clear();
+    o = point('o', 0, 0);
+    x = point('x', 2, 0);
+    y = point('y', 0, 2);
+    w = point('w', -2, 0);
+    circle = make(T.circleCenterPoint, [o, x]);
+    line = path(T.line, [x, w]);
+  });
+  test('circles copy distances and respect arc orientation', () {
+    expect(shape(make(T.circleByRadius, [w, x, y]))!.radius, 4);
+    expect(shape(make(T.circleCenterRadius, [o], -1)), isNull);
+    expect(
+      shape(make(T.semicircle, [w, x]))!.length,
+      closeTo(2 * math.pi, 1e-7),
+    );
+    expect(shape(make(T.arc, [o, y, x]))!.length, closeTo(3 * math.pi, 1e-7));
+    expect(
+      shape(make(T.circumcircleArc, [y, w, x]))!.length,
+      closeTo(3 * math.pi, 1e-7),
+    );
+    for (final t in [T.circularSector, T.circumcircleSector]) {
+      expect(
+        shape(
+          make(
+            t,
+            t == T.circularSector
+                ? [o, x, y]
+                : [x, point('m', math.sqrt(2), math.sqrt(2)), y],
+          ),
+        )!.area,
+        closeTo(math.pi, 1e-7),
+      );
+    }
+    expect(shape(make(T.circleThreePoints, [w, o, x])), isNull);
+  });
+  test('conics satisfy the defining points and reject degenerate input', () {
+    final a = point('a', 1, 1),
+        b = point('b', -1, 1),
+        d = point('d', 2, 4),
+        e = point('e', -2, 4);
+    final parabola = make(T.conic, [o, a, b, d, e]);
+    final scaled = make(T.dilation, [parabola, o], .1);
+    expect(shape(scaled)!.paths.single.last.y, greaterThanOrEqualTo(10));
+    for (final p in shape(parabola)!.paths.expand((v) => v)) {
+      expect(p.y, closeTo(p.x * p.x, 1e-6));
+    }
+    expect(shape(make(T.conic, [w, o, x, a, b])), isNull);
+    expect(
+      shape(make(T.ellipse, [x, w, y]))!.area,
+      closeTo(math.pi * math.sqrt(8) * 2, 1e-7),
+    );
+    expect(shape(make(T.hyperbola, [x, w], 4)), isNull);
+    expect(
+      shape(make(T.hyperbola, [x, w], 2))!.paths.length,
+      greaterThanOrEqualTo(2),
+    );
+    expect(shape(make(T.parabola, [o, line])), isNull);
+    for (final p in shape(make(T.parabola, [y, line]))!.paths.first) {
+      expect(p.y, closeTo(1 + p.x * p.x / 4, 1e-6));
+    }
+  });
+  test(
+    'tangents, polar and bounded intersections keep distinct real solutions',
+    () {
+      final ellipse = make(T.ellipse, [x, w, y]);
+      final near = make(T.circleCenterRadius, [o], 2.0000001);
+      expect(
+        shape(make(T.intersectionPoint, [ellipse, near]))!.points,
+        hasLength(4),
+      );
+      expect(
+        shape(make(T.intersectionPoint, [ellipse, circle]))!.points,
+        hasLength(2),
+      );
+      final outside = point('a', 4, 0);
+      final left = path(T.segment, [o, x]);
+      final right = path(T.segment, [x, outside]);
+      expect(
+        shape(make(T.intersectionPoint, [left, right]))!.points.single,
+        const P(2, 0),
+      );
+      expect(
+        shape(
+          make(T.intersectionPoint, [
+            left,
+            path(T.segment, [o, outside]),
+          ]),
+        ),
+        isNull,
+      );
+      final top = make(T.semicircle, [w, x]),
+          bottom = make(T.semicircle, [x, w]);
+      expect(
+        shape(make(T.intersectionPoint, [top, bottom]))!.points,
+        hasLength(2),
+      );
+      final pair = make(T.tangent, [outside, circle]);
+      final branches = [
+        for (final i in [0, 1])
+          pair.copyWith(payload: {...pair.payload, 'lineIndex': i}),
+      ];
+      expect(
+        shape(make(T.intersectionPoint, branches))!.points.single.x,
+        closeTo(4, 1e-7),
+      );
+      for (var i = 0; i < 2; i++) {
+        final branch = pair.copyWith(
+          payload: {...pair.payload, 'lineIndex': i},
+        );
+        expect(
+          shape(make(T.inversion, [branch, o], 2))!.radius,
+          closeTo(1, 1e-7),
+        );
+      }
+      expect(shape(make(T.tangent, [outside, circle]))!.lines.length, 2);
+      expect(shape(make(T.tangent, [o, circle])), isNull);
+      expect(
+        shape(make(T.tangent, [x, circle]))!.lines.single.first.x,
+        closeTo(2, 1e-7),
+      );
+      expect(
+        shape(make(T.polarDiameter, [outside, circle]))!.lines.single.first.x,
+        closeTo(1, 1e-7),
+      );
+      expect(
+        shape(make(T.intersectionPoint, [line, circle]))!.points.length,
+        2,
+      );
+      expect(
+        shape(
+          make(T.intersectionPoint, [
+            path(T.segment, [o, outside]),
+            circle,
+          ]),
+        )!.points.single.x,
+        closeTo(2, 1e-7),
+      );
+      expect(
+        shape(
+          make(T.intersectionPoint, [
+            circle,
+            make(T.circleCenterPoint, [x, o]),
+          ]),
+        )!.points.length,
+        2,
+      );
+      expect(
+        shape(
+          make(T.intersectionPoint, [
+            circle,
+            make(T.circleCenterPoint, [o, y]),
+          ]),
+        ),
+        isNull,
+      );
+    },
+  );
+  test('measurements follow restored dependencies, handle zero slope and vertical fit', () {
+    final area = make(T.area, [circle]);
+    expect(shape(area)!.value, closeTo(4 * math.pi, 1e-7));
+    records[records.indexOf(x)] = x.copyWith(parameters: {'x': 3, 'y': 0});
+    expect(shape(R.fromJson(area.toJson()))!.value, closeTo(9 * math.pi, 1e-7));
+    expect(shape(make(T.distance, [o, x]))!.value, 3);
+    expect(shape(make(T.angle, [x, o, y]))!.value, 90);
+    expect(shape(make(T.slope, [line]))!.value, 0);
+    expect(
+      shape(
+        make(T.slope, [
+          path(T.line, [o, y]),
+        ]),
+      ),
+      isNull,
+    );
+    final list = Math2DConstruction.pointList('list', [o, y]);
+    records.add(list);
+    expect(shape(make(T.bestFitLine, [list]))!.lines.single.last.x, 0);
+    final decimal = Math2DConstruction.pointList('decimal', [
+      point('p', .1, -4),
+      point('q', .1, 2),
+      point('r', .1, 5),
+    ]);
+    records.add(decimal);
+    final fit = shape(make(T.bestFitLine, [decimal]))!.lines.single;
+    expect(fit.first.x, fit.last.x);
+  });
+  test('transforms use selected inputs and reject inversion at the center', () {
+    void check(T t, List<R> inputs, double? v, double x, double y) {
+      final p = shape(make(t, inputs, v))!.points.single;
+      expect(p.x, closeTo(x, 1e-7));
+      expect(p.y, closeTo(y, 1e-7));
+    }
+
+    check(T.rotation, [x, o], 90, 0, 2);
+    check(T.fixedAngle, [x, o], 90, 0, 2);
+    check(T.dilation, [x, o], -2, -4, 0);
+    check(T.centralSymmetry, [x, o], null, -2, 0);
+    check(T.axialSymmetry, [y, line], null, 0, -2);
+    check(
+      T.translation,
+      [
+        y,
+        path(T.vector, [o, x]),
+      ],
+      null,
+      2,
+      2,
+    );
+    check(T.inversion, [x, o], 4, 8, 0);
+    expect(shape(make(T.inversion, [o, o], 2)), isNull);
+    final ray = path(T.ray, [o, x]);
+    final translated = make(T.translation, [
+      ray,
+      path(T.vector, [o, y]),
+    ]);
+    final vertical = path(T.line, [point('a', 5, 0), point('b', 5, 1)]);
+    expect(
+      shape(make(T.intersectionPoint, [translated, vertical]))!.points.single,
+      const P(5, 2),
+    );
+    final inverse = make(T.inversion, [translated, o], 2);
+    expect(shape(make(T.intersectionPoint, [inverse, line])), isNull);
+    final enlarged = make(T.dilation, [circle, o], -2);
+    expect(shape(make(T.area, [enlarged]))!.value, closeTo(math.pi * 16, 1e-8));
+  });
+  test(
+    'affine images retain conic tangents and inverted lines exclude infinity',
+    () {
+      final ellipse = make(T.ellipse, [w, x, y]);
+      final rotated = make(T.rotation, [ellipse, o], 90);
+      final tangent = shape(make(T.tangent, [w, rotated]))!.lines.single;
+      expect(tangent.first.x, closeTo(-2, 1e-7));
+      expect(tangent.last.x, closeTo(-2, 1e-7));
+      final segment = path(T.segment, [
+        point('first', .01, -1),
+        point('last', .01, 4),
+      ]);
+      final arc = make(T.inversion, [segment, o], 1);
+      final cut = path(T.line, [point('c', 10, -1), point('d', 10, 1)]);
+      expect(
+        shape(make(T.intersectionPoint, [arc, cut]))!.points,
+        hasLength(2),
+      );
+      final vertical = path(T.line, [x, point('h', 2, 3)]);
+      final inverse = make(T.inversion, [vertical, o], 2);
+      final twice = make(T.inversion, [inverse, point('next', 3, 0)], 3);
+      expect(
+        shape(make(T.intersectionPoint, [twice, line]))!.points.single.x,
+        closeTo(-6, 1e-7),
+      );
+      expect(shape(make(T.tangent, [y, inverse]))!.lines, hasLength(1));
+      expect(
+        shape(make(T.intersectionPoint, [inverse, line]))!.points.single.x,
+        closeTo(2, 1e-7),
+      );
+    },
+  );
+
+  test('locus follows a path-constrained driver through a dependent point', () {
+    final segment = path(T.segment, [o, x]);
+    final driver = Math2DConstruction.constrainToPath(
+      'driver',
+      const P(1, 0),
+      segment,
+      records,
+    );
+    final mid = Math2DConstruction.midpoint('mid', driver, y);
+    records.addAll([driver, mid]);
+    final locus = shape(make(T.locus, [mid, driver]))!.paths.single;
+    expect(locus.first, const P(0, 1));
+    expect(locus.last, const P(1, 1));
+    final image = make(T.centralSymmetry, [driver, y]);
+    final dependent = AdvancedScene.solution(image, 0);
+    final trace = shape(make(T.locus, [dependent, driver]))!.paths.single;
+    expect(trace.first, const P(0, 4));
+    expect(trace.last, const P(-2, 4));
+    expect(shape(make(T.locus, [x, driver])), isNull);
+  });
+  test('function analysis follows live identities, respects open bounds and ignores poles', () {
+    AdvancedScene scene(String expression, {double? min}) => AdvancedScene(
+      records,
+      formulas: [
+        FormulaEntry(
+          id: 'f',
+          rawExpression: expression,
+          parsed: MathExpression.fromInput(expression),
+          domainMin: min,
+          includeDomainMin: false,
+        ),
+      ],
+    );
+    final f = scene('x^2-1').functions.single;
+    final overlap = AdvancedScene(
+      records,
+      formulas: [
+        FormulaEntry(
+          id: 'left',
+          rawExpression: 'x',
+          parsed: MathExpression.fromInput('x'),
+          domainMax: 0,
+        ),
+        FormulaEntry(
+          id: 'right',
+          rawExpression: '-x',
+          parsed: MathExpression.fromInput('-x'),
+          domainMin: 0,
+        ),
+      ],
+    );
+    expect(
+      overlap
+          .resolve(make(T.intersectionPoint, overlap.functions))!
+          .points
+          .single,
+      const P(0, 0),
+    );
+    final roots = make(T.zero, [f]);
+    expect(scene('x^2-1').resolve(roots)!.points.length, 2);
+    final live = AdvancedScene(
+      records,
+      formulas: [
+        FormulaEntry(
+          id: 'f',
+          rawExpression: 'x-a',
+          parsed: MathExpression.fromInput('x-a'),
+          parameterValues: const {'a': 3},
+        ),
+      ],
+    );
+    expect(live.resolve(roots)!.points.single.x, closeTo(3, 1e-6));
+    expect(
+      scene('x^2-1', min: -1).resolve(roots)!.points.single.x,
+      closeTo(1, 1e-6),
+    );
+    final flat = scene('x^4+1').resolve(make(T.extremum, [f]))!.points.single;
+    expect(flat.x, closeTo(0, 1e-6));
+    final tangent = make(T.tangent, [o, f]);
+    expect(
+      scene('100*x^2').resolve(tangent)!.lines.single.last.y,
+      closeTo(0, 1e-7),
+    );
+    expect(scene('abs(x)').resolve(tangent), isNull);
+    expect(scene('x^2+0.00000000000001').resolve(roots), isNull);
+    final linked = make(T.circleCenterRadius, [
+      AdvancedScene.solution(roots, 0),
+    ], 1);
+    final panned = AdvancedScene(
+      records,
+      left: 0,
+      right: 2,
+      formulas: [
+        FormulaEntry(
+          id: 'f',
+          rawExpression: 'x^2-1',
+          parsed: MathExpression.fromInput('x^2-1'),
+        ),
+      ],
+    );
+    expect(panned.resolve(linked)!.center!.x, closeTo(-1, 1e-7));
+    expect(scene('1/(x-0.23)').resolve(roots), isNull);
+    expect(
+      scene('(x-0.23)^2').resolve(roots)!.points.single.x,
+      closeTo(.23, 1e-6),
+    );
+    expect(
+      scene('x^2-1').resolve(make(T.extremum, [f]))!.points.single.y,
+      closeTo(-1, 1e-6),
+    );
+    expect(
+      scene('x^2-1')
+          .resolve(make(T.intersectionPoint, [line, f]))!
+          .points
+          .length,
+      2,
+    );
+  });
+}
