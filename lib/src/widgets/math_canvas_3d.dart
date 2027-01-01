@@ -1650,6 +1650,45 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     }
   }
 
+  /// Replaces one scene object while keeping attachments and construction
+  /// dependencies associated with the scene's stable document IDs.
+  void replaceObject(Object3D previous, Object3D replacement) {
+    ensureDocumentIds();
+    final index = _objects.indexWhere(
+      (object) =>
+          identical(object, previous) ||
+          (previous.documentId.isNotEmpty &&
+              object.documentId == previous.documentId),
+    );
+    if (index < 0) return;
+    final old = _objects[index];
+    final attachments = documentPointAttachments;
+    final dependencies = documentConstructionDependencies;
+    final next = replacement.documentId == old.documentId
+        ? replacement
+        : replacement.copyWith(documentId: old.documentId);
+    final objects = List<Object3D>.of(_objects)..[index] = next;
+    setObjects(objects, notify: false);
+    restoreDocumentRelationships(
+      pointAttachments: attachments,
+      constructionDependencies: dependencies,
+    );
+    _notifySceneChanged(source: MathCanvasChangeSource.user);
+  }
+
+  /// Removes one scene object and lets the canvas remap the remaining links.
+  void removeObject(Object3D object) {
+    final index = _objects.indexWhere(
+      (candidate) =>
+          identical(candidate, object) ||
+          (object.documentId.isNotEmpty &&
+              candidate.documentId == object.documentId),
+    );
+    if (index >= 0) {
+      _removeObjectAt(index, source: MathCanvasChangeSource.user);
+    }
+  }
+
   Future<MathCanvasResult<void>> _setObjectsFromController(
     MathCanvas3DController controller,
     List<Object3D> objects,

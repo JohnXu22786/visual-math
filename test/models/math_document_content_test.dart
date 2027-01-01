@@ -164,6 +164,22 @@ void main() {
     expect(history.canRedo, isFalse);
   });
 
+  test('editing a scene record keeps its algebra row order', () {
+    final history = MathSceneHistory([
+      MathSceneRecord(id: 'first', kind: 'point', label: 'A'),
+      MathSceneRecord(id: 'second', kind: 'point', label: 'B'),
+    ]);
+
+    history.put(
+      MathSceneRecord(id: 'first', kind: 'point', label: 'Renamed A'),
+    );
+
+    expect(history.records.map((record) => record.id), ['first', 'second']);
+    expect(history.records.first.label, 'Renamed A');
+    expect(history.undo(), isTrue);
+    expect(history.records.first.label, 'A');
+  });
+
   test('delete cascades atomically and undo restores records', () {
     final history = MathSceneHistory([
       MathSceneRecord(id: 'source', kind: 'source'),

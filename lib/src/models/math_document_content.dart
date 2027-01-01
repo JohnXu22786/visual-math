@@ -208,8 +208,15 @@ class MathSceneHistory {
       jsonEncode([for (final record in records) record.toJson()]);
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  void put(MathSceneRecord record) =>
-      _commit([..._records.where((r) => r.id != record.id), record]);
+  void put(MathSceneRecord record) {
+    final index = _records.indexWhere((current) => current.id == record.id);
+    if (index < 0) {
+      _commit([..._records, record]);
+      return;
+    }
+    _commit([..._records.take(index), record, ..._records.skip(index + 1)]);
+  }
+
   List<String> delete(String id, {bool cascade = true}) {
     final byId = {for (final r in _records) r.id: r};
     if (!byId.containsKey(id)) return const [];

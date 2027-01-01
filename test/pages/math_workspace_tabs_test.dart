@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Viewport;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
@@ -86,6 +86,103 @@ void main() {
     await tester.tap(find.text('2D'));
     await tester.pumpAndSettle();
     expect(find.text('公式 / x'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone formula panel fits stored rows and other panels expand', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 892);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = MathDrawingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MathDrawingPage(
+          controller: controller,
+          initialShowWebView: false,
+          initialDocument: MathDrawingDocument(
+            name: 'phone',
+            drawing: MathDrawingSnapshot(
+              formulas: const [],
+              parameters: const {},
+              activeView: ViewMode.mode2D,
+              activeTool: ConstructionTool.move,
+              viewport2D: Viewport.defaultViewport(),
+              camera3D: const Camera3D(),
+              projection3D: ProjectionType.parallel,
+              scene3D: const [],
+              sceneRecords: [
+                MathSceneRecord(
+                  id: 'phone-a',
+                  kind: 'point',
+                  label: 'A',
+                  parameters: const {'x': 2, 'y': -3},
+                  payload: const {'mode': '2D'},
+                ),
+                MathSceneRecord(
+                  id: 'phone-b',
+                  kind: 'point',
+                  label: 'B',
+                  parameters: const {'x': 7, 'y': 8},
+                  payload: const {'mode': '2D'},
+                ),
+                MathSceneRecord(
+                  id: 'phone-value',
+                  kind: 'measurement',
+                  label: 'Length',
+                  payload: const {'mode': '2D', 'value': '5'},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final formulaPanel = find.byKey(const Key('workspace-panel-content'));
+    expect(tester.getSize(formulaPanel).height, lessThanOrEqualTo(284));
+    for (final row in ['phone-a', 'phone-b', 'phone-value']) {
+      final rowRect = tester.getRect(find.byKey(Key('scene-algebra-$row')));
+      expect(
+        rowRect.bottom,
+        lessThanOrEqualTo(tester.getRect(formulaPanel).bottom),
+      );
+    }
+
+    for (final panel in ['工具', '表格', '数据']) {
+      await tester.tap(find.text(panel).first);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byKey(const Key('workspace-panel-content'))).height,
+        352,
+        reason:
+            '$panel should use its phone panel height independent of formulas',
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone resize starts from the visible panel height', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 892);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      const MaterialApp(home: MathDrawingPage(initialShowWebView: false)),
+    );
+    await tester.pumpAndSettle();
+
+    final panel = find.byKey(const Key('workspace-panel-content'));
+    expect(tester.getSize(panel).height, 72);
+    final handle = find.byKey(const Key('workspace-panel-resize'));
+    await tester.drag(handle, const Offset(0, 40));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(panel).height, closeTo(112, 6));
     expect(tester.takeException(), isNull);
   });
 
