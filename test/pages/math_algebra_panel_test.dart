@@ -176,15 +176,12 @@ void main() {
     tester,
   ) async {
     final key = GlobalKey<MathCanvas3DState>();
-    final target = Object3D.point(const Point3D(0, 0, 0)).copyWith(
-      documentId: 'target',
-    );
-    final attached = Object3D.point(const Point3D(1, 1, 1)).copyWith(
-      documentId: 'attached',
-    );
-    final dependent = Object3D.point(const Point3D(2, 2, 2)).copyWith(
-      documentId: 'dependent',
-    );
+    final target = Object3D.point(const Point3D(0, 0, 0))
+        .copyWith(documentId: 'target');
+    final attached = Object3D.point(const Point3D(1, 1, 1))
+        .copyWith(documentId: 'attached');
+    final dependent = Object3D.point(const Point3D(2, 2, 2))
+        .copyWith(documentId: 'dependent');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -218,10 +215,9 @@ void main() {
     expect(state.documentPointAttachments.single.pointId, 'attached');
     expect(state.documentPointAttachments.single.targetId, 'target');
     expect(state.documentConstructionDependencies.single.objectId, 'dependent');
-    expect(
-      state.documentConstructionDependencies.single.sourcePointIds,
-      ['target'],
-    );
+    expect(state.documentConstructionDependencies.single.sourcePointIds, [
+      'target',
+    ]);
   });
 
   testWidgets('algebra action targets remain usable at 320dp with large text', (
