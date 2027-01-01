@@ -56,6 +56,39 @@ class VisualMathApp extends StatelessWidget {
 }
 ```
 
+### Work in a drawing
+
+Select **2D** or **3D** and open **Formula**, **Tools**, **Table** or **Data**
+at the top. Tap the same tab again to collapse it. Drag the divider to make
+more room for the panel or the drawing. Switching modes restores the panel
+and height for that mode.
+
+- Use **+** to focus a new formula. Try `x^2` in 2D. In Tools, choose a
+  zero or extremum and tap near the curve. Move a source point or change
+  a parameter to update dependent objects.
+- Browse the tool categories or search by name. Follow the prompts on the
+  canvas. To finish a polygon, tap its first vertex again. In 3D, try two
+  overlapping spheres and choose the intersection curve from Basic or Curves.
+  Select Move to resume editing.
+- In Table, edit independent cells or paste rows. Scroll horizontally to
+  reach additional columns. Choose the source columns in Data to inspect
+  frequencies, plot samples or fit a line, plane or quadratic surface.
+  Apply a fit to send it back to the drawing.
+- Use Save or Save As to keep the two views in one `.vm` drawing. Reopen the
+  file to continue editing. A host that supplies its own file controls can
+  serialize the controller snapshot with `MathDrawingDocument`.
+
+Function analysis searches the interval visible when you create the
+construction. It refines a grid of 1,024 intervals and merges intersection
+points less than `1e-7` coordinate units apart. Sampling can miss close roots,
+rapid oscillations, sharp discontinuities or contacts so flat that nearby
+values round to the same number. Zoom in and repeat the construction to
+inspect a smaller interval. Nonlinear loci use sampled points. Inverted
+polygon boundaries are drawn without a fill.
+
+See the [workspace acceptance checklist](docs/roadmap/v5-acceptance.md)
+for repeatable examples and the scope of automated checks.
+
 Keep a controller in host state to integrate commands and lifecycle events.
 The page attaches the controller when mounted; commands are safe to call from
 host callbacks after that point, and the snapshot remains null before attach:

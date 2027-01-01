@@ -3,6 +3,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
+  MathDrawingSnapshot reopen(MathCanvas3DState state) {
+    final doc = MathDrawingDocument(
+      name: 'space',
+      drawing: MathDrawingSnapshot(
+        formulas: const [],
+        parameters: const {},
+        activeView: ViewMode.mode3D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: state.camera,
+        projection3D: state.projectionType,
+        showLabels3D: state.showLabels,
+        scene3D: state.objects,
+        pointAttachments3D: state.documentPointAttachments,
+      ),
+    );
+    return MathDrawingDocument.decode(doc.encode()).drawing;
+  }
+
   Future<MathCanvas3DState> setup(
     WidgetTester tester, {
     required VoidCallback onSceneChanged,
@@ -137,7 +156,7 @@ void main() {
 
     expect(state.objects, hasLength(1));
     expect(state.objects.single.isTextAnnotation, isTrue);
-    expect(state.objects.single.label, 'A label');
+    expect(reopen(state).scene3D.single.label, 'A label');
   });
 
   testWidgets('pan and rotate view tools change their respective camera axes', (
@@ -156,7 +175,14 @@ void main() {
     await tester.pump();
     await tester.dragFrom(const Offset(350, 300), const Offset(55, 25));
     await tester.pumpAndSettle();
-    expect(state.camera.theta, isNot(panned.theta));
+    final rotated = reopen(state).camera3D;
+    expect(rotated.theta, isNot(panned.theta));
+    expect(rotated.target, panned.target);
+    state.performToolCommand(ConstructionTool.viewDirection);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('俯视 xOy'));
+    await tester.pumpAndSettle();
+    expect(reopen(state).camera3D.phi, isNot(rotated.phi));
   });
 
   testWidgets('tangent tool creates a line at a selected circle point', (
@@ -181,7 +207,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(state.objects, hasLength(3));
-    final tangent = state.objects.last;
+    final tangent = reopen(state).scene3D.last;
     expect(tangent.type, Object3DType.line);
     expect(tangent.label, contains('切线'));
     final tangentDirection = tangent.pointB - tangent.pointA;
@@ -212,7 +238,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(state.objects, hasLength(3));
-    final polar = state.objects.last;
+    final polar = reopen(state).scene3D.last;
     expect(polar.type, Object3DType.line);
     expect(polar.label, contains('极线'));
     expect(polar.pointA.y, closeTo(8, 1e-8));
@@ -283,7 +309,7 @@ void main() {
     }
 
     expect(state.objects, hasLength(3));
-    final intersection = state.objects.last;
+    final intersection = reopen(state).scene3D.last;
     expect(intersection.type, Object3DType.curve);
     expect(intersection.vertices.length, greaterThan(2));
     expect(
@@ -330,7 +356,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(state.objects, hasLength(2));
-    final net = state.objects.last;
+    final net = reopen(state).scene3D.last;
     expect(net.type, Object3DType.polyhedron);
     expect(net.indices, hasLength(12));
     expect(net.label, '展开图');
@@ -374,6 +400,54 @@ void main() {
     }
   });
 
+  testWidgets(
+    'style and point attachment survive reopening before detachment',
+    (tester) async {
+      final state = await setup(tester, onSceneChanged: () {});
+      const p = Point3D(0, 0, 2), a = Point3D(-2, 0, 0), b = Point3D(2, 0, 0);
+      state.setObjects([
+        const Object3D.point(p, color: 0xff123456).copyWith(documentId: 'p'),
+        const Object3D.line(a, b).copyWith(documentId: 'line'),
+      ]);
+      Future<void> tap(Point3D point) async {
+        final screen = worldToScreen(
+          point,
+          state.camera,
+          Projection3D.parallel(
+            width: 800,
+            height: 600,
+            scale: state.camera.distance * .6,
+          ),
+        );
+        await tester.tapAt(Offset(screen.x, screen.y));
+        await tester.pumpAndSettle();
+      }
+
+      state.setTool(ConstructionTool.copyStyle);
+      await tester.pump();
+      await tap(p);
+      await tap(Point3D.origin);
+      expect(state.objects.last.color, 0xff123456);
+      state.setTool(ConstructionTool.attachDetachPoint);
+      await tester.pump();
+      await tap(p);
+      await tap(Point3D.origin);
+      expect(state.documentPointAttachments, hasLength(1));
+      final restored = reopen(state);
+      state.setObjects(restored.scene3D);
+      state.restoreDocumentRelationships(
+        pointAttachments: restored.pointAttachments3D,
+        constructionDependencies: const [],
+      );
+      state.setTool(ConstructionTool.attachDetachPoint);
+      await tester.pump();
+      expect(state.objects.last.color, 0xff123456);
+      expect(state.documentPointAttachments, hasLength(1));
+      await tap(state.objects.first.point);
+      expect(state.documentPointAttachments, isEmpty);
+    },
+  );
+
   testWidgets('visibility mutation notifies exactly once', (tester) async {
     var sceneChanges = 0;
     final state = await setup(tester, onSceneChanged: () => sceneChanges++);
@@ -385,7 +459,7 @@ void main() {
     await tester.tapAt(const Offset(400, 300));
     await tester.pump();
 
-    expect(state.objects.single.visible, isFalse);
+    expect(reopen(state).scene3D.single.visible, isFalse);
     expect(sceneChanges, beforeAction + 1);
   });
 
@@ -416,6 +490,7 @@ void main() {
     await tapPoint(ConstructionTool.deleteObject);
     expect(state.objects, isEmpty);
     expect(sceneChanges, afterHide + 2);
+    expect(reopen(state).scene3D, isEmpty);
   });
 
   testWidgets('delete skips transparent points over a visible point', (
@@ -456,7 +531,7 @@ void main() {
     state.performToolCommand(ConstructionTool.showHideLabels);
     await tester.pump();
 
-    expect(state.showLabels, isFalse);
+    expect(reopen(state).showLabels3D, isFalse);
     expect(sceneChanges, beforeAction + 1);
   });
 
@@ -519,7 +594,8 @@ void main() {
       await tester.pump();
 
       expect(
-        state.objects.where((object) => object.type == Object3DType.point),
+        reopen(state).scene3D
+            .where((object) => object.type == Object3DType.point),
         hasLength(2),
       );
       expect(sceneChanges, beforeAction + 2);

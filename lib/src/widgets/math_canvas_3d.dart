@@ -1204,11 +1204,11 @@ class MathCanvas3DState extends State<MathCanvas3D> {
     widget.onViewportChange?.call();
   }
 
-  /// Zoom in by one GeoGebra-style toolbar step.
+  /// Zoom in by one toolbar step.
   void zoomIn({MathCanvasChangeSource source = MathCanvasChangeSource.host}) =>
       _zoomBy(1.2, source: source);
 
-  /// Zoom out by one GeoGebra-style toolbar step.
+  /// Zoom out by one toolbar step.
   void zoomOut({MathCanvasChangeSource source = MathCanvasChangeSource.host}) =>
       _zoomBy(1 / 1.2, source: source);
 
@@ -7011,7 +7011,7 @@ class MathCanvas3DState extends State<MathCanvas3D> {
         _orbitBy(Offset(dx, dy));
       }
     } else if (details.pointerCount >= 2) {
-      // GeoGebra combines two-finger translation and pinch in one gesture.
+      // Combine two-finger translation and pinch zoom in one gesture.
       final delta = _lastFocalPoint == null
           ? Offset.zero
           : focalPoint - _lastFocalPoint!;

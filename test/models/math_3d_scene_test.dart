@@ -14,7 +14,7 @@ void main() {
         phi: 0,
       );
       final pos = cam.position;
-      // GeoGebra coordinates are Z-up. At theta=0 the camera is on +Y.
+      // With Z up, the camera lies on +Y at theta=0.
       expect(pos.x, closeTo(0, 1e-10));
       expect(pos.y, closeTo(10, 1e-10));
       expect(pos.z, closeTo(0, 1e-10));

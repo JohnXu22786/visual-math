@@ -33,6 +33,35 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('phone scroll reaches the final editable spatial column', (
+    tester,
+  ) async {
+    MathWorksheetData? changed;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 280,
+            height: 320,
+            child: MathWorksheet(
+              mode: '3d',
+              data: MathWorksheetData(mode: '3d'),
+              onChanged: (value) => changed = value,
+            ),
+          ),
+        ),
+      ),
+    );
+    final last = find.byKey(const ValueKey('3d:0:0:2'));
+    expect(last.hitTestable(), findsNothing);
+    await tester.drag(find.text('x'), const Offset(-220, 0));
+    await tester.pumpAndSettle();
+    expect(last.hitTestable(), findsOneWidget);
+    await tester.enterText(last, '7');
+    await tester.pumpAndSettle();
+    expect(changed!.rawSources['z']!.first, '7');
+  });
+
   testWidgets('worksheet edits source cells and persists rows', (tester) async {
     MathWorksheetData? changed;
     await tester.pumpWidget(

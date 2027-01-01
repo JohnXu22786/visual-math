@@ -253,6 +253,7 @@ class MathCanvasState extends State<MathCanvas> {
   void _handleConstructionTap(Offset position) {
     final tool = widget.constructionTool;
     if (tool == null ||
+        tool == Math2DToolId.move ||
         (widget.onConstructionCreated == null &&
             widget.onConstructionCommitted == null &&
             widget.onConstructionUpdated == null &&

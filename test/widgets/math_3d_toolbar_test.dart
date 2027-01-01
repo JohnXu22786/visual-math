@@ -5,12 +5,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/visual_math.dart';
 
 void main() {
-  test('74 compact entries cover the full 3D tool catalog', () {
+  test('74 reference placements plus the retained two-point circle', () {
     final grouped = [
       for (final group in ToolGroup.visible) ...ToolInfo.groupedEntries[group]!,
     ];
-    expect(grouped, hasLength(74));
-    expect(ToolInfo.groupedEntryCount, 74);
+    final requested = grouped.where((tool) => tool != ConstructionTool.circle);
+    expect(requested, hasLength(74));
+    expect(requested.toSet(), hasLength(67));
+    expect(
+      ToolInfo.groupedEntries[ToolGroup.curves],
+      contains(ConstructionTool.intersectionCurve),
+    );
+    expect(
+      ToolInfo.groupedEntries[ToolGroup.basic],
+      contains(ConstructionTool.intersectionCurve),
+    );
+    expect(ToolInfo.groupedEntryCount, 75);
     expect(
       ToolInfo.all.values.map((info) => info.iconData).toSet(),
       hasLength(68),

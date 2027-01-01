@@ -19,7 +19,7 @@ commit objects remain in Stroom):
 - `38e0415862fb521168d11cebdc6a2c1d1585bcb9` — initial 2D math drawing module
 - `9a79539025a0d5b49d588aa365c6b0be7de75640` — implicit graph and expression-state fixes
 - `bcaf419b626ccdb850e7ad4a6194578d5f20fe4f` — 3D interaction, rotation, and construction fixes
-- `ba4add1b56eb0677a187ef1df9654c3a17ee62a1` — GeoGebra-style 3D interactions
+- `ba4add1b56eb0677a187ef1df9654c3a17ee62a1` — 3D camera and gesture controls
 - `1881feefa3dc77387e64a8d54ead8ef48efa040a` — 3D interaction improvements
 - `00b4c8e74f5e0903f79e0935d8bac18281ec9730` — 3D construction tool catalog
 - `4bbcfed32c4a23cf3fd3a2b10cdcf3d366192a92` — math input and parameter controls

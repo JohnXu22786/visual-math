@@ -150,6 +150,11 @@ class MathDrawingPageState extends State<MathDrawingPage>
   _WorkspacePanel? _panelFor3D = _WorkspacePanel.formula;
   Math2DToolId? _active2DTool;
   Math2DWorkspaceAction? _active2DAction;
+
+  // Keep explicit host selection nullable while the built-in canvas defaults
+  // to Move when no one-shot workspace action is selected.
+  Math2DToolId? get _canvas2DTool =>
+      _active2DTool ?? (_active2DAction == null ? Math2DToolId.move : null);
   double _panelHeight2D = 220;
   double _panelHeight3D = 220;
   bool _panelHeightResized2D = false;
@@ -4840,7 +4845,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                     onSelected: _select2DAction,
                   ),
                   Math2DToolCatalogPicker(
-                    selected: _active2DTool,
+                    selected: _canvas2DTool,
                     onSelected: _select2DTool,
                     labelResolver: widget.options.presentation.labels.resolve,
                   ),
@@ -6078,13 +6083,32 @@ class MathDrawingPageState extends State<MathDrawingPage>
     );
   }
 
+  String _objectTypeLabel(Object3DType type) {
+    final labels = widget.options.presentation.labels;
+    final translated = labels.resolve(type.name);
+    if (translated != type.name) return translated;
+    final source = switch (type) {
+      Object3DType.point => '点',
+      Object3DType.line => '直线',
+      Object3DType.plane => '平面',
+      Object3DType.surface => '曲面',
+      Object3DType.sphere => '球面',
+      Object3DType.polyhedron => '多面体',
+      Object3DType.vector => '向量',
+      Object3DType.curve => '曲线',
+    };
+    final resolved = labels.resolve(source);
+    return labels.fallbackToEnglish && resolved == source
+        ? type.name
+        : resolved;
+  }
+
   Widget _build3DAlgebraRow(ColorScheme cs, Object3D object) {
-    final name = object.label?.trim().isNotEmpty == true
-        ? object.label!
-        : object.type.name;
+    final kind = _objectTypeLabel(object.type);
+    final name = object.label?.trim().isNotEmpty == true ? object.label! : kind;
     final point = object.type == Object3DType.point ? object.point : null;
     final value = point == null
-        ? widget.options.presentation.labels.resolve(object.type.name)
+        ? kind
         : '(${_formatSceneNumber(point.x)}, ${_formatSceneNumber(point.y)}, ${_formatSceneNumber(point.z)})';
     return MathAlgebraRow(
       key: ValueKey(
@@ -6308,7 +6332,9 @@ class MathDrawingPageState extends State<MathDrawingPage>
       case MathAlgebraAction.visibility:
         _replace3DObject(object, object.copyWith(visible: !object.visible));
       case MathAlgebraAction.rename:
-        final label = await _askObjectName(object.label ?? object.type.name);
+        final label = await _askObjectName(
+          object.label ?? _objectTypeLabel(object.type),
+        );
         if (label != null)
           _replace3DObject(object, object.copyWith(label: label));
       case MathAlgebraAction.style:
@@ -6317,7 +6343,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
           _replace3DObject(object, object.copyWith(color: color.toARGB32()));
       case MathAlgebraAction.delete:
         final confirmed = await _confirmObjectDelete(
-          object.label ?? object.type.name,
+          object.label ?? _objectTypeLabel(object.type),
           0,
         );
         if (!confirmed) return;
@@ -6872,7 +6898,7 @@ class MathDrawingPageState extends State<MathDrawingPage>
                                 record.payload['geometry'] == 'advanced',
                           )
                           .toList(growable: false),
-                      constructionTool: _active2DTool,
+                      constructionTool: _canvas2DTool,
                       polygonSides: _polygonSides,
                       onConstructionCommitted: _add2DConstructionRecords,
                       onConstructionUpdated: _update2DConstructionRecord,

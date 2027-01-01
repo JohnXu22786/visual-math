@@ -1,6 +1,17 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Viewport;
+import 'package:visual_math/visual_math.dart'
+    show
+        Camera3D,
+        ConstructionTool,
+        FormulaEntry,
+        MathExpression,
+        MathDrawingDocument,
+        MathDrawingSnapshot,
+        ProjectionType,
+        ViewMode,
+        Viewport;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visual_math/src/models/math_2d_advanced.dart';
 import 'package:visual_math/src/models/math_2d_construction.dart';
@@ -13,6 +24,7 @@ typedef R = MathSceneRecord;
 typedef C = Math2DConstruction;
 void main() {
   final batches = <List<R>>[];
+  final deleted = <String>[];
   Future<void> open(
     WidgetTester tester,
     T t, [
@@ -31,6 +43,7 @@ void main() {
               initialExpression: fn,
               constructionRecords: records,
               constructionTool: t,
+              onConstructionDeleted: deleted.add,
               onConstructionCommitted: batches.add,
               onConstructionUpdated: (r) => batches.add([r]),
             ),
@@ -39,6 +52,31 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  MathDrawingSnapshot reopen(T t, List<R> records, [String? fn]) {
+    final document = MathDrawingDocument(
+      name: t.name,
+      drawing: MathDrawingSnapshot(
+        formulas: [
+          if (fn != null)
+            FormulaEntry(
+              id: 'initial:$fn',
+              rawExpression: fn,
+              color: Colors.blue,
+            ),
+        ],
+        parameters: const {},
+        activeView: ViewMode.mode2D,
+        activeTool: ConstructionTool.move,
+        viewport2D: Viewport.defaultViewport(),
+        camera3D: const Camera3D(),
+        projection3D: ProjectionType.parallel,
+        scene3D: const [],
+        sceneRecords: records,
+      ),
+    );
+    return MathDrawingDocument.decode(document.encode()).drawing;
   }
 
   const o = Offset(160, 200),
@@ -62,6 +100,168 @@ void main() {
     await tester.tapAt(y);
     await tester.pumpAndSettle();
     expect(batches.single.last.dependencyIds.first, rotated.id);
+  });
+
+  testWidgets('basic gestures reopen with live endpoints and complete paths', (
+    tester,
+  ) async {
+    final a = C.point('a', const Math2DPoint(-3, 0)),
+        b = C.point('b', const Math2DPoint(3, 0));
+    final line = C.path(id: 'line', tool: T.line, points: [a, b]);
+    for (final (tools, taps, inputs) in <(List<T>, List<Offset>, List<R>)>[
+      ([T.complexPoint], [y], []),
+      ([T.pointOnObject], [o], [a, b, line]),
+      ([T.perpendicularLine, T.parallelLine], [y, o], [a, b, line]),
+      (
+        [
+          T.midpoint,
+          T.perpendicularBisector,
+          T.segment,
+          T.line,
+          T.ray,
+          T.vector,
+          T.fixedLengthSegment,
+          T.regularPolygon,
+        ],
+        [w, x],
+        [],
+      ),
+      ([T.angleBisector, T.equalVector], [w, o, y], []),
+      (
+        [T.polyline, T.list, T.polygon, T.vectorPolygon, T.rigidPolygon],
+        [w, x, y, w],
+        [],
+      ),
+    ]) {
+      for (final t in tools) {
+        await open(tester, t, inputs);
+        for (final at in taps) {
+          await tester.tapAt(at);
+          await tester.pumpAndSettle();
+        }
+        expect(batches, hasLength(1), reason: t.name);
+        final restored = reopen(t, [...inputs, ...batches.single]).sceneRecords;
+        final output = restored.last;
+        final byId = {for (final r in restored) r.id: r};
+        if (t == T.complexPoint) {
+          expect(output.payload['representation'], 'complex');
+          expect(C.resolvePoint(output, restored), const Math2DPoint(0, 3));
+        } else if (t == T.pointOnObject || t == T.midpoint) {
+          expect(output.dependencyIds, hasLength(t == T.midpoint ? 2 : 1));
+          expect(C.resolvePoint(output, restored), const Math2DPoint(0, 0));
+        } else {
+          final vertices = C.resolvePoints(
+            output.dependencyIds.map((id) => byId[id]!),
+            restored,
+          );
+          final count = switch (t) {
+            T.regularPolygon => 6,
+            T.polyline ||
+            T.list ||
+            T.polygon ||
+            T.vectorPolygon ||
+            T.rigidPolygon => 3,
+            _ => 2,
+          };
+          expect(vertices.toSet(), hasLength(count), reason: t.name);
+          if (t == T.equalVector)
+            expect(vertices.last, const Math2DPoint(3, 3));
+          if (t == T.perpendicularLine)
+            expect(vertices.first.x, vertices.last.x);
+          if (t == T.parallelLine) expect(vertices.first.y, vertices.last.y);
+          if (t == T.list) expect(output.kind, 'point-list');
+        }
+        await open(tester, T.move, restored);
+      }
+    }
+  });
+
+  testWidgets(
+    'style copy, label and visibility edits persist on the target alone',
+    (tester) async {
+      final a = C
+          .point('a', const Math2DPoint(-3, 0))
+          .copyWith(style: {'color': 0xff112233});
+      final b = C.point('b', const Math2DPoint(3, 0), label: 'B');
+      var records = [a, b];
+      for (final t in [T.copyStyle, T.toggleLabels, T.toggleObject]) {
+        await open(tester, t, records);
+        if (t == T.copyStyle) await tester.tapAt(w);
+        await tester.tapAt(x);
+        await tester.pumpAndSettle();
+        expect(batches.single.single.id, 'b');
+        records = reopen(t, [a, batches.single.single]).sceneRecords;
+      }
+      expect(records.last.style, a.style);
+      expect(records.last.parameters, b.parameters);
+      expect(records.last.label, 'B');
+      expect(records.last.payload['showLabel'], isFalse);
+      expect(records.last.visible, isFalse);
+      expect(records.first.visible, isTrue);
+    },
+  );
+
+  testWidgets('detaching a reopened point preserves its moved coordinates', (
+    tester,
+  ) async {
+    const tool = T.attachDetachPoint;
+    final a = C.point('a', const Math2DPoint(-3, 0));
+    final b = C.point('b', const Math2DPoint(3, 0));
+    final edge = C.path(id: 'edge', tool: T.segment, points: [a, b]);
+    final base = [a, b, edge];
+    await open(tester, tool, [...base, C.point('p', const Math2DPoint(0, 0))]);
+    await tester.tapAt(o);
+    await tester.pumpAndSettle();
+    final attached = reopen(tool, [
+      ...base,
+      batches.single.single,
+    ]).sceneRecords;
+    expect(attached.last.dependencyIds, ['edge']);
+    await open(tester, T.move, attached);
+    await tester.dragFrom(o, const Offset(32, 0));
+    await tester.pumpAndSettle();
+    final moved = reopen(T.move, [...base, batches.single.single]).sceneRecords;
+    final location = C.resolvePoint(moved.last, moved);
+    expect(location.x, greaterThan(0));
+    expect(location.y, 0);
+    await open(tester, tool, moved);
+    await tester.tapAt(o + Offset(location.x * 16, 0));
+    await tester.pumpAndSettle();
+    final detached = reopen(tool, [
+      ...base,
+      batches.single.single,
+    ]).sceneRecords;
+    expect(detached.last.id, 'p');
+    expect(detached.last.dependencyIds, isEmpty);
+    expect(detached.last.payload, isNot(contains('constraint')));
+    expect(C.resolvePoint(detached.last, detached), location);
+  });
+
+  testWidgets('selection and view pan leave the point intact until deletion', (
+    tester,
+  ) async {
+    final records = [C.point('p', const Math2DPoint(3, 0))];
+    GraphPainter painter() => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<GraphPainter>()
+        .single;
+    await open(tester, T.selectObject, records);
+    await tester.tapAt(x);
+    await tester.pumpAndSettle();
+    expect(painter().selectedConstructionId, 'p');
+    await open(tester, T.panView, records);
+    final start = painter().xMin;
+    await tester.dragFrom(x, const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(painter().xMin, lessThan(start));
+    expect(batches, isEmpty);
+    await open(tester, T.deleteObject, records);
+    await tester.tapAt(x);
+    await tester.pumpAndSettle();
+    expect(deleted, ['p']);
+    final history = MathSceneHistory(records)..delete(deleted.single);
+    expect(reopen(T.deleteObject, history.records).sceneRecords, isEmpty);
   });
 
   testWidgets('dragging a radius recomputes area through undo and restore', (
@@ -138,17 +338,23 @@ void main() {
         expect(history.undo(), isTrue);
         expect(history.records, records);
         expect(history.redo(), isTrue);
-        if (fn == null) {
-          final restored = history.records
-              .map((r) => R.fromJson(r.toJson()))
-              .toList();
-          expect(
-            AdvancedScene(restored).resolve(restored.last),
-            isNotNull,
-            reason: t.name,
-          );
-          await open(tester, T.move, restored);
+        final saved = reopen(t, history.records, fn);
+        final restored = saved.sceneRecords;
+        // The document stores source only. Reparse on open as the page does.
+        final formulas = saved.formulas.map(
+          (row) =>
+              row.copyWith(parsed: MathExpression.fromInput(row.rawExpression)),
+        );
+        final result = AdvancedScene(
+          restored,
+          formulas: formulas,
+        ).resolve(restored.last);
+        expect(result, isNotNull, reason: t.name);
+        if (fn != null) {
+          expect(result!.points.single.x, closeTo(0, 1e-5));
+          expect(result.points.single.y, closeTo(0, 1e-5));
         }
+        await open(tester, T.move, restored, fn);
         done.add(t);
       }
 
